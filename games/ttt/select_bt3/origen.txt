@@ -59,3 +59,5 @@ form_plate_r = Menus/Common/char_select/team_config.rhg/02.png 0 0 256 55
 form_plate_r = Menus/Common/char_select/team_config.rhg/02.png 0 55 208 55 en 256 0
 cell_x = lienzo 66 46 tam 46 30
 cell_x = Menus/Common/char_renders_mid/char_renders_mid.rhg/05.png 141 151 66 46
+music_icon = lienzo 46 30
+music_icon = Menus/Common/map_select/music_selector_02.png en 11 3

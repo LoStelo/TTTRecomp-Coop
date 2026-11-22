@@ -88,7 +88,7 @@ struct SmAnim { float in = -1, out = -1, row = -1, wipe = -1, on = -1, off = -1,
 static SmAnim sm_an[4];
 static float sm_now = 0, sm_t0 = -1;
 enum { MP_GRID, MP_BGM, MP_PANEL };
-struct SmMap { bool on = false, leave = false; uint32_t cur = 0; int col = 0, row = 0, rows = 1, foc = MP_GRID, song = 0, song0 = 0, prow = 0, tsel = 4, sz[2] = {0, 0}, bg = -1, bgp = -1; float fade = 1; bool vis = false, train = false; int lock = 3; std::vector<int> ids; std::vector<uint32_t> title; SmAnim an; };
+struct SmMap { bool on = false, leave = false; uint32_t cur = 0; int col = 0, row = 0, rows = 1, foc = MP_GRID, song = 0, song0 = 0, prow = 0, tsel = 4, sz[2] = {0, 0}, bg = -1, bgp = -1; float fade = 1, t0 = 0, lift = 0; bool vis = false, train = false; int lock = 3; std::vector<int> ids; std::vector<uint32_t> title; SmAnim an; };
 static SmMap mp;
 static bool mp_replay = false;
 static uint32_t mp_seen = 0;   // vblank of the last map phase draw
@@ -507,7 +507,7 @@ static void mp_open(const Ctx& c, uint32_t o) {
     auto cl = [](uint32_t v, int hi) { int x = (int)v; return x < 0 ? 0 : x > hi ? hi : x; };
     mp.song = mp.song0 = cl(psp_l32(b + 4), 8); mp.tsel = cl(psp_l32(b + 8), 4); mp.sz[0] = cl(psp_l32(b + 0xC), 4); mp.sz[1] = cl(psp_l32(b + 0x10), 4);
     mp.bg = mp.ids[at]; mp.an.on = sm_now;
-    mp.vis = true; mp_seen = psp_l32(0x08A78E14u); mp.train = psp_l32(sm.w + 0x40) == 0x08A905F8u;   // 48_30 = training: time and senzu are not offered (the game fixes them)
+    mp.t0 = sm_now; mp.vis = true; mp_seen = psp_l32(0x08A78E14u); mp.train = psp_l32(sm.w + 0x40) == 0x08A905F8u;   // 48_30 = training: time and senzu are not offered (the game fixes them)
 }
 static void mp_leave(Ctx& c, int a1) {
     uint32_t o = mp.cur, vt = psp_l32(sm.w + 0x40);
@@ -1258,7 +1258,7 @@ static void mp_cover(const BhTex* t, float a) {
     if (ar > sa) { float cw = t->oh * sa; u0 = (t->ow - cw) / 2; u1 = u0 + cw; } else { float chh = t->ow / sa; v0 = (t->oh - chh) / 2; v1 = v0 + chh; }
     bh_quad(t, u0, u1, v0, v1, 0, 480, 0, SM_BAR, sm_a(a));
 }
-static const float MP_BAND = 134, MP_RY = 170, MP_RH = 50, MP_P = 67, MP_RL = 7, MP_K = 1.28f, MP_SY = 226, MP_PX = 304, MP_PY = 36;
+static const float MP_BAND0 = 139, MP_RY0 = 171, MP_RH = 50, MP_P = 71, MP_RL = 10, MP_K = 1.28f, MP_SY0 = 229, MP_PX = 304, MP_PY = 36, MP_FY0 = 26, MP_FY1 = 251, MP_FA = 0.55f, MP_LIFT = 20;
 static const BhTex* mp_band() {   // black, fading out to both sides
     return sm_get("gband", [](std::vector<uint32_t>& px, int* w, int* h) {
         *w = 128; *h = 8; px.resize(128 * 8);
@@ -1275,12 +1275,32 @@ static void mp_draw(const Ctx& c) {
     sm_now += (float)dvb;
     if (!bh_vbuf) bh_vbuf = psp_reserve(BH_VSIZE);
     int l = sm_lang();
+    bool bgm = mp.foc == MP_BGM, mus = bgm || (mp.foc == MP_GRID && mp.col == MP_BGM_COL);
+    float lt = bgm ? MP_LIFT : 0.0f, ls = 2.5f * dvb;   // choosing the song: band, reel and song bar rise (BT3 fl_bgm)
+    mp.lift = mp.lift < lt ? std::min(lt, mp.lift + ls) : std::max(lt, mp.lift - ls);
+    const float MP_BAND = MP_BAND0 - mp.lift, MP_RY = MP_RY0 - mp.lift, MP_SY = MP_SY0 - mp.lift;
+    const BhTex* mbar = sm_piece(mus ? "music_bar_on" : "music_bar");   // song bar and its icon tab in one piece (480x48: tab over the bar's right end)
     bh_begin();
     const BhTex* nb = mp_img(mp.bg, 0);
     const BhTex* ob = mp.bgp >= 0 && mp.fade < 1 ? mp_img(mp.bgp, 0) : nullptr;
     if (nb) mp.fade = std::min(1.0f, mp.fade + dvb * 5.0f / 128.0f);
     if (ob) mp_cover(ob, 1);
     if (nb) mp_cover(nb, ob ? mp.fade : 1);
+    float fa = MP_FA * sm_cl((sm_now - mp.t0) / 15.0f);   // the chosen fighters, translucent behind: a team on each side (2 = the partner further out, behind)
+    for (int t = 0; t < 2; t++) {
+        int ks[2], nk = 0;
+        for (int i = 0; i < sm.n && nk < 2; i++) if (sm.s[sm.ord[i]].team == t) ks[nk++] = sm.ord[i];
+        for (int j = nk - 1; j >= 0; j--) {
+            const SmSide& d = sm.s[ks[j]];
+            if (d.pos < 0 || d.pos >= sm_cells() || sm_random(d.pos)) continue;
+            const RosterCell& cl = sm_cell(d.pos);
+            const BhTex* b = sm_big(cl.ids[d.form < cl.n ? d.form : 0], d.col + (d.dmg == 2 ? 64 : 0));
+            if (!b) continue;
+            float hh = MP_FY1 - MP_FY0, ww = hh * b->ow / (float)b->oh, cx = nk > 1 ? (j ? 58.0f : 150.0f) : 110.0f;
+            if (t) cx = 480.0f - cx;
+            bh_quad(b, t ? (float)b->ow : 0, t ? 0 : (float)b->ow, 0, (float)b->oh, cx - ww / 2, cx + ww / 2, MP_FY0, MP_FY1, sm_a(fa));
+        }
+    }
     if (const BhTex* gb = mp_band()) bh_quad(gb, 0, 128, 0, 8, 0, 480, MP_BAND, MP_BAND + 28, 0xFFFFFFFFu);
     int cm = mp_id(mp.row, mp.col) >= 0 ? mp_id(mp.row, mp.col) : mp.bg;
     if (const BhTex* t = mp_img(cm, 2)) { float h = 24, w = h * t->ow / t->oh; if (w > 380) { w = 380; h = w * t->oh / t->ow; } sm_at(t, 240 - w / 2, MP_BAND + 14 - h / 2, w, h); }
@@ -1300,10 +1320,12 @@ static void mp_draw(const Ctx& c) {
             float X0 = ccx + (x0 - ccx) * ss, X1 = ccx + (x0 + w - ccx) * ss, Y0 = ccy + (y0 - ccy) * ss, Y1 = ccy + (y0 + h - ccy) * ss;
             sm_qc(t, 0, (float)t->ow, 0, (float)t->oh, X0, X1, Y0, Y1, 0xFFFFFFFFu, -1e4f, 1e4f, cy0, cy1);
         };
-        if (i == MP_BGM_COL) {
+        if (i == MP_BGM_COL) {   // the music icon at the reel's end, joined to the song bar: not a cell
             const BhTex* mi = sm_piece("music_icon");
-            if (mi) q(mi, x + 2 * k, y + 2 * k, 46 * k, 30 * k, s);
-            else q(sm_text(std::to_string(mp.song + 1), 0, 46, 30, 1), x + 2 * k, y + 2 * k, 46 * k, 30 * k, s);
+            if (mbar) return;   // the bar piece carries its icon
+            ccx = 458;
+            if (mi) q(mi, ccx - 23, ccy - 15, 46, 30, s);
+            return;
         } else {
             int m = mp_id(r, i);
             if (m < 0) { if (r * MP_COLS + i >= (int)mp.ids.size()) return; q(sm_piece("cell_x"), x + 2 * k, y + 2 * k, -1, -1, s); }
@@ -1323,13 +1345,18 @@ static void mp_draw(const Ctx& c) {
     if (mp.rows > 1 && mp.foc == MP_GRID && mp.col != MP_BGM_COL) {   // more rows: the TTT arrows over and under the middle of the 6 chips
         const BhTex* au = sm_piece_rot("arrow_l", true);
         const BhTex* ad = sm_piece_rot("arrow_r", true);
-        float bob = 2.0f * (0.5f - 0.5f * cosf(sm_now * 6.2832f / 24.0f)), ax = MP_RL + (MP_COLS * MP_P - 3) / 2;
+        float bob = 2.0f * (0.5f - 0.5f * cosf(sm_now * 6.2832f / 24.0f)), ax = MP_RL + (MP_COLS * MP_P - 7) / 2;
         if (au) sm_at(au, ax - au->ow / 2.0f, MP_RY - au->oh * 0.55f - bob);
         if (ad) sm_at(ad, ax - ad->ow / 2.0f, MP_RY + MP_RH - ad->oh * 0.45f + bob);
     }
     // song plate
-    bool bgm = mp.foc == MP_BGM;
-    sm_at(sm_piece(bgm ? "color_row_on" : "color_row"), 4, MP_SY, 472, 22);
+    if (mbar) { float h = 480.0f * mbar->oh / mbar->ow; sm_at(mbar, 0, MP_SY + 22 - h, 480, h); }   // bottom on the button bar, height from the piece
+    else sm_at(sm_piece(mus ? "color_row_on" : "color_row"), 0, MP_SY, 480, 22);
+    if (const BhTex* wt = mus && !mbar ? sm_white() : nullptr) {   // selected with its icon: yellow outline
+        const uint32_t Y = 0xFF00FFFFu;
+        bh_quad(wt, 0, 8, 0, 8, 0, 480, MP_SY, MP_SY + 1.5f, Y); bh_quad(wt, 0, 8, 0, 8, 0, 480, MP_SY + 20.5f, MP_SY + 22, Y);
+        bh_quad(wt, 0, 8, 0, 8, 0, 1.5f, MP_SY, MP_SY + 22, Y); bh_quad(wt, 0, 8, 0, 8, 478.5f, 480, MP_SY, MP_SY + 22, Y);
+    }
     static auto songs = [] {
         std::vector<std::array<std::string, 2>> v;
         if (FILE* f = fopen("../../games/ttt/names/songs.txt", "rb")) {
@@ -1349,11 +1376,13 @@ static void mp_draw(const Ctx& c) {
         return v;
     }();
     std::string sn = mp.song < (int)songs.size() ? songs[mp.song][l] : std::to_string(mp.song + 1);
-    sm_text_at(sm_text(sn, 3, 400, 16, 1), 40, MP_SY + 3, 400, 16);
+    sm_text_at(sm_text(sn, 3, 400, 16, 0), 14, MP_SY + 3, 400, 16);
     if (bgm) {
-        float wob = (sm_frame / 8) & 1 ? 2.0f : 0.0f;
-        sm_at(sm_piece("arrow_l"), 14 + wob, MP_SY + 4);
-        sm_at(sm_piece("arrow_r"), 480 - 14 - 11 - wob, MP_SY + 4);
+        const BhTex* au = sm_piece_rot("arrow_l", true);
+        const BhTex* ad = sm_piece_rot("arrow_r", true);
+        float bob = 2.0f * (0.5f - 0.5f * cosf(sm_now * 6.2832f / 24.0f));
+        if (au) sm_at(au, 240 - au->ow / 2.0f, MP_SY - au->oh * 0.6f - bob);
+        if (ad) sm_at(ad, 240 - ad->ow / 2.0f, MP_SY + 22 - ad->oh * 0.4f + bob);
     }
     // time and senzu (TTT S+0x214 +8, +0xC, +0x10): Square / its key enters
     bool pn = mp.foc == MP_PANEL;
