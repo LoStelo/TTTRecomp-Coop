@@ -312,13 +312,6 @@ static void s3d_edit(uint32_t o, S3dPose& P, int phase, int sys, int frame) {
                 if (s3d_fall_len > 8 && P.f0 >= 0) { float t = ((float)(frame - P.f0) - 0.55f * s3d_fall_len) / (0.45f * s3d_fall_len); t = std::min(1.0f, std::max(0.0f, t)); w = t * t * (3.0f - 2.0f * t); }
                 if (P.land >= 0) { float t = std::min(1.0f, (frame - P.land + 1) / 4.0f); w = std::max(w, t * t * (3.0f - 2.0f * t)); }
                 P.off = std::min(w * (g - fy), g - fa);
-                static int lg = 0;
-                if (cv_owner() == 5 && lg < 220 && (frame - P.f0) % 3 == 0) {
-                    float ws[3] = {0, 0, 0}, rt[3] = {0, 0, 0}, hd[3] = {0, 0, 0};
-                    s3d_bone_pos(o, tb, 0x03, ws); s3d_bone_pos(o, tb, 0, rt); s3d_bone_pos(o, tb, 0x2F, hd);
-                    lg++;
-                    printf("scene3d: caida personaje %d cuadro %d de %d: pie %.2f, cuerpo %.2f, suelo %.2f, ajuste %.2f, toque %d, raiz %.2f, cintura %.2f, cabeza %.2f, altura %.1f\n", sys, frame - P.f0, s3d_fall_len, fy, fa, g, P.off, P.land >= 0 ? P.land - P.f0 : -1, rt[1], ws[1], hd[1], hh);
-                }
                 uint32_t bt2 = psp_l32(hdr + 0x50);
                 if (bt2 && bt2 < 0x08000000u) bt2 += hdr;
                 if (P.off != 0.0f && bt2) for (uint32_t b = 0; b < nb && b < 256; b++) for (uint32_t h2 = 0; h2 < 128; h2 += 64) {   // every bone id of the model (physics bones have ids above the count)
@@ -687,7 +680,7 @@ static void tp_slots(char* b, size_t n) {
     int k = 0;
     for (uint32_t i = 0; i < 4; i++) k += snprintf(b + k, n - (size_t)k, "%s[%u 0x%X %u %u]", i ? " " : "", psp_l32(rq + 0x14 * i), psp_l32(rq + 0x14 * i + 0x10), psp_l32(rq + 0x14 * i + 4), psp_l32(rq + 0x14 * i + 8));
 }
-static void tp_req(const Ctx& c, int vid, int kind) {
+static void tp_req(const Ctx& c, int vid, int kind, bool view = true) {
     uint32_t o = cv_objp(vid);
     if (!o || !tp_ensure(c)) { static int logs = 0; if (logs++ < 10) { printf("tp: peticion sin objeto (visor %d)\n", vid); fflush(stdout); } return; }
     int k = tp_al[0].o == o ? 0 : tp_al[1].o == o ? 1 : -1;
@@ -706,7 +699,7 @@ static void tp_req(const Ctx& c, int vid, int kind) {
     if (r) gone = kind == 0;
     if (kind == 1) {
         if (tp_show < 0) { const char* e = getenv("TTT_SEL3D_TP_SHOW"); tp_show = e && *e ? atoi(e) : 2; }
-        if (r && tp_show > 0) { tp_hid = id; tp_hid_o = o; tp_hid_t = tp_t; s3d_hide = true; }
+        if (r && tp_show > 0 && view) { tp_hid = id; tp_hid_o = o; tp_hid_t = tp_t; s3d_hide = true; }
     }
     static int logs = 0;
     if (logs++ < 40) {
@@ -714,6 +707,13 @@ static void tp_req(const Ctx& c, int vid, int kind) {
         printf("tp: peticion %s, objeto %d (visor %d), personaje %d, resultado %u, ranuras %s, lineas %u, pausa 0x%08X\n", kind ? "aparecer" : "desaparecer", id, vid, cv.sys, r, b, psp_l32(tp_w + 8), psp_l32(0x08B48A20u + 0x5C60));
         fflush(stdout);
     }
+}
+static bool tp_ready(uint32_t o) {   // the appear of o reached the body lines (TTT_SEL3D_TP_SHOW steps), or none runs for it
+    int k = tp_al[0].o == o ? 0 : tp_al[1].o == o ? 1 : -1;
+    if (!tp_w || k < 0) return true;
+    uint32_t rq = psp_l32(tp_w);
+    for (uint32_t i = 0; i < 4; i++) if ((int)psp_l32(rq + 0x14 * i) == 6 + k && (psp_l32(rq + 0x14 * i + 0x10) & 2)) return (int)psp_l32(rq + 0x14 * i + 8) >= tp_show;
+    return true;
 }
 static void tp_tick(const Ctx& c) {
     if (!tp_w) return;

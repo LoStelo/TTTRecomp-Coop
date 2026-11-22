@@ -1,7 +1,6 @@
 // item 81: BT3 style select with the select 3D view on: the model of each side standing in one stage scene (viewer owner 5)
-struct ScModel { int r = 0, obj = -1, sys = -1, col = 0, dmg = 0, req = 0, menu = -1, phase = 0, tries = 0; uint32_t buf = 0; bool probed = false, fall = false; float base = 1.0f; };
-struct ScTime { uint64_t load = 0, make = 0, swap = 0, gap = 0; int left = 0; };
-struct ScSide { ScTime tm; int want = -1, wcol = 0, wdmg = 0; bool pend = false, ret = false; uint32_t done = 0; ScModel cur, nxt; S3dPose ps; };
+struct ScModel { int r = 0, obj = -1, sys = -1, col = 0, dmg = 0, req = 0, menu = -1, phase = 0, tries = 0; uint32_t buf = 0; uint64_t tp_t = 0; bool probed = false, fall = false, tp = false, hold = false, gone = false; float base = 1.0f; };
+struct ScSide { int want = -1, wcol = 0, wdmg = 0; bool pend = false, ret = false; uint32_t done = 0; ScModel cur, nxt; S3dPose ps; };
 static ScSide sc_s[2];
 static bool sc_on = false, sc_new = false;
 static int sc_seen = -999, sc_map = -1;
@@ -46,7 +45,6 @@ static void sc_close(const Ctx& c, const char* why) {
 }
 static void sc_load(const Ctx& c, int k) {
     ScSide& s = sc_s[k];
-    uint64_t t0 = psp_time_us();
     sc_free(c, s.nxt);
     ScModel& x = s.nxt;
     x.r = s.cur.obj >= 0 ? s.cur.r ^ 1 : 0;
@@ -57,7 +55,10 @@ static void sc_load(const Ctx& c, int k) {
     uint32_t idx = mpm_call(c, 0x089C6CA0u, (uint32_t)x.sys, (uint32_t)x.col) & 0xFFFFu, d = 0;
     x.dmg = s.wdmg == 2 ? (psp_disc_dmg(idx, &d) ? 2 : 0) : s.wdmg == 1 && psp_disc_lv1(idx) ? 1 : 0;
     if (x.dmg == 2) idx = d;
-    x.fall = !s.ret && !(s.cur.sys == x.sys && s.cur.obj >= 0) && s3d_fall && s3d_fmode != 2 && s3d_entry() != 1;   // a colour or costume change of the same character: no fall
+    bool same = s.cur.sys == x.sys && s.cur.obj >= 0;   // a colour or costume change of the same character: no entrance
+    x.fall = !s.ret && !same && s3d_fall && s3d_fmode != 2 && s3d_entry() != 1;
+    x.tp = !s.ret && !same && s3d_entry() == 1;
+    if (x.tp && s.cur.obj >= 0 && s.cur.phase == 2 && !s.cur.hold && !s.cur.gone) { tp_req(c, s.cur.obj, 0, false); s.cur.gone = true; }   // the shown one vanishes while the new one loads
     s.ret = false;
     psp_disc_hold(idx, true);
     uint32_t sz = mpm_call(c, 0x08831CACu, idx);
@@ -69,20 +70,10 @@ static void sc_load(const Ctx& c, int k) {
     for (uint32_t o = 0; o < 0x40; o += 4) psp_s32(rc + o, 0);
     psp_s32(rc, x.buf); psp_s32(rc + 4, sz); psp_s32(rc + 8, idx);
     s.pend = true;
-    s.tm = ScTime(); s.tm.load = psp_time_us() - t0;
-}
-static void sc_dump(int k, const ScModel& m, const char* what) {   // animation state of a side's model
-    static int logs = 0;
-    uint32_t o = m.obj >= 0 ? cv_objp(m.obj) : 0;
-    if (!o || logs++ >= 160) return;
-    printf("scene3d: lado %d %s: objeto %d, personaje %d, marca %d, fase %d, anim 0x%08X de %.0f cuadros, tiempo %.1f, modo %d, velocidad %.2f, sin anim %u, caida 0x%08X, espera 0x%08X, registro 0x%08X (pak 0x%08X), modelo 0x%08X, cuadro %d\n", k, what, m.obj, m.sys, sc_slot(o), m.phase,
-           psp_l32(o + 0xB60), cv_rf(o + 0xB64), cv_rf(o + 0xC98), (int)psp_l32(o + 0xC94), cv_rf(o + 0xCA0), (unsigned)psp_l8(o + 0xC90), psp_l32(o + 0x738 + 24), psp_l32(o + 0x738 + 28), psp_l32(o + 0x10), psp_l32(psp_l32(o + 0x10)), psp_l32(o + 0x14), s3d_frame);
-    fflush(stdout);
 }
 static void sc_create(const Ctx& c, int k) {
     ScModel& m = sc_s[k].nxt;
     sc_s[k].pend = false;
-    uint64_t t0 = psp_time_us();
     cv_flags();
     int id = (int)mpm_call(c, 0x089AE0A4u, 2, sc_rec[k][m.r], 1, 0xFFFFFFFFu);
     uint32_t o = cv_objp(id);
@@ -93,7 +84,6 @@ static void sc_create(const Ctx& c, int k) {
     if (psp_l32(o + 0x738 + 4 * 7)) mpm_call(c, 0x089B14C8u, o, 7, 2);
     m.base = cv_rf(o + 0xCA0) * 0.5f;
     cv_wf(o + 0xCA0, m.base);
-    sc_s[k].tm.make = psp_time_us() - t0;
 }
 // side k stands at x, turned toward the centre (object transform +0x950 position, +0x960 angles, rebuilt by 0x089B2740)
 static void sc_place(const Ctx& c, uint32_t o, int k, float x) {
@@ -160,19 +150,21 @@ static void sc_step(const Ctx& c, int k) {
         if (ok && s3d_known.find(n.sys) == s3d_known.end()) s3d_feet_of(o, tb, h, s3d_known[n.sys]);
         if (!ok && ++n.tries < 10) return;
         n.probed = true;
-        uint64_t t0 = psp_time_us();
         sc_free(c, s.cur);
-        s.tm.swap = psp_time_us() - t0; s.tm.left = 20;
         s.cur = n; n = ScModel(); s.ps.blend = 0; sc_new = true;
         ScModel& m = s.cur;
         if (m.fall) { psp_s32(o + 0x738 + 4 * 6, s3d_fall); mpm_call(c, 0x089B14C8u, o, 6, 1); m.phase = 1; s.ps.f0 = s3d_frame; s.ps.off = 0.0f; cv_wf(o + 0xCA0, m.base * s3d_fspeed); }
-        else m.phase = 2;
+        else {
+            m.phase = 2;
+            if (m.tp) { tp_req(c, m.obj, 1, false); m.hold = true; m.tp_t = psp_time_us(); }   // hidden until its appear reaches the body
+        }
         int tr = m.tries; m.tries = 0;
         static int logs = 0;
         if (logs++ < 40) { printf("scene3d: lado %d: personaje %d visible%s, %d cuadros medidos%s\n", k, m.sys, m.fall ? ", cae" : "", tr + 1, ok ? "" : " (pose no valida)"); fflush(stdout); }
     }
     ScModel& m = s.cur;
     uint32_t oc = m.obj >= 0 ? cv_objp(m.obj) : 0;
+    if (oc && m.hold && (tp_ready(oc) || psp_time_us() - m.tp_t > 400000)) m.hold = false;
     if (oc && m.phase == 1 && psp_l32(oc + 0xC94) == 0) {   // landed: idle, blended from the last pose
         m.phase = 2;
         if (s.ps.f0 >= 0 && s3d_frame - s.ps.f0 > 8) s3d_fall_len = s3d_frame - s.ps.f0;
@@ -182,7 +174,6 @@ static void sc_step(const Ctx& c, int k) {
         if (psp_l32(oc + 0x738 + 4 * 7)) mpm_call(c, 0x089B14C8u, oc, 7, 2);
         s.ps.blend = S3D_BLEND;
         m.tries = 0;
-        sc_dump(k, m, "aterriza");
     }
 }
 // body draw (0x0880CAF4): the fall's feet and the blend to idle of each side
@@ -200,26 +191,17 @@ static void sc_draw(Ctx& c) {
     uint32_t mgr = psp_l32(0x08A7E260u);
     if (!mgr) return;
     sc_seq++;
-    {   // one line per change: cost of each step and the longest frame around it
-        static uint64_t last = 0;
-        static int logs = 0;
-        uint64_t now = psp_time_us(), gap = last ? now - last : 0;
-        last = now;
-        for (int k = 0; k < 2; k++) {
-            ScTime& t = sc_s[k].tm;
-            if (t.load || t.left) t.gap = std::max(t.gap, gap);
-            if (t.left > 0 && --t.left == 0) {
-                if (logs++ < 60) { printf("scene3d: cambio lado %d: leer %.1f ms, crear %.1f ms, relevo %.1f ms, cuadro mas largo %.1f ms\n", k, t.load / 1000.0, t.make / 1000.0, t.swap / 1000.0, t.gap / 1000.0); fflush(stdout); }
-                t = ScTime();
-            }
-        }
-    }
     for (int k = 0; k < 2; k++) sc_step(c, k);
-    uint32_t oc[2], on[2];
+    uint32_t oc[2], on[2], hid[4];
+    int nh = 0;
     float h = 19.0f;
     for (int k = 0; k < 2; k++) {
         oc[k] = sc_s[k].cur.obj >= 0 ? cv_objp(sc_s[k].cur.obj) : 0; on[k] = sc_s[k].nxt.obj >= 0 ? cv_objp(sc_s[k].nxt.obj) : 0;
         if (oc[k]) h = std::max(h, cv_height(oc[k]));
+    }
+    for (int k = 0; k < 2; k++) {   // hidden: the new one being measured, and one waiting for its appear
+        if (on[k]) hid[nh++] = on[k];
+        if (oc[k] && sc_s[k].cur.hold) hid[nh++] = oc[k];
     }
     float top = -h * (1.0f + sc_top), bot = h * sc_bot, want[3] = {(top + bot) * 0.5f + sc_dn * (bot - top), (bot - top) * 0.5f / std::max(0.05f, sc_t0), 0};
     uint64_t now = psp_time_us();
@@ -249,16 +231,11 @@ static void sc_draw(Ctx& c) {
     bool lok = L && L < 0x10000000u && cnt <= 48;
     for (uint32_t i = 0; lok && i < cnt; i++) keep[i] = psp_l32(L + 4 * i);
     uint32_t nv = 0;
-    for (int k = 0; lok && k < 2; k++) if (oc[k]) psp_s32(L + 4 * nv++, oc[k]);
-    {
-        static int lg = 0;
-        bool win = sc_s[0].tm.left || sc_s[1].tm.left || sc_s[0].pend || sc_s[1].pend || on[0] || on[1];
-        if (win && lg++ < 120) { printf("scene3d: cuadro %d: visibles %u, ocultos %d, lista %s (%u), escenario %s\n", s3d_frame, nv, (on[0] ? 1 : 0) + (on[1] ? 1 : 0), lok ? "si" : "no", cnt, stage ? "si" : "no"); fflush(stdout); }
-    }
+    for (int k = 0; lok && k < 2; k++) if (oc[k] && !sc_s[k].cur.hold) psp_s32(L + 4 * nv++, oc[k]);
     if (lok) psp_s32(L + 0xC0, nv);
     if (nv || !lok) cl_call(c, 0x0880BD3Cu, 0, 0, 0, 0, 0, 0);
-    for (int k = 0; lok && k < 2; k++) if (on[k]) {   // hidden: drawn clipped to one pixel, only so the game fills its bone matrices
-        psp_s32(L, on[k]); psp_s32(L + 0xC0, 1);
+    for (int k = 0; lok && k < nh; k++) {   // hidden: drawn clipped to one pixel, only so the game fills its bone matrices
+        psp_s32(L, hid[k]); psp_s32(L + 0xC0, 1);
         s3d_mark_list(c, 0x00EA0001u, 0);
         cl_call(c, 0x0880BD3Cu, 0, 0, 0, 0, 0, 0);
         s3d_mark_list(c, 0x00EA0000u, 0);
@@ -269,6 +246,7 @@ static void sc_draw(Ctx& c) {
     cl_call(c, 0x0887BAA4u, 1, 0, 0, 0, 0, 0);
     cl_call(c, 0x089BDFE4u, 0, 0, 0, 0, 0, 0);
     cl_call(c, 0x089BE034u, 0, 0, 0, 0, 0, 0);
+    tp_draw(c);
     s3d_mark_list(c, 0x00E90000u, 0);
     sc_drawn = true;
     static int logs = 0;
