@@ -732,6 +732,24 @@ static const BhTex* sm_piece(const char* name) {
         return ok;
     });
 }
+// a piece turned a quarter (cw: clockwise), cached apart: the TTT side arrows serve as the reel's up and down arrows
+static const BhTex* sm_piece_rot(const char* name, bool cw) {
+    std::string k = std::string(cw ? "r+:" : "r-:") + name;
+    return sm_get(k, [n = std::string(name), cw](std::vector<uint32_t>& px, int* w, int* h) {
+        std::vector<uint32_t> s;
+        int sw = 0, sh = 0;
+        auto it = sm_origins().find(n);
+        bool ok = it != sm_origins().end() && sm_orig_png(it->second, s, &sw, &sh);
+        if (!ok) ok = sm_file("../../games/ttt/select_bt3/" + n + ".png", s, &sw, &sh);
+        if (!ok || sw <= 0 || sh <= 0) return false;
+        *w = sh; *h = sw; px.assign((size_t)sw * sh, 0);
+        for (int y = 0; y < sh; y++) for (int x = 0; x < sw; x++) {
+            int nx = cw ? sh - 1 - y : y, ny = cw ? x : sw - 1 - x;
+            px[(size_t)ny * sh + nx] = s[(size_t)y * sw + x];
+        }
+        return true;
+    });
+}
 static const BhTex* sm_small(int menu) {
     return sm_get("s:" + std::to_string(menu), [menu](std::vector<uint32_t>& px, int* w, int* h) { return psp_sel_small(menu, px, w, h); });
 }
@@ -1039,6 +1057,13 @@ static void sm_side_draw(const Ctx& c, int k) {
                 else if (!plain && !waiting && i == a.offi && a.off >= 0 && sm_now - a.off < 4) s = 1.16f - 0.04f * (sm_now - a.off);
                 chip(mi, i, sy + 3 + dy, s, scur, isc);
             }
+        if (d.st == SM_GRID && !waiting && !forms && !plain && n > 7) {   // the rows go on: TTT arrows over and under the middle chip, bobbing outward
+            const BhTex* au = sm_piece_rot("arrow_l", true);
+            const BhTex* ad = sm_piece_rot("arrow_r", true);
+            float bob = 2.0f * (0.5f - 0.5f * cosf(sm_now * 6.2832f / 24.0f)), ax = L + 56 * 3 + 25;   // fixed on the middle chip (4th), as BT3
+            if (au) { float w = au->ow * 1.0f, h = au->oh * 1.0f; sm_at(au, ax - w / 2, sy - h * 0.55f - bob, w, h, ca); }
+            if (ad) { float w = ad->ow * 1.0f, h = ad->oh * 1.0f; sm_at(ad, ax - w / 2, sy + 40 - h * 0.45f + bob, w, h, ca); }
+        }
     }
     // colour and customize boxes slide 232 toward the side's edge with their alpha
     float q0 = sm_box_q(d, a, 0), q1 = sm_box_q(d, a, 1), bx = top ? 4.0f : 476.0f - SM_BW, tr = SM_BW + 8;
