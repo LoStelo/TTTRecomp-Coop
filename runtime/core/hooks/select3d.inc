@@ -28,6 +28,7 @@ static int s3d_fmode = 0;
 struct S3dSwitch { int sys = -1, n = -1, f0 = 0, created = -1, landed = -1; uint64_t t0 = 0, ms = 0; bool hit = false; };
 static S3dSwitch s3d_sw;
 
+static bool sc_blocks();
 static bool s3d_enabled() {
     static int v = 0, n = 0;
     if ((n++ & 63) == 0) { const char* e = getenv("TTT_SELECT_3D"); v = e && *e ? atoi(e) : 0; }
@@ -101,26 +102,24 @@ static void s3d_cache_free(const Ctx& c) {
 
 // soft change from the last pose of the landing to the idle: the bone matrices blend for S3D_BLEND frames
 static const int S3D_BLEND = 4;
-static float s3d_pose[256][32];
-static int s3d_bone[256], s3d_nb = 0, s3d_blend = 0;
-static uint32_t s3d_snap_o = 0, s3d_snap_md = 0;   // the pose belongs to this object and model: never blended into another one
+struct S3dPose { float pose[256][32]; int bone[256], nb = 0, blend = 0, f0 = -1, lf0 = -2, land = -1; uint32_t so = 0, smd = 0; float off = 0.0f, fprev = 1e9f; bool down = false; };   // last pose, blend, fall start and feet offset of one model
+static S3dPose s3d_ps;
 static uint32_t s3d_mtx(uint32_t o) {
     uint32_t mb = psp_l32(o + 0x16B0);
     return mb && mb < 0x10000000u ? psp_l32(mb + 4 * psp_l32(o + 0x16B4) + 0xC) : 0;
 }
-static float s3d_off = 0.0f;   // vertical offset given to the fall so the feet land on the floor (world Y down)
-static int s3d_fall_f0 = -1, s3d_fall_len = 0;
-static void s3d_snap(uint32_t o) {
+static int s3d_fall_len = 0;
+static void s3d_snap(uint32_t o, S3dPose& P) {
     uint32_t hdr = psp_l32(o + 0x14), bt = hdr ? psp_l32(hdr + 0x50) : 0, nb = hdr ? psp_l32(hdr + 8) : 0, tb = s3d_mtx(o);
     if (bt && bt < 0x08000000u) bt += hdr;
-    s3d_nb = 0; s3d_snap_o = o; s3d_snap_md = hdr;
+    P.nb = 0; P.so = o; P.smd = hdr;
     if (!bt || !tb || tb >= 0x10000000u) return;
     for (uint32_t i = 0; i < nb && i < 256; i++) {
         int id = psp_l16(bt + 0xA0 * i + 0xA) & 0xFF;
         if (id >= 0x77) continue;   // the table holds 0x3B80 bytes: 119 ids (EBOOT_TTT 120.1)
-        s3d_bone[s3d_nb] = id;
-        for (int k = 0; k < 32; k++) s3d_pose[s3d_nb][k] = cv_rf(tb + (uint32_t)id * 128 + 4 * (uint32_t)k);   // both matrices of the bone: the draw emits the two (vertices blend between them)
-        s3d_nb++;
+        P.bone[P.nb] = id;
+        for (int k = 0; k < 32; k++) P.pose[P.nb][k] = cv_rf(tb + (uint32_t)id * 128 + 4 * (uint32_t)k);   // both matrices of the bone: the draw emits the two (vertices blend between them)
+        P.nb++;
     }
 }
 // first frame of a model: its idle pose frames the camera (waist 0x03 to head 0x2F), the model is not drawn that frame
@@ -129,7 +128,7 @@ static bool s3d_probed = false, s3d_hide = false;
 static int s3d_ptries = 0, s3d_land_f = -1;
 static void s3d_mark_list(Ctx& c, uint32_t a, uint32_t b);
 static void s3d_objmark(Ctx& c, bool before) { if (s3d_hide && cv_owner() == 2) s3d_mark_list(c, before ? 0x00EA0001u : 0x00EA0000u, 0); }
-struct S3dCam { float v[4]; int feet[6] = {0}, nf = 0; float g = 0.0f; };   // camera, and the foot bones with their floor level in the idle pose
+struct S3dCam { float v[4] = {0, 0, 0, 0}; int feet[6] = {0}, nf = 0; float g = 0.0f, h = 19.0f; bool cam = false; uint32_t skip[8] = {0}; };   // skip: bones that stay on the floor under the model (ground marker)   // camera, and the foot bones with their floor level in the idle pose
 static std::map<int, S3dCam> s3d_known;   // camera measured on each character's idle: the next time it starts there
 // bone position in the pose: bind position through the skinning matrix (row vectors). TTT models keep their vertices in
 // normalized units, so the matrix carries a uniform scale (about the model height; 1 in converted BT3 models): the
@@ -226,21 +225,24 @@ static void s3d_feet_of(uint32_t o, uint32_t tb, float h, S3dCam& k) {
     uint32_t hdr = psp_l32(o + 0x14), bt = hdr ? psp_l32(hdr + 0x50) : 0, nb = hdr ? psp_l32(hdr + 8) : 0;
     if (bt && bt < 0x08000000u) bt += hdr;
     std::vector<std::pair<float, int>> lo;
+    float ox = cv_rf(o + 0x950), oz = cv_rf(o + 0x958);   // where the model stands (the BT3 scene places each side off the origin)
+    memset(k.skip, 0, sizeof k.skip);
     for (uint32_t i = 0; bt && i < nb && i < 256; i++) {
         int id = psp_l16(bt + 0xA0 * i + 0xA) & 0xFF;
         if (!id || id == 0x11 || id == 0x1F || id == 0x2D || (id >= 0x34 && id <= 0x36)) continue;
         float p[3];
         if (!s3d_bone_pos(o, tb, id, p)) continue;
-        if (std::fabs(p[1]) < 0.03f * h && sqrtf(p[0] * p[0] + p[2] * p[2]) < 0.03f * h) continue;
+        float dx = p[0] - ox, dz = p[2] - oz;
+        if (std::fabs(p[1]) < 0.03f * h && sqrtf(dx * dx + dz * dz) < 0.03f * h) { k.skip[id >> 5] |= 1u << (id & 31); continue; }
         lo.push_back({p[1], id});
     }
     k.nf = 0;
     if (lo.empty()) return;
     std::sort(lo.begin(), lo.end(), [](const std::pair<float, int>& a, const std::pair<float, int>& b) { return a.first > b.first; });
     for (auto& x : lo) if (k.nf < 6 && x.first >= lo[0].first - 0.06f * h) k.feet[k.nf++] = x.second;
-    k.g = lo[0].first;
+    k.g = lo[0].first; k.h = h;
     static int logs = 0;
-    if (logs++ < 24) { printf("select3d: personaje %d, pies:", cv.sys); for (int i = 0; i < k.nf; i++) printf(" 0x%02X", k.feet[i]); printf(", suelo %.2f (altura %.1f)\n", k.g, h); fflush(stdout); }
+    if (logs++ < 24) { printf("select3d: personaje %d (%.1f, %.1f), pies:", cv.sys, ox, oz); for (int i = 0; i < k.nf; i++) printf(" 0x%02X", k.feet[i]); printf(", suelo %.2f (altura %.1f)\n", k.g, h); fflush(stdout); }
 }
 static void s3d_probe(uint32_t o, uint32_t tb) {
     float h = cv.h > 1.0f ? cv.h : 19.0f, hd[3] = {0, 0, 0}, ws[3] = {0, 0, 0}, sc[3] = {0, 0, 0};
@@ -248,7 +250,7 @@ static void s3d_probe(uint32_t o, uint32_t tb) {
     s3d_hide = true;
     if (!ok && ++s3d_ptries < 10) return;
     s3d_probed = true; s3d_hide = false;
-    if (ok) { s3d_set_want(hd, ws, h); memcpy(s3d_known[cv.sys].v, s3d_want, sizeof s3d_want); s3d_feet_of(o, tb, h, s3d_known[cv.sys]); }
+    if (ok) { s3d_set_want(hd, ws, h); memcpy(s3d_known[cv.sys].v, s3d_want, sizeof s3d_want); s3d_known[cv.sys].cam = true; s3d_feet_of(o, tb, h, s3d_known[cv.sys]); }
     static int logs = 0;
     if (logs++ < 24) { printf("select3d: personaje %d, reposo %s: cabeza (%.1f, %.1f, %.1f), cintura (%.1f, %.1f, %.1f), escalas %.1f %.1f %.1f, altura %.1f, centro y %.1f, distancia %.1f, %d cuadros\n", cv.sys,
                                ok ? "medido" : "no valido", hd[0], hd[1], hd[2], ws[0], ws[1], ws[2], sc[0], sc[1], sc[2], h, s3d_want[1], s3d_want[3], s3d_ptries + 1); fflush(stdout); }
@@ -282,49 +284,68 @@ static void s3d_predraw(uint32_t o) {
     }
 }
 // body draw of the select model (0x0880CAF4, the bone matrices of this frame are already built): the fall's feet and the blend to idle
-static void s3d_body(uint32_t o) {
-    if (cv_owner() != 2 || cv.cur < 0 || o != cv_objp(cv.obj[cv.cur]) || s3d_seq == s3d_seq_done) return;
-    s3d_seq_done = s3d_seq;
+static void s3d_edit(uint32_t o, S3dPose& P, int phase, int sys, int frame) {
     uint32_t tb = s3d_mtx(o);
     if (!tb || tb >= 0x10000000u) return;
     uint32_t hdr = psp_l32(o + 0x14), nb = hdr && hdr < 0x10000000u ? psp_l32(hdr + 8) : 0;
-    if (s3d_phase == 1) {   // falling: the feet never go under the floor, and in the last part of the fall they are taken down onto it
-        s3d_off = 0.0f;
-        auto kn = s3d_known.find(cv.sys);
+    if (phase == 1) {   // falling: the feet never go under the floor, and in the last part of the fall they are taken down onto it
+        P.off = 0.0f;
+        auto kn = s3d_known.find(sys);
         if (kn != s3d_known.end() && kn->second.nf && nb) {
-            float fy = -1e9f, p[3];
+            float fy = -1e9f, fa = -1e9f, p[3];
             for (int i = 0; i < kn->second.nf; i++) if (s3d_bone_pos(o, tb, kn->second.feet[i], p)) fy = std::max(fy, p[1]);
+            uint32_t bt0 = psp_l32(hdr + 0x50);
+            if (bt0 && bt0 < 0x08000000u) bt0 += hdr;
+            for (uint32_t i = 0; bt0 && i < nb && i < 256; i++) {   // the lowest bone of the body: nothing goes under the floor
+                int id = psp_l16(bt0 + 0xA0 * i + 0xA) & 0xFF;
+                if (!id || id == 0x11 || id == 0x1F || id == 0x2D || (id >= 0x34 && id <= 0x36) || (kn->second.skip[id >> 5] >> (id & 31) & 1)) continue;
+                if (s3d_bone_pos(o, tb, id, p)) fa = std::max(fa, p[1]);
+            }
             if (fy > -1e8f) {
-                float g = kn->second.g, w = 0.0f;
-                if (s3d_fall_len > 8 && s3d_fall_f0 >= 0) { float t = ((float)(s3d_frame - s3d_fall_f0) - 0.55f * s3d_fall_len) / (0.45f * s3d_fall_len); t = std::min(1.0f, std::max(0.0f, t)); w = t * t * (3.0f - 2.0f * t); }
-                s3d_off = fy > g ? g - fy : w * (g - fy);
+                float g = kn->second.g, hh = std::max(1.0f, kn->second.h), w = 0.0f;
+                if (fa < fy) fa = fy;
+                if (P.lf0 != P.f0) { P.lf0 = P.f0; P.land = -1; P.fprev = 1e9f; P.down = false; }
+                float dv = P.fprev < 1e8f ? fy - P.fprev : 0.0f;   // world Y down: the feet descend while it grows
+                if (dv > 0.01f * hh) P.down = true;
+                if (P.land < 0 && (fa >= g || (P.down && dv < 0.002f * hh))) P.land = frame;   // touchdown: on the floor, or the feet stopped descending
+                P.fprev = fy;
+                if (s3d_fall_len > 8 && P.f0 >= 0) { float t = ((float)(frame - P.f0) - 0.55f * s3d_fall_len) / (0.45f * s3d_fall_len); t = std::min(1.0f, std::max(0.0f, t)); w = t * t * (3.0f - 2.0f * t); }
+                if (P.land >= 0) { float t = std::min(1.0f, (frame - P.land + 1) / 4.0f); w = std::max(w, t * t * (3.0f - 2.0f * t)); }
+                P.off = std::min(w * (g - fy), g - fa);
+                static int lg = 0;
+                if (cv_owner() == 5 && lg < 220 && (frame - P.f0) % 3 == 0) {
+                    float ws[3] = {0, 0, 0}, rt[3] = {0, 0, 0}, hd[3] = {0, 0, 0};
+                    s3d_bone_pos(o, tb, 0x03, ws); s3d_bone_pos(o, tb, 0, rt); s3d_bone_pos(o, tb, 0x2F, hd);
+                    lg++;
+                    printf("scene3d: caida personaje %d cuadro %d de %d: pie %.2f, cuerpo %.2f, suelo %.2f, ajuste %.2f, toque %d, raiz %.2f, cintura %.2f, cabeza %.2f, altura %.1f\n", sys, frame - P.f0, s3d_fall_len, fy, fa, g, P.off, P.land >= 0 ? P.land - P.f0 : -1, rt[1], ws[1], hd[1], hh);
+                }
                 uint32_t bt2 = psp_l32(hdr + 0x50);
                 if (bt2 && bt2 < 0x08000000u) bt2 += hdr;
-                if (s3d_off != 0.0f && bt2) for (uint32_t b = 0; b < nb && b < 256; b++) for (uint32_t h2 = 0; h2 < 128; h2 += 64) {   // every bone id of the model (physics bones have ids above the count)
-                    uint32_t bid = psp_l16(bt2 + 0xA0 * b + 0xA) & 0xFFu, a = tb + bid * 128 + h2 + 4 * 13; if (bid < 0x77) cv_wf(a, cv_rf(a) + s3d_off);
+                if (P.off != 0.0f && bt2) for (uint32_t b = 0; b < nb && b < 256; b++) for (uint32_t h2 = 0; h2 < 128; h2 += 64) {   // every bone id of the model (physics bones have ids above the count)
+                    uint32_t bid = psp_l16(bt2 + 0xA0 * b + 0xA) & 0xFFu, a = tb + bid * 128 + h2 + 4 * 13; if (bid < 0x77) cv_wf(a, cv_rf(a) + P.off);
                 }
             }
         }
         return;
     }
-    if (s3d_blend <= 0 || !s3d_nb) return;
-    if (o != s3d_snap_o || hdr != s3d_snap_md) {
+    if (P.blend <= 0 || !P.nb) return;
+    if (o != P.so || hdr != P.smd) {
         static int logs = 0;
-        if (logs++ < 20) printf("select3d: mezcla de pose descartada: el objeto cambio (0x%08X -> 0x%08X, modelo 0x%08X -> 0x%08X)\n", s3d_snap_o, o, s3d_snap_md, hdr);
-        s3d_blend = 0; return;
+        if (logs++ < 20) printf("select3d: mezcla de pose descartada: el objeto cambio (0x%08X -> 0x%08X, modelo 0x%08X -> 0x%08X)\n", P.so, o, P.smd, hdr);
+        P.blend = 0; return;
     }
-    float t = 1.0f - (float)s3d_blend / (float)(S3D_BLEND + 1);
+    float t = 1.0f - (float)P.blend / (float)(S3D_BLEND + 1);
     t = t * t * (3.0f - 2.0f * t);
     // by the skeleton: each bone's rotation blends as a quaternion and its joint keeps its offset from the parent (blended in the parent's
     // frame), so bones keep their length and the parts stay attached; the root's position blends in a line
     uint32_t bt = psp_l32(hdr + 0x50);
     if (bt && bt < 0x08000000u) bt += hdr;
-    if (!bt || nb > 256) { s3d_blend--; return; }
+    if (!bt || nb > 256) { P.blend--; return; }
     static float R0[256][9], R1[256][9], RB[256][9], P0[256][3], P1[256][3], PB[256][3];
     static bool okb[256];
     int snap_of[256], par[256], st[64], sp = 0;
     for (int i = 0; i < 256; i++) snap_of[i] = -1;
-    for (int i = 0; i < s3d_nb; i++) snap_of[s3d_bone[i] & 255] = i;
+    for (int i = 0; i < P.nb; i++) snap_of[P.bone[i] & 255] = i;
     auto rot = [](const float* q, float* r) {
         float x = q[0], y = q[1], z = q[2], w = q[3];
         r[0] = 1 - 2 * (y * y + z * z); r[1] = 2 * (x * y + z * w); r[2] = 2 * (x * z - y * w);
@@ -363,7 +384,7 @@ static void s3d_body(uint32_t o) {
         int k0 = id < 0x77 ? snap_of[id] : -1;   // by id: physics bones (hair, cloth) have ids above the bone count
         if (k0 < 0) continue;
         uint32_t a = tb + (uint32_t)id * 128;
-        const float* m0 = s3d_pose[k0];
+        const float* m0 = P.pose[k0];
         float m[16], q0[4], q1[4], s0[3], s1[3], bp[3], v[3], n0[9], n1[9], o[12], nn[9];
         for (int k = 0; k < 16; k++) m[k] = cv_rf(a + 4 * (uint32_t)k);
         for (int k = 0; k < 3; k++) bp[k] = cv_rf(rec + 0x10 + 4 * (uint32_t)k);
@@ -411,7 +432,13 @@ static void s3d_body(uint32_t o) {
         for (int row = 0; row < 3; row++) for (int col = 0; col < 3; col++) cv_wf(a + 64 + 4 * (uint32_t)(4 * row + col), o[4 * row + col]);
         for (int col = 0; col < 3; col++) cv_wf(a + 64 + 4 * (uint32_t)(12 + col), PB[i][col] + qa[col] + (qb[col] - qa[col]) * t - v[col]);
     }
-    s3d_blend--;
+    P.blend--;
+}
+
+static void s3d_body(uint32_t o) {
+    if (cv_owner() != 2 || cv.cur < 0 || o != cv_objp(cv.obj[cv.cur]) || s3d_seq == s3d_seq_done) return;
+    s3d_seq_done = s3d_seq;
+    s3d_edit(o, s3d_ps, s3d_phase, cv.sys, s3d_frame);
 }
 
 static uint32_t s3d_file(const char* name) {
@@ -492,7 +519,7 @@ static void s3d_frame_of(uint32_t o) {
     float h = cv_height(o), hd[3], ws[3];
     cv.h = h;
     auto it = s3d_known.find(cv.sys);
-    if (it != s3d_known.end()) { memcpy(s3d_want, it->second.v, sizeof s3d_want); s3d_probed = true; s3d_hide = false; return; }
+    if (it != s3d_known.end() && it->second.cam) { memcpy(s3d_want, it->second.v, sizeof s3d_want); s3d_probed = true; s3d_hide = false; return; }
     if (s3d_bind_pos(o, 0x2F, hd) && s3d_bind_pos(o, 0x03, ws) && s3d_valid(hd, ws, h)) { s3d_set_want(hd, ws, h); return; }
     s3d_want[0] = 0.0f; s3d_want[1] = -0.62f * h; s3d_want[2] = 0.0f; s3d_want[3] = 0.42f * h / std::max(0.05f, s3d_cam_t0);
     if (s3d_full) { float z[3] = {0, 0, 0}; s3d_set_want(z, z, h); }
@@ -753,11 +780,11 @@ static void s3d_tick(const Ctx& c) {
     s3d_frame++;
     tn_fill(c);
     sv_tick(c);
-    if (cv_owner() == 3 || cv_owner() == 4) return;   // the game room, the map select 3D (map3d.inc); the game room's models (room3d.inc) until it closes
+    if (cv_owner() == 3 || cv_owner() == 4 || cv_owner() == 5) return;   // the game room, the map select 3D (map3d.inc), the BT3 style scene (scene3d.inc)
     if (!gen_run && !s3d_enabled() && s3d_alive() && gen_env("TTT_GEN_RENDERS", 0)) { int cn = s3d_cursor(c); if (cn >= 0) s3d_n = cn; }   // without the 3D the big render still follows the colour
     if (s3d_alive() && s3d_rn >= 0 && cv_owner() != 1 && !cv_busy()) gen_check(c);
     if (gen_run && !s3d_alive()) gen_end(c, "interrumpida (select cerrada)");
-    bool live = (s3d_enabled() || gen_run) && s3d_alive() && s3d_rn >= 0 && s3d_frame - s3d_seen <= 3;
+    bool live = !sc_blocks() && (s3d_enabled() || gen_run) && s3d_alive() && s3d_rn >= 0 && s3d_frame - s3d_seen <= 3;
     if (!live) {
         if (cv_owner() == 2 && !cv_busy()) { s3d_report(", select cerrada"); cv_term(c); s3d_cache_free(c); s3d_last_obj = -1; s3d_last_n = -1;  s3d_n = -1; s3d_hide = false; printf("select3d: cerrado\n"); fflush(stdout); }
         return;
@@ -818,25 +845,25 @@ static void s3d_tick(const Ctx& c) {
         if (s3d_sw.sys == cv.sys) { s3d_sw.created = s3d_frame; s3d_sw.ms = (psp_time_us() - s3d_sw.t0) / 1000; s3d_sw.hit = s3d_hit; }
         if (!psp_l32(o + 0x738 + 4 * 7) && s3d_idle) { psp_s32(o + 0x738 + 4 * 7, s3d_idle); mpm_call(c, 0x089B14C8u, o, 7, 2); }
         s3d_base_sp = cv_rf(o + 0xCA0);
-        cv.framed = false; s3d_blend = 0; s3d_phase = 0; s3d_probed = false; s3d_ptries = 0; s3d_land_f = -1;
+        cv.framed = false; s3d_ps.blend = 0; s3d_phase = 0; s3d_probed = false; s3d_ptries = 0; s3d_land_f = -1;
         s3d_newobj = true;
         tp_hid = -1;
     }
     if (o && s3d_phase == 0 && s3d_probed) {
         if (s3d_recolour) { s3d_recolour = false; s3d_phase = 2; s3d_land_f = s3d_frame; }
         else if (s3d_fall && s3d_fmode != 2 && !gen_run && s3d_entry() != 1) {
-            psp_s32(o + 0x738 + 4 * 6, s3d_fall); mpm_call(c, 0x089B14C8u, o, 6, 1); s3d_phase = 1; s3d_fall_f0 = s3d_frame; s3d_off = 0.0f;
+            psp_s32(o + 0x738 + 4 * 6, s3d_fall); mpm_call(c, 0x089B14C8u, o, 6, 1); s3d_phase = 1; s3d_ps.f0 = s3d_frame; s3d_ps.off = 0.0f;
             cv_wf(o + 0xCA0, s3d_base_sp * s3d_fspeed);
         } else { s3d_phase = 2; s3d_land_f = s3d_frame; if (!gen_run && s3d_entry() == 1) tp_req(c, cv.obj[cv.cur], 1); if (s3d_sw.sys == cv.sys) { s3d_sw.landed = s3d_frame; s3d_report(", sin caida"); } }
     }
     if (o && s3d_phase == 1 && psp_l32(o + 0xC94) == 0) {   // landed: idle, blended from the last pose
         s3d_phase = 2; s3d_land_f = s3d_frame;
-        if (s3d_fall_f0 >= 0 && s3d_frame - s3d_fall_f0 > 8) s3d_fall_len = s3d_frame - s3d_fall_f0;   // the same file and speed for everyone: the next falls know when the landing comes
+        if (s3d_ps.f0 >= 0 && s3d_frame - s3d_ps.f0 > 8) s3d_fall_len = s3d_frame - s3d_ps.f0;   // the same file and speed for everyone: the next falls know when the landing comes
         cv_wf(o + 0xCA0, s3d_base_sp);
-        s3d_snap(o);
-        s3d_off = 0.0f;
+        s3d_snap(o, s3d_ps);
+        s3d_ps.off = 0.0f;
         if (psp_l32(o + 0x738 + 4 * 7)) mpm_call(c, 0x089B14C8u, o, 7, 2);
-        s3d_blend = S3D_BLEND;
+        s3d_ps.blend = S3D_BLEND;
         if (s3d_sw.sys == cv.sys) { s3d_sw.landed = s3d_frame; s3d_report(""); }
     }
     if (gen_run) gen_tick(c);

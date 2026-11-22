@@ -816,9 +816,9 @@ static bool cel_wrap(Ctx& c, void (*orig)(Ctx&)) {
     if (bt3_cel < 0) { const char* e = getenv("TTT_CEL_BT3"); bt3_cel = e && *e ? atoi(e) : 1; }
     if (nrm_only && !bt3_cel) return false;
     uint32_t ent = c.r[4], p = c.r[5];
-    int k = -1;
+    int k = ent ? sc_slot(ent) : -1;
     for (int i = 0; i < 8 && k < 0; i++) if (psp_l32(0x08B61178u + 4 * i) == ent) k = i;
-    bool rlv1 = ent && rm_lv1(ent), vlv1 = cv_lv1(ent) || rlv1, veyes = cv_blink(ent);   // Character Reference viewer / game room: level 1 textures and closed eyes on demand
+    bool rlv1 = ent && (rm_lv1(ent) || sc_lv1(ent)), vlv1 = cv_lv1(ent) || rlv1, veyes = cv_blink(ent);   // Character Reference viewer / game room: level 1 textures and closed eyes on demand
     if (rlv1) { static int logs = 0; if (logs++ < 4) printf("room3d: nivel 1, modelo %s\n", k >= 0 ? "con marcador propio" : "marcado como el visor"); }
     if (k < 0 && (cv_is(ent) || rlv1)) k = 0;
     if (k < 0 || !p || p >= 0x10000000u) return false;
@@ -1736,8 +1736,8 @@ static void psp_wrap_body(uint32_t dir, Ctx& c, void (*orig)(Ctx&)) {
     if ((dir == 0x089BFDF4u || dir == 0x0883EE74u || dir == 0x08830274u || dir == 0x089C34ACu || (dir >= 0x08A81DC0u && dir <= 0x08A836F0u)) && cr_menu_wrap(dir, c, orig)) return;
     if ((dir == 0x08A06BB8u || dir == 0x089FC394u || dir == 0x089FCC08u) && cs_wrap(dir, c, orig)) return;
     if (dir == 0x08A0A0A0u) { sm_cursor(c, orig); return; }
-    if (dir == 0x0881A1A0u) { s3d_a1a0_vb = psp_l32(0x08A78E14u); wt_tick(); ch_tick(c); mpm_frame(c); cr_frame(c); s3d_tick(c); m3d_tick(c); rm_tick(c); vw_tick(c); ip_trace(c); }
-    if (dir == 0x0880BBF4u) { cv_draw3d(c); s3d_draw(c); m3d_draw(c); rm_draw(c); orig(c); return; }
+    if (dir == 0x0881A1A0u) { s3d_a1a0_vb = psp_l32(0x08A78E14u); wt_tick(); ch_tick(c); mpm_frame(c); cr_frame(c); s3d_tick(c); m3d_tick(c); rm_tick(c); sc_tick(c); vw_tick(c); ip_trace(c); }
+    if (dir == 0x0880BBF4u) { cv_draw3d(c); s3d_draw(c); m3d_draw(c); rm_draw(c); sc_draw(c); orig(c); return; }
     if (dir == 0x089D1B94u && c.r[31] == 0x089F228Cu && bh_tw_band(c, orig)) return;   // technique window band (BT3 HUD)
     if (dir == 0x089D1B94u && (c.r[31] == 0x089D8C14u || c.r[31] == 0x089D8CCCu) && sz_boost_inst(c, orig)) return;   // power-up title: SZ BBoost notice
     if (dir == 0x089D1B94u) { if (!s3d_inst(c) && !m3d_inst(c)) orig(c); return; }
@@ -1749,7 +1749,7 @@ static void psp_wrap_body(uint32_t dir, Ctx& c, void (*orig)(Ctx&)) {
     if (dir == 0x08839268u && ac_boot_wrap(c, orig)) return;
     if (dir == 0x0881A140u) {
         ld_tick(); psp_disc_reload_poll(ld_on || net_online_on());
-        if (psp_l32(0x08A78E14u) - s3d_a1a0_vb > 2) { cv_tick(c); s3d_tick(c); m3d_tick(c); rm_tick(c); vw_tick(c); }   // net session (scene 8, mode 8 in its select): the main loop skips 0x0881A1A0, the 3D views tick from the local pad read
+        if (psp_l32(0x08A78E14u) - s3d_a1a0_vb > 2) { cv_tick(c); s3d_tick(c); m3d_tick(c); rm_tick(c); sc_tick(c); vw_tick(c); }   // net session (scene 8, mode 8 in its select): the main loop skips 0x0881A1A0, the 3D views tick from the local pad read
     }
     if (dir == 0x088566C4u) { rs_result(c); orig(c); return; }
     if ((dir == 0x0881A140u || dir == 0x08905008u) && ws_wrap(dir, c, orig)) return;
@@ -1806,7 +1806,7 @@ static void psp_wrap_body(uint32_t dir, Ctx& c, void (*orig)(Ctx&)) {
     if ((dir == 0x088F5600u || dir == 0x088F70ECu || dir == 0x088F7080u) && tfm_wrap(dir, c, orig)) return;
     if (dir == 0x088C95BCu) { ch_a_create(c, orig); return; }
     if (dir == 0x088C958Cu || dir == 0x088C9534u) { ch_a_loader(dir, c, orig); return; }
-    if (dir == 0x0880CAF4u) { s3d_body(c.r[4]); LipSave ls; lip_begin(c, ls); if (!cel_wrap(c, orig)) orig(c); lip_end(ls); return; }
+    if (dir == 0x0880CAF4u) { s3d_body(c.r[4]); sc_body(c.r[4]); LipSave ls; lip_begin(c, ls); if (!cel_wrap(c, orig)) orig(c); lip_end(ls); return; }
     if (dir == 0x088B5CD0u) { cel_aura_draw(c, orig); return; }
     if (dir == 0x0880BB28u) { wat_wrap(c, orig); return; }
     if (dir == 0x08817100u || dir == 0x08817390u || dir == 0x088134ECu) {   // network: phases, errors and stopwatch of the WLAN session

@@ -1606,8 +1606,10 @@ static bool glr_m3d_ready(DestGL* d) {
     printf("gl: copias del mapa 3D %dx%d\n", d->w, d->h);
     return true;
 }
+static DestGL* m3_dst = nullptr;   // the screen the 3D panel is drawn on: a model's first draw can leave another target current (a 256 wide one)
+static void glr_m3d_pin() { if (glr_current && glr_current->w >= 480 * scale_int()) m3_dst = glr_current; }
 static void glr_m3d_copy(int k, int x0, int y0, int x1, int y1) {
-    DestGL* d = glr_current;
+    DestGL* d = m3_dst ? m3_dst : glr_current;
     if (!d || !glr_m3d_ready(d)) return;
     x0 = std::max(0, x0); y0 = std::max(0, y0); x1 = std::min(d->w, x1); y1 = std::min(d->h, y1);
     if (x1 <= x0 || y1 <= y0) return;
@@ -1617,11 +1619,11 @@ static void glr_m3d_copy(int k, int x0, int y0, int x1, int y1) {
     glBindFramebuffer(GL_READ_FRAMEBUFFER, d->fbo);
     glBindFramebuffer(GL_DRAW_FRAMEBUFFER, m3_fbo[k]);
     glBlitFramebuffer(x0, y0, x1, y1, x0, y0, x1, y1, GL_COLOR_BUFFER_BIT, GL_NEAREST);
-    glBindFramebuffer(GL_FRAMEBUFFER, dfbo(d));
+    glBindFramebuffer(GL_FRAMEBUFFER, dfbo(glr_current ? glr_current : d));
     glEnable(GL_SCISSOR_TEST);
 }
-static bool glr_m3d_paste(int k, int x0, int y0, int x1, int y1) {
-    DestGL* d = glr_current;
+static bool glr_m3d_paste(int k, int x0, int y0, int x1, int y1, bool pin = false) {
+    DestGL* d = pin && m3_dst ? m3_dst : glr_current;
     if (!d || !m3_fbo[k] || m3_w != d->w || m3_h != d->h) return false;
     x0 = std::max(0, x0); y0 = std::max(0, y0); x1 = std::min(d->w, x1); y1 = std::min(d->h, y1);
     if (x1 <= x0 || y1 <= y0) return false;
@@ -1633,7 +1635,7 @@ static bool glr_m3d_paste(int k, int x0, int y0, int x1, int y1) {
         glBindFramebuffer(GL_DRAW_FRAMEBUFFER, d->fbo);
         glBlitFramebuffer(x0, y0, x1, y1, x0, y0, x1, y1, GL_COLOR_BUFFER_BIT, GL_NEAREST);
     }
-    glBindFramebuffer(GL_FRAMEBUFFER, dfbo(d));
+    glBindFramebuffer(GL_FRAMEBUFFER, dfbo(glr_current ? glr_current : d));
     glEnable(GL_SCISSOR_TEST);
     return true;
 }

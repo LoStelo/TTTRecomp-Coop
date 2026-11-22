@@ -120,9 +120,11 @@ static float sp_sx = 1, sp_sy = 1, sp_ox = 0, sp_oy = 0;
 // map select 3D (map3d.inc): the panel's 3D is drawn at frame end, copied out and the screen restored (marker 0xF4 before 0xE7); the page
 // pastes that copy where the map's render goes (marker 0xF3) one frame later, so everything the page draws after it stays in front
 static bool m3_mode = false, m3_have = false;
+static int pnl_np = 0, pnl_np_last = 0;   // primitives drawn visible in the 3D panel (scene3d.inc: a frame whose 3D came out empty)
 static int m3_r[4] = {0, 0, 0, 0};
 static void glr_m3d_copy(int k, int x0, int y0, int x1, int y1);
-static bool glr_m3d_paste(int k, int x0, int y0, int x1, int y1);
+static bool glr_m3d_paste(int k, int x0, int y0, int x1, int y1, bool pin);
+static void glr_m3d_pin();
 static bool pnl_on = false, pnl_hide = false;   // pnl_hide (marker 0xEA): draws inside the panel reduced to one pixel (a model drawn only for its bone matrices)
 static uint32_t pnl_R[256];   // GE state before the panel's 3D, given back after it (the menu's 2D of the next frame must not inherit the 3D's)
 static int pnl_x0 = 0, pnl_x1 = 480, pnl_y0 = 0, pnl_y1 = 272;
@@ -6594,7 +6596,7 @@ static void psp_gpu_cmd_(int c, uint32_t arg) {
             static int logs = 0;
             if (logs < 4) { logs++; printf("cel: marca de luchador %d en la lista, tinte 0x%08X\n", toon_who - 1, toon_tint); }
         }
-        else if (tag == 0xE7) { pnl_x0 = (int)(arg & 0xFF) * 2; pnl_x1 = (int)((arg >> 8) & 0xFF) * 2; }
+        else if (tag == 0xE7) { pnl_np = 0; pnl_x0 = (int)(arg & 0xFF) * 2; pnl_x1 = (int)((arg >> 8) & 0xFF) * 2; }
         else if (tag == 0xE8) {
             pnl_y0 = (int)(arg & 0xFF) * 2; pnl_y1 = (int)((arg >> 8) & 0xFF) * 2;
             float w = (float)std::max(2, pnl_x1 - pnl_x0), h = (float)std::max(2, pnl_y1 - pnl_y0);
@@ -6605,7 +6607,7 @@ static void psp_gpu_cmd_(int c, uint32_t arg) {
             memcpy(pnl_R, R, sizeof R);
             static int logs = 0;
             if (logs++ < 2) printf("gpu: panel 3D (%d, %d)-(%d, %d), escala %.3f\n", pnl_x0, pnl_y0, pnl_x1, pnl_y1, pnl_s);
-            if (m3_mode) { psp_gpu_flush_by(PC_VDEST); int ke = scale_int(); m3_r[0] = pnl_x0; m3_r[1] = pnl_y0; m3_r[2] = pnl_x1; m3_r[3] = pnl_y1; glr_m3d_copy(0, pnl_x0 * ke, pnl_y0 * ke, pnl_x1 * ke, pnl_y1 * ke); }
+            if (m3_mode) { psp_gpu_flush_by(PC_VDEST); int ke = scale_int(); m3_r[0] = pnl_x0; m3_r[1] = pnl_y0; m3_r[2] = pnl_x1; m3_r[3] = pnl_y1; glr_m3d_pin(); glr_m3d_copy(0, pnl_x0 * ke, pnl_y0 * ke, pnl_x1 * ke, pnl_y1 * ke); }
         }
         else if (tag == 0xEE) {   // game room: model k into its row's render (clipped to the drawn part), hidden when that render was not drawn this frame
             psp_gpu_flush_by(PC_VDEST);
@@ -6629,10 +6631,15 @@ static void psp_gpu_cmd_(int c, uint32_t arg) {
         }
         else if (tag == 0xE9) {
             rm_fit = false; rm_zoom = false; rm_show = false; pnl_face_age++; if (pnl_on && pnl_face[2] - pnl_face[0] >= 8.0f && pnl_face[3] - pnl_face[1] >= 8.0f) { memcpy(pnl_face_last, pnl_face, sizeof pnl_face); pnl_face_age = 0; } if (pnl_on) { psp_gpu_flush_by(PC_VDEST); memcpy(R, pnl_R, sizeof R); }
+            if (pnl_on && m3_mode) {
+                static int lg = 0;
+                if (pnl_np_last > 40 && pnl_np * 2 < pnl_np_last && lg++ < 40) printf("gpu: panel 3D casi vacio: %d primitivas (antes %d)\n", pnl_np, pnl_np_last);
+                pnl_np_last = pnl_np;
+            }
             if (pnl_on && m3_mode) {   // the 3D of this frame kept apart, the screen as it was before it
                 int ke = scale_int();
                 glr_m3d_copy(1, m3_r[0] * ke, m3_r[1] * ke, m3_r[2] * ke, m3_r[3] * ke);
-                glr_m3d_paste(0, m3_r[0] * ke, m3_r[1] * ke, m3_r[2] * ke, m3_r[3] * ke);
+                glr_m3d_paste(0, m3_r[0] * ke, m3_r[1] * ke, m3_r[2] * ke, m3_r[3] * ke, true);
                 m3_have = true;
             }
             m3_mode = false;
@@ -6643,8 +6650,10 @@ static void psp_gpu_cmd_(int c, uint32_t arg) {
             psp_gpu_flush_by(PC_VDEST);
             int ke = scale_int();
             static int logs = 0;
-            bool ok = m3_have && glr_m3d_paste(1, m3_r[0] * ke, m3_r[1] * ke, m3_r[2] * ke, m3_r[3] * ke);
+            bool ok = m3_have && glr_m3d_paste(1, m3_r[0] * ke, m3_r[1] * ke, m3_r[2] * ke, m3_r[3] * ke, false);
             if (logs++ < 2) printf("gpu: mapa 3D pegado en la pagina: %s (%d, %d)-(%d, %d)\n", ok ? "si" : "no", m3_r[0], m3_r[1], m3_r[2], m3_r[3]);
+            static int lf = 0;
+            if (!ok && lf++ < 40) printf("gpu: 3D no pegado: copia %s, destino %dx%d\n", m3_have ? "si" : "no", glr_current ? glr_current->w : 0, glr_current ? glr_current->h : 0);
         }
         else if (tag == 0xF9) sz_dbg = (int)(arg & 0xFF);
         else if (tag == 0xFB) lt_drop = (arg & 1) != 0;   // technique list (charge_list.inc): the AGS 280 draw of the game is discarded, the port draws the rows
@@ -6693,7 +6702,7 @@ static void psp_gpu_cmd_(int c, uint32_t arg) {
     }
     case 0x01: v_addr = rel(arg); return;
     case 0x02: i_addr = rel(arg); return;
-    case 0x04: primitive(arg); return;
+    case 0x04: if (pnl_on && !pnl_hide) pnl_np++; primitive(arg); return;
     case 0x13: offset_addr = arg << 8; return;
     case 0xFB: {
         int p = (int)(arg & 15), hv = p >= 5 && p <= 12 ? ((p - 5) & 3) + 1 : 0, v = hv ? hv : (p <= 4 ? p : 0);

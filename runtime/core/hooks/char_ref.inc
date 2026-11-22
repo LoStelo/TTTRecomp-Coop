@@ -536,7 +536,7 @@ struct CrView {
 static CrView cv;
 static int cv_owner() { return cv.on ? cv.owner : 0; }
 static int cv_guard = 0;
-bool psp_cr_viewer() { return cv.visible || (cv.on && cv.owner == 3); }
+bool psp_cr_viewer() { return cv.visible || (cv.on && (cv.owner == 3 || cv.owner == 5)); }
 static bool cv_is(uint32_t ent);
 static bool cv_lv1(uint32_t ent);
 static bool cv_blink(uint32_t ent);
@@ -565,8 +565,13 @@ static uint32_t cv_objp(int id) { uint32_t b = psp_l32(0x08A7E278u), o = b ? b +
 static bool cv_is(uint32_t ent) { return cv.visible && cv.cur >= 0 && ent && ent == cv_objp(cv.obj[cv.cur]); }
 static bool cv_lv1(uint32_t ent) { return cv.dmg == 1 && cv_is(ent); }
 // mouth level for the lip sync of the viewer model while its sample plays (-2 = not the viewer, the normal rule)
+static int sc_lip_sys(uint32_t ent);
 static int cv_lip(uint32_t ent) {
-    if (!cv_is(ent)) return -2;
+    if (!cv_is(ent)) {   // BT3 style scene (scene3d.inc): the model of the slot whose voice plays
+        int s = sc_lip_sys(ent);
+        if (s < 0) return -2;
+        return cr_vkind == 2 && cr_vsys == s && (cr_vplay || !cr_vname.empty()) ? psp_lip_dir("menus/chara_reference_samples") : -1;
+    }
     return cv.face < 0 && cr_vkind == 2 && (cr_vsys < 0 || cr_vsys == cv.sys) && (cr_vplay || !cr_vname.empty()) ? psp_lip_dir("menus/chara_reference_samples") : -1;
 }
 static bool cv_blink(uint32_t ent) { return cv.face == 8 && cv_is(ent); }   // eyes held closed: the port's blink texture swap (marker 0xE3 bit 10)

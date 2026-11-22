@@ -74,10 +74,11 @@ static void sm_probe(uint32_t o) {
 // the port writes W+0x26C+0x18*row (+0 cell id, +4 menu number, +8 form, +0xC colour); the stage select opens through the page
 // callback (W vtable +0xC8, state 5, value 4). Supported: free battle of one player (48_30) and local (24_18), one fighter per team
 enum { SM_GRID, SM_FORM, SM_COLOR, SM_CUSTOM, SM_DONE };
-struct SmSide { int row = -1, pad = 0, st = SM_GRID, pos = 0, form = 0, col = 0, dmg = 0, foc = 0, cus = 0, team = 0; bool human = false; };
+struct SmSide { int row = -1, pad = 0, st = SM_GRID, pos = 0, form = 0, col = 0, dmg = 0, foc = 0, cus = 0, team = 0, cm = -1; bool human = false; };
 // up to 4 slots (rows); seq = more than 2: one slot picks at a time in ord (his design 93.5); vis = the slot each side of the screen shows
 struct SmMenu { bool on = false, ret = false, seq = false; uint32_t w = 0, drv = 0; int last = -1, shown = 0, logs = 0, hide = 0, n = 0, act = -1, ord[4] = {0, 1, 2, 3}, vis[2] = {0, 1}; SmSide s[4]; };
 static SmMenu sm;
+static int sm_voice_k = -1;   // slot whose character voice plays (scene3d.inc: lip sync)
 // BT3 movie timings (PZS3US1 file 0x1C1: side reels 23/24, plates 31/32, main 14), in 60 Hz frames since each event
 enum { SB_NONE, SB_COL_IN, SB_COL_OUT, SB_SWAP, SB_SWAP_BACK, SB_CUS_OK, SB_CUS_IN };
 struct SmAnim { float in = -1, out = -1, row = -1, wipe = -1, on = -1, off = -1, ok = -1, box = -1; int rdir = 0, rold = 0, offi = -1, bev = 0; bool wforms = false, wait = false; };
@@ -199,7 +200,7 @@ static void sm_ev(int k, const SmSide& o, bool up) {
     if (d.st == SM_COLOR && o.st < SM_COLOR) {   // item 79: the character's voice when his colour opens, as the original
         const RosterCell& cl = sm_cell(d.pos);
         int sy = s3d_sys_of_menu(cl.ids[d.form < cl.n ? d.form : 0]);
-        if (sy >= 0) sv_req = sy;
+        if (sy >= 0) { sv_req = sy; sm_voice_k = k; }
     }
     if (d.st == SM_DONE && o.st != SM_CUSTOM) {   // Start: straight to done
         if (o.st < SM_COLOR) a.ok = t;
@@ -215,6 +216,16 @@ static void sm_ev(int k, const SmSide& o, bool up) {
     else if (o.st == SM_CUSTOM && d.st == SM_DONE) { box(SB_CUS_OK); a.out = t; a.in = -1; }
     else if (o.st == SM_DONE && d.st == SM_CUSTOM) { box(SB_CUS_IN); a.in = t; a.out = -1; }
 }
+static void sm_col_enter(const Ctx& c, SmSide& d) {   // the colour and costume chosen for this character stay, as the original
+    const RosterCell& cl = sm_cell(d.pos);
+    int m = cl.ids[d.form < cl.n ? d.form : 0], nc = sm_ncol(m);
+    if (d.cm != m || d.col >= nc) { d.col = 0; d.dmg = 0; }
+    uint32_t ent = 0;
+    int av = net_online_ranked() ? 0 : cs_av_of(c, m, d.col, &ent) & 6;
+    if (d.dmg && !(av & (1 << d.dmg))) d.dmg = 0;
+    d.cm = m; d.foc = 0;
+}
+static bool sm_kept(const SmSide& d, int m) { return d.st >= SM_COLOR || d.cm == m; }   // the view shows the kept colour while the cursor stays on that character
 static void sm_input0(Ctx& c, int k) {
     SmSide& d = sm.s[k];
     uint32_t pad = 0x08B4E990u + 0x58u * (uint32_t)d.pad, rep = psp_l32(pad + 0x34), edge = psp_l32(pad + 0x30);
@@ -262,7 +273,7 @@ static void sm_input0(Ctx& c, int k) {
                 if (!sm_random(p)) { d.pos = p; d.form = sm_rand(sm_cell(p).n); }
                 d.st = SM_COLOR;
             } else d.st = cl->n > 1 ? SM_FORM : SM_COLOR;
-            if (d.st == SM_COLOR) { int nc = sm_ncol(sm_cell(d.pos).ids[d.form]); if (d.col >= nc) d.col = 0; d.dmg = 0; d.foc = 0; }
+            if (d.st == SM_COLOR) sm_col_enter(c, d);
             mpm_sfx(c, 1, 6); sm_write(c, k); sm_log(k, "confirma");
         } else if (bk) {
             int j = sm_prev(k);
@@ -272,7 +283,7 @@ static void sm_input0(Ctx& c, int k) {
         break;
     case SM_FORM:
         if (L || R) { d.form = (d.form + (L ? cl->n - 1 : 1)) % cl->n; mpm_sfx(c, 1, 3); sm_write(c, k); sm_log(k, "forma"); }
-        else if (ok) { d.st = SM_COLOR; int nc = sm_ncol(cl->ids[d.form]); if (d.col >= nc) d.col = 0; d.dmg = 0; d.foc = 0; mpm_sfx(c, 1, 6); sm_write(c, k); sm_log(k, "confirma"); }
+        else if (ok) { d.st = SM_COLOR; sm_col_enter(c, d); mpm_sfx(c, 1, 6); sm_write(c, k); sm_log(k, "confirma"); }
         else if (bk) { d.st = SM_GRID; d.form = 0; mpm_sfx(c, 1, 0); sm_write(c, k); sm_log(k, "atras"); }
         break;
     case SM_COLOR: {
@@ -842,7 +853,7 @@ static void sm_side_render(int k, uint32_t dvb) {   // big render of the side ov
     int f = d.form < cl.n ? d.form : 0, m = cl.ids[f], sd = d.team;
     bool top = sd == 0;
     if (sm_random(d.pos) || (sm_t0 >= 0 && sm_now - sm_t0 < 14)) return;
-    int col = d.st >= SM_COLOR ? d.col + (d.dmg == 2 ? 64 : 0) : 0, key = m * 256 + col;
+    int col = sm_kept(d, m) ? d.col + (d.dmg == 2 ? 64 : 0) : 0, key = m * 256 + col;
     const BhTex* b = sm_big(m, col);
     if (key != sm_akey[sd]) { sm_akey[sd] = key; sm_alpha[sd] = 0; }
     if (!b) return;
@@ -890,7 +901,7 @@ static float sm_box_q(const SmSide& d, const SmAnim& a, int b) {
     return 0;
 }
 // boxes at SM_BS of the BT3 size, anchored to the side's outer edge; inner layout in 1x units scaled from the box origin
-static const float SM_BS = 0.72f, SM_BW = 224 * SM_BS;
+static const float SM_BS = 0.54f, SM_BW = 224 * SM_BS, SM_BY1 = 160;   // boxes end above the name plates
 static void sm_bq(const BhTex* t, float bx, float by, float x, float y, float w, float h, uint32_t col) {
     if (!t) return;
     if (w < 0) { w = (float)t->ow; h = (float)t->oh; }
@@ -907,7 +918,7 @@ static void sm_box_col(const Ctx& c, int k, float bx, float al) {
     int m = cl.ids[d.form < cl.n ? d.form : 0], l = sm_lang();
     uint32_t ent = 0, ca = sm_a(al);
     int av = net_online_ranked() ? 0 : cs_av_of(c, m, d.col, &ent) & 6, nc = sm_ncol(m);
-    float by = 46, bh = av ? 110.0f : 76.0f;
+    float bh = av ? 110.0f : 76.0f, by = SM_BY1 - bh * SM_BS;
     sm_bq(sm_piece("color_box"), bx, by, 0, 0, 224, bh, ca);
     sm_box_title("color_title_en", "color_title_es", bx, by, ca);
     float wob = (sm_frame / 8) & 1 ? 2.0f : 0.0f;
@@ -932,7 +943,7 @@ static void sm_box_cus(int k, float bx, float al) {   // the game's customize pa
     SmSide& d = sm.s[k];
     int l = sm_lang();
     uint32_t ca = sm_a(al);
-    float by = 42;
+    float by = SM_BY1 - 168 * SM_BS;
     sm_bq(sm_piece("color_box"), bx, by, 0, 0, 224, 168, ca);
     sm_box_title("custom_title_en", "custom_title_es", bx, by, ca);
     for (int row = 0; row < 4; row++) {
@@ -1034,6 +1045,8 @@ static void sm_side_draw(const Ctx& c, int k) {
     if (q0 > 0.01f) sm_box_col(c, k, bx + (1 - q0) * tr * dir, q0);
     if (q1 > 0.01f) sm_box_cus(k, bx + (1 - q1) * tr * dir, q1);
 }
+static bool sc_ready();
+static void sc_mark();
 static bool sm_draw(const Ctx& c) {
     if (sm_masked && !sm.on && sm_gp(sm.w) && c.r[4] == psp_l32(sm.w + 0x84)) return true;   // grid page: nothing until the port's menu starts
     if (!sm.on || c.r[4] != psp_l32(sm.w + 0x84)) return false;
@@ -1042,17 +1055,20 @@ static bool sm_draw(const Ctx& c) {
     uint32_t vb = psp_l32(0x08A78E14u), dvb = lvb && vb > lvb && vb - lvb < 8 ? vb - lvb : 1;
     lvb = vb;
     sm_now += (float)dvb;
-    if (!bh_vbuf) bh_vbuf = psp_reserve(4 * 0x8000);
+    if (!bh_vbuf) bh_vbuf = psp_reserve(BH_VSIZE);
     static bool said = false;
     if (!said) { said = true; printf("sel81: dibujo del menu BT3 activo\n"); }
+    sc_mark();
+    bool d3 = sc_ready();   // the stage and the models in 3D behind (scene3d.inc): last frame's 3D pasted here, the menu over it
+    if (d3) bh_w(0x00, 0xF30000u);
     bh_begin();
-    if (const BhTex* t = sm_map((int)psp_l32(sm.w + 0xB8 + 0x214))) {   // the map's big render behind, down to the button bar
+    if (const BhTex* t = d3 ? nullptr : sm_map((int)psp_l32(sm.w + 0xB8 + 0x214))) {   // the map's big render behind, down to the button bar
         float a = (float)t->ow / t->oh, sa = 480.0f / SM_BAR, u0 = 0, u1 = (float)t->ow, v0 = 0, v1 = (float)t->oh;
         if (a > sa) { float cw = t->oh * sa; u0 = (t->ow - cw) / 2; u1 = u0 + cw; } else { float chh = t->ow / sa; v0 = (t->oh - chh) / 2; v1 = v0 + chh; }
         bh_quad(t, u0, u1, v0, v1, 0, 480, 0, SM_BAR);
     }
-    for (int sd = 0; sd < 2; sd++) sm_side_render(sm.vis[sd], dvb);
-    if (const BhTex* wt = sm_white()) bh_quad(wt, 0, 8, 0, 8, 239, 241, 0, SM_BAR, 0xFF000000u);   // dividing line between the sides
+    if (!d3) for (int sd = 0; sd < 2; sd++) sm_side_render(sm.vis[sd], dvb);
+    if (const BhTex* wt = d3 ? nullptr : sm_white()) bh_quad(wt, 0, 8, 0, 8, 239, 241, 0, SM_BAR, 0xFF000000u);   // dividing line between the sides
     for (int sd = 0; sd < 2; sd++) sm_side_draw(c, sm.vis[sd]);
     bh_end();
     return true;
