@@ -1330,7 +1330,7 @@ static void mp_cover(const BhTex* t, float a) {
     if (ar > sa) { float cw = t->oh * sa; u0 = (t->ow - cw) / 2; u1 = u0 + cw; } else { float chh = t->ow / sa; v0 = (t->oh - chh) / 2; v1 = v0 + chh; }
     bh_quad(t, u0, u1, v0, v1, 0, 480, 0, SM_BAR, sm_a(a));
 }
-static const float MP_BAND0 = 139, MP_RY0 = 171, MP_RH = 50, MP_P = 71, MP_RL = 10, MP_K = 1.28f, MP_SY0 = 229, MP_PS = 0.75f, MP_PY = 36, MP_FY0 = 26, MP_FY1 = 251, MP_FA = 0.55f, MP_LIFT = 20, MP_BLIFT = 11, MP_BTR = 439, MP_RTR = 101, MP_VSW = 240, MP_VSH = 155;
+static const float MP_BAND0 = 139, MP_RY0 = 171, MP_RH = 50, MP_P = 71, MP_RL = 10, MP_K = 1.28f, MP_SY0 = 229, MP_PS = 0.75f, MP_PY = 36, MP_FY0 = 26, MP_FY1 = 251, MP_FA = 0.55f, MP_LIFT = 20, MP_BLIFT = 11, MP_BTR = 439, MP_RTR = 101, MP_VSW = 168, MP_VSH = 108.5f;
 static const BhTex* mp_band() {   // black, fading out to both sides
     return sm_get("gband", [](std::vector<uint32_t>& px, int* w, int* h) {
         *w = 128; *h = 8; px.resize(128 * 8);
