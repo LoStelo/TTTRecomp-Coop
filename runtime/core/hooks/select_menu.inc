@@ -88,8 +88,11 @@ struct SmAnim { float in = -1, out = -1, row = -1, wipe = -1, on = -1, off = -1,
 static SmAnim sm_an[4];
 static float sm_now = 0, sm_t0 = -1;
 enum { MP_GRID, MP_BGM, MP_PANEL };
-struct SmMap { bool on = false, leave = false; uint32_t cur = 0; int col = 0, row = 0, rows = 1, foc = MP_GRID, song = 0, song0 = 0, prow = 0, tsel = 4, sz[2] = {0, 0}, bg = -1, bgp = -1; float fade = 1, t0 = 0, lift = 0; bool vis = false, train = false; int lock = 3; std::vector<int> ids; std::vector<uint32_t> title; SmAnim an; };
+struct SmMap { bool on = false, leave = false; uint32_t cur = 0; int col = 0, row = 0, rows = 1, foc = MP_GRID, song = 0, song0 = 0, prow = 0, tsel = 4, sz[2] = {0, 0}, bg = -1, bgp = -1; float fade = 1, t0 = 0, lift = 0, xt = -1; bool vis = false, train = false, d3 = false; int lock = 3, xk = 0, go = -1; bool vlog = false; std::vector<int> ids; std::vector<uint32_t> title; SmAnim an; };
 static SmMap mp;
+static float sm_xo = -1, sm_rt0 = -1;   // character plates leaving (map entry) / coming back (return from the map)
+static bool sm_d3 = false;
+enum { MP_X_BACK = 1, MP_X_VS = 2 };
 static bool mp_replay = false;
 static uint32_t mp_seen = 0;   // vblank of the last map phase draw
 static bool mp_enabled() { const char* e = getenv("TTT_SEL_MAP"); return !(e && *e == '0'); }   // hidden switch: 0 = the game's own map page
@@ -446,6 +449,7 @@ static bool sm_begin(uint32_t w, uint32_t o) {
         if (sm.s[k].st == SM_CUSTOM) { a.bev = SB_CUS_IN; a.box = sm_now; }
     }
     sm_t0 = sm.ret ? -1 : sm_now;
+    sm_rt0 = sm.ret ? sm_now : -1;
     sm.ret = false;
     sm.hide = 8;
     if (sm_rng == 0x9E3779B9u) sm_rng ^= (uint32_t)psp_time_us();
@@ -507,7 +511,7 @@ static void mp_open(const Ctx& c, uint32_t o) {
     auto cl = [](uint32_t v, int hi) { int x = (int)v; return x < 0 ? 0 : x > hi ? hi : x; };
     mp.song = mp.song0 = cl(psp_l32(b + 4), 8); mp.tsel = cl(psp_l32(b + 8), 4); mp.sz[0] = cl(psp_l32(b + 0xC), 4); mp.sz[1] = cl(psp_l32(b + 0x10), 4);
     mp.bg = mp.ids[at]; mp.an.on = sm_now;
-    mp.t0 = sm_now; mp.vis = true; mp_seen = psp_l32(0x08A78E14u); mp.train = psp_l32(sm.w + 0x40) == 0x08A905F8u;   // 48_30 = training: time and senzu are not offered (the game fixes them)
+    mp.t0 = sm_now; mp.vis = true; mp.d3 = sm_d3; mp_seen = psp_l32(0x08A78E14u); mp.train = psp_l32(sm.w + 0x40) == 0x08A905F8u;   // 48_30 = training: time and senzu are not offered (the game fixes them)
 }
 static void mp_leave(Ctx& c, int a1) {
     uint32_t o = mp.cur, vt = psp_l32(sm.w + 0x40);
@@ -515,22 +519,35 @@ static void mp_leave(Ctx& c, int a1) {
     if (a1) mp.vis = false;
     mpm_call(c, psp_l32(vt + 0xCC), sm.w + (uint32_t)(int16_t)psp_l16(vt + 0xC8), (uint32_t)a1, o);
 }
-static void mp_go(Ctx& c, int m) {
+static const BhTex* sm_piece(const char* name);
+static float mp_vs_len() { return sm_piece("vs") ? 64.0f : 29.0f; }   // BT3 fl_vs: 64 frames with the VS logo, without it the logo frames are left out
+static void mp_go_end(Ctx& c);
+static void mp_go(Ctx& c, int m) {   // the game's confirm runs at once: its own (hidden) page exit and the load go on while BT3 fl_vs plays
     uint32_t b = mp_blk(), o = mp.cur;
     psp_s32(b, (uint32_t)m); psp_s32(b + 4, (uint32_t)mp.song); psp_s32(b + 8, (uint32_t)mp.tsel); psp_s32(b + 0xC, (uint32_t)mp.sz[0]); psp_s32(b + 0x10, (uint32_t)mp.sz[1]);
     psp_s32(o + 0x8C + 4 * 7, (uint32_t)m);
     mpm_sfx(c, 1, 6);
+    mp.go = m; mp.xk = MP_X_VS; mp.xt = sm_now;
+    printf("sel81: fase de mapa: animacion VS de BT3, %d cuadros%s\n", (int)mp_vs_len(), sm_piece("vs") ? "" : " (sin pieza vs: sin logo)");
+    mp_go_end(c);
+}
+static void mp_go_end(Ctx& c) {
+    int m = mp.go;
+    uint32_t o = mp.cur;
     char pg[160]; int pn = 0;
     for (int k = 0; k < 13; k++) { uint32_t q = psp_l32(sm.w + 0x80 + 4 * k); if (sm_gp(q)) pn += snprintf(pg + pn, sizeof pg - pn, " +%X %d", 0x80 + 4 * k, (int)psp_l32(q + 0x48)); }
     printf("sel81: fase de mapa: confirma el mapa %d%s, cancion %d, tiempo %d, senzu %d %d, paginas%s\n", m, m == st_get().n ? " (Random)" : "", mp.song, mp.tsel, mp.sz[0], mp.sz[1], pg);
     mp_leave(c, 0);
+    auto q0 = std::chrono::steady_clock::now();
     mpm_call(c, 0x08A070E8u, o);
+    printf("sel81: fase de mapa: precarga del mapa %d ms\n", (int)std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - q0).count());
 }
 static void mp_input(Ctx& c) {
     uint32_t pad = 0x08B4E990u + 0x58u * (psp_l32(mp.cur + 0x80) & 3), rep = psp_l32(pad + 0x34), edge = psp_l32(pad + 0x30);
     bool ok = edge & psp_l32(0x08A793D4u), bk = edge & psp_l32(0x08A793D0u), L = rep & 1, R = rep & 2, D = rep & 4, U = rep & 8;
-    if (mp.lock) {   // the key that ended the character phase (held or repeating) must be released before the map phase reads it
-        if (--mp.lock > 0 || (psp_l32(pad + 0x2C) & (psp_l32(0x08A793D4u) | psp_l32(0x08A793D0u) | 0xC00u))) { mp.lock = std::max(mp.lock, 1); return; }
+    if (mp.lock) {   // the key that ended the character phase (held, repeating or its press still pending) must be gone before the map phase reads it
+        uint32_t km = psp_l32(0x08A793D4u) | psp_l32(0x08A793D0u) | 0xC00u;
+        if (--mp.lock > 0 || ((psp_l32(pad + 0x2C) | edge) & km)) { mp.lock = std::max(mp.lock, 1); return; }
         mp.lock = 0;
     }
     switch (mp.foc) {
@@ -548,7 +565,7 @@ static void mp_input(Ctx& c) {
             else mp_go(c, mp_id(mp.row, mp.col));
         } else if (edge & 0x400) mp_go(c, st_get().n);
         else if ((edge & 0x800) && !mp.train) { mp.foc = MP_PANEL; mp.prow = 0; mpm_sfx(c, 1, 6); }
-        else if (bk) { mpm_sfx(c, 1, 0); printf("sel81: fase de mapa: atras, vuelve a la seleccion de personajes\n"); mp_leave(c, 1); }
+        else if (bk) { mpm_sfx(c, 1, 0); mp.xk = MP_X_BACK; mp.xt = sm_now; }
         break;
     case MP_BGM:
         if (U || D || L || R) { mpm_sfx(c, 1, 3); mp_song(c, (mp.song + (U || L ? 8 : 1)) % 9); }
@@ -575,6 +592,10 @@ static bool mp_cursor(Ctx& c) {
     if (!mp_enabled() || mp.leave || !sm_masked || !sm_gp(w) || w != sm.w || sm_style() != 1 || !sm_vt_ok(w) || st != nx) return false;
     if (!mp.on) mp_open(c, o);
     sm.last = st;
+    if (mp.xk) {   // the phase is leaving (BT3 fl_map_cansel 9 frames / fl_vs): input waits, the game's step runs at the end
+        if (mp.xk == MP_X_BACK && sm_now - mp.xt >= 9) { mp.xk = 0; printf("sel81: fase de mapa: atras, vuelve a la seleccion de personajes\n"); mp_leave(c, 1); }
+        return true;
+    }
     mp_input(c);
     return true;
 }
@@ -1160,6 +1181,8 @@ static void sm_side_draw(const Ctx& c, int k) {
     a.wait = waiting;
     // name and form plates (main movie: plates in 8 frames from 14, texts in 7 from 22; form in yellow, inside the plate)
     float pd = (1 - sm_ent(14, 8)) * 240 * dir, te = sm_ent(22, 7), td = (1 - te) * 194 * dir;
+    float xo = sm_xo >= 0 ? sm_xo : sm_rt0 >= 0 ? 1 - sm_cl((sm_now - sm_rt0) / 9) : 0;   // BT3 fl_map / fl_map_cansel: plates out and back in 9 frames
+    pd += xo * 240 * dir; td += xo * 194 * dir; te *= 1 - xo;
     sm_at(sm_piece(top ? "name_plate_l" : "name_plate_r"), (top ? 0 : 248) + pd, SM_NAME);
     sm_at(sm_piece(top ? "form_plate_l" : "form_plate_r"), (top ? 0 : 272) + pd, SM_FORMY);
     std::string nm = rnd ? (l ? "Aleatorio" : "Random") : sm_name(c, m), fm = rnd ? "" : sm_form(m);
@@ -1258,7 +1281,7 @@ static void mp_cover(const BhTex* t, float a) {
     if (ar > sa) { float cw = t->oh * sa; u0 = (t->ow - cw) / 2; u1 = u0 + cw; } else { float chh = t->ow / sa; v0 = (t->oh - chh) / 2; v1 = v0 + chh; }
     bh_quad(t, u0, u1, v0, v1, 0, 480, 0, SM_BAR, sm_a(a));
 }
-static const float MP_BAND0 = 139, MP_RY0 = 171, MP_RH = 50, MP_P = 71, MP_RL = 10, MP_K = 1.28f, MP_SY0 = 229, MP_PX = 304, MP_PY = 36, MP_FY0 = 26, MP_FY1 = 251, MP_FA = 0.55f, MP_LIFT = 20;
+static const float MP_BAND0 = 139, MP_RY0 = 171, MP_RH = 50, MP_P = 71, MP_RL = 10, MP_K = 1.28f, MP_SY0 = 229, MP_PX = 304, MP_PY = 36, MP_FY0 = 26, MP_FY1 = 251, MP_FA = 0.55f, MP_LIFT = 20, MP_BLIFT = 11, MP_BTR = 439, MP_RTR = 101, MP_VSW = 240, MP_VSH = 155;
 static const BhTex* mp_band() {   // black, fading out to both sides
     return sm_get("gband", [](std::vector<uint32_t>& px, int* w, int* h) {
         *w = 128; *h = 8; px.resize(128 * 8);
@@ -1276,9 +1299,11 @@ static void mp_draw(const Ctx& c) {
     if (!bh_vbuf) bh_vbuf = psp_reserve(BH_VSIZE);
     int l = sm_lang();
     bool bgm = mp.foc == MP_BGM, mus = bgm || (mp.foc == MP_GRID && mp.col == MP_BGM_COL);
-    float lt = bgm ? MP_LIFT : 0.0f, ls = 2.5f * dvb;   // choosing the song: band, reel and song bar rise (BT3 fl_bgm)
+    float lt = bgm ? 1.0f : 0.0f, ls = dvb / 18.0f;   // BT3 fl_bgm / fl_bgm_cansel: 18 frames, the band rises 21 of the reel's 38
     mp.lift = mp.lift < lt ? std::min(lt, mp.lift + ls) : std::max(lt, mp.lift - ls);
-    const float MP_BAND = MP_BAND0 - mp.lift, MP_RY = MP_RY0 - mp.lift, MP_SY = MP_SY0 - mp.lift;
+    float t = sm_now - mp.t0, xq = mp.xk ? sm_cl((sm_now - mp.xt) / 9) : 0, q = sm_cl((t - 9) / 9) * (1 - xq);   // BT3 fl_map: pieces in at 9..18; cancel / vs: out in 9
+    float bx = -(1 - q) * MP_BTR, ry = (1 - q) * MP_RTR;
+    const float MP_BAND = MP_BAND0 - MP_BLIFT * mp.lift, MP_RY = MP_RY0 - MP_LIFT * mp.lift + ry, MP_SY = MP_SY0 - MP_LIFT * mp.lift + ry;
     const BhTex* mbar = sm_piece(mus ? "music_bar_on" : "music_bar");   // song bar and its icon tab in one piece (480x48: tab over the bar's right end)
     bh_begin();
     const BhTex* nb = mp_img(mp.bg, 0);
@@ -1286,30 +1311,49 @@ static void mp_draw(const Ctx& c) {
     if (nb) mp.fade = std::min(1.0f, mp.fade + dvb * 5.0f / 128.0f);
     if (ob) mp_cover(ob, 1);
     if (nb) mp_cover(nb, ob ? mp.fade : 1);
-    float fa = MP_FA * sm_cl((sm_now - mp.t0) / 15.0f);   // the chosen fighters, translucent behind: a team on each side (2 = the partner further out, behind)
-    for (int t = 0; t < 2; t++) {
+    // the chosen fighters, translucent behind: a team on each side (2 = the partner further out, behind); g blends from the character
+    // phase's render (place, size, half clip, opaque) to the map phase's in 18 frames (BT3 fl_map), back in 9 (cancel, fl_vs)
+    float g = mp.xk ? 1 - xq : sm_cl(t / 18), vo = 0;
+    bool vs = mp.xk == MP_X_VS;
+    const BhTex* vl = vs ? sm_piece("vs") : nullptr;
+    if (vs) vo = sm_cl((sm_now - mp.xt - (vl ? 45 : 10)) / 19);   // fl_vs end: out to the sides and gone in 19 frames
+    for (int tm = 0; tm < 2; tm++) {
         int ks[2], nk = 0;
-        for (int i = 0; i < sm.n && nk < 2; i++) if (sm.s[sm.ord[i]].team == t) ks[nk++] = sm.ord[i];
+        for (int i = 0; i < sm.n && nk < 2; i++) if (sm.s[sm.ord[i]].team == tm) ks[nk++] = sm.ord[i];
         for (int j = nk - 1; j >= 0; j--) {
             const SmSide& d = sm.s[ks[j]];
             if (d.pos < 0 || d.pos >= sm_cells() || sm_random(d.pos)) continue;
             const RosterCell& cl = sm_cell(d.pos);
             const BhTex* b = sm_big(cl.ids[d.form < cl.n ? d.form : 0], d.col + (d.dmg == 2 ? 64 : 0));
             if (!b) continue;
-            float hh = MP_FY1 - MP_FY0, ww = hh * b->ow / (float)b->oh, cx = nk > 1 ? (j ? 58.0f : 150.0f) : 110.0f;
-            if (t) cx = 480.0f - cx;
-            bh_quad(b, t ? (float)b->ow : 0, t ? 0 : (float)b->ow, 0, (float)b->oh, cx - ww / 2, cx + ww / 2, MP_FY0, MP_FY1, sm_a(fa));
+            float cx = nk > 1 ? (j ? 58.0f : 150.0f) : 110.0f, y0 = MP_FY0, y1 = MP_FY1, lo = -480, hi = 960, al;
+            if (tm) cx = 480.0f - cx;
+            if (!mp.d3 && ks[j] == sm.vis[tm]) {
+                float c0 = tm ? 360.0f : 120.0f, l0 = tm ? 241.0f : 0.0f, h0 = tm ? 480.0f : 239.0f;
+                cx = c0 + (cx - c0) * g; y0 = SM_RY0 + (y0 - SM_RY0) * g; y1 = SM_RY1 + (y1 - SM_RY1) * g;
+                lo = l0 + (lo - l0) * g; hi = h0 + (hi - h0) * g; al = 1 + (MP_FA - 1) * g;
+            } else al = vs ? MP_FA + (1 - MP_FA) * (1 - g) : MP_FA * g;
+            cx += (tm ? 120.0f : -120.0f) * vo; al *= 1 - vo;
+            if (al <= 0.003f) continue;
+            float ww = (y1 - y0) * b->ow / (float)b->oh, x0 = cx - ww / 2, x1 = cx + ww / 2, u0 = 0, u1 = (float)b->ow, k0 = (float)b->ow / ww;
+            if (x0 < lo) { u0 += (lo - x0) * k0; x0 = lo; }
+            if (x1 > hi) { u1 -= (x1 - hi) * k0; x1 = hi; }
+            if (x1 <= x0) continue;
+            if (tm) { float tu = u0; u0 = (float)b->ow - tu; u1 = (float)b->ow - u1; }
+            bh_quad(b, u0, u1, 0, (float)b->oh, x0, x1, y0, y1, sm_a(al));
         }
     }
-    if (const BhTex* gb = mp_band()) bh_quad(gb, 0, 128, 0, 8, 0, 480, MP_BAND, MP_BAND + 28, 0xFFFFFFFFu);
+    if (const BhTex* wt = !mp.d3 && !vs && g < 1 ? sm_white() : nullptr) bh_quad(wt, 0, 8, 0, 8, 239, 241, 0, SM_BAR, sm_a(1 - g, 0));
+    if (!mp.xk && t < 30) { sm_xo = sm_cl(t / 9); for (int sd = 0; sd < 2; sd++) sm_side_draw(c, sm.vis[sd]); sm_xo = -1; }   // plates out; reel and boxes end their own out
+    if (const BhTex* gb = mp_band()) bh_quad(gb, 0, 128, 0, 8, bx, 480 + bx, MP_BAND, MP_BAND + 28, 0xFFFFFFFFu);
     int cm = mp_id(mp.row, mp.col) >= 0 ? mp_id(mp.row, mp.col) : mp.bg;
-    if (const BhTex* t = mp_img(cm, 2)) { float h = 24, w = h * t->ow / t->oh; if (w > 380) { w = 380; h = w * t->oh / t->ow; } sm_at(t, 240 - w / 2, MP_BAND + 14 - h / 2, w, h); }
+    if (const BhTex* tn = mp_img(cm, 2)) { float h = 24, w = h * tn->ow / tn->oh; if (w > 380) { w = 380; h = w * tn->oh / tn->ow; } sm_at(tn, 240 - w / 2 + bx, MP_BAND + 14 - h / 2, w, h); }
     // reel
     sm_at(sm_piece("strip_off"), 0, MP_RY, 480, MP_RH);
     const SmAnim& a = mp.an;
     float rt = sm_now - a.row, dy = 0, cy0 = -1e4f, cy1 = 1e4f;
-    bool sliding = a.row >= 0 && rt < 8;
-    if (sliding) { dy = a.rdir * MP_RH * (1 - rt / 8); cy0 = MP_RY; cy1 = MP_RY + MP_RH; }
+    bool sliding = a.row >= 0 && rt < 9;
+    if (sliding) { dy = a.rdir * MP_RH * (1 - rt / 9); cy0 = MP_RY; cy1 = MP_RY + MP_RH; }
     float sc, scur;
     sm_chip_s(a, sc, scur);
     auto chip = [&](int r, int i, float y, float s, float s2, bool cursor) {
@@ -1342,12 +1386,13 @@ static void mp_draw(const Ctx& c) {
             float s = isc ? sc : (i == a.offi && a.off >= 0 && sm_now - a.off < 4 ? 1.16f - 0.04f * (sm_now - a.off) : 1.0f);
             chip(mp.row, i, MP_RY + 3 + (i == MP_BGM_COL ? 0 : dy), s, scur, isc);
         }
-    if (mp.rows > 1 && mp.foc == MP_GRID && mp.col != MP_BGM_COL) {   // more rows: the TTT arrows over and under the middle of the 6 chips
+    float ra = 0.9f * q * sm_cl(1 - 2 * mp.lift), ba = 0.9f * q * sm_cl(2 * mp.lift - 1);   // BT3: reel arrows 0.9, out in 9 frames, then the song arrows in 9
+    if (mp.rows > 1 && mp.foc != MP_PANEL && ra > 0) {   // more rows: the TTT arrows over and under the middle of the 6 chips
         const BhTex* au = sm_piece_rot("arrow_l", true);
         const BhTex* ad = sm_piece_rot("arrow_r", true);
         float bob = 2.0f * (0.5f - 0.5f * cosf(sm_now * 6.2832f / 24.0f)), ax = MP_RL + (MP_COLS * MP_P - 7) / 2;
-        if (au) sm_at(au, ax - au->ow / 2.0f, MP_RY - au->oh * 0.55f - bob);
-        if (ad) sm_at(ad, ax - ad->ow / 2.0f, MP_RY + MP_RH - ad->oh * 0.45f + bob);
+        if (au) sm_at(au, ax - au->ow / 2.0f, MP_RY - au->oh * 0.55f - bob, -1, -1, sm_a(ra));
+        if (ad) sm_at(ad, ax - ad->ow / 2.0f, MP_RY + MP_RH - ad->oh * 0.45f + bob, -1, -1, sm_a(ra));
     }
     // song plate
     if (mbar) { float h = 480.0f * mbar->oh / mbar->ow; sm_at(mbar, 0, MP_SY + 22 - h, 480, h); }   // bottom on the button bar, height from the piece
@@ -1377,17 +1422,17 @@ static void mp_draw(const Ctx& c) {
     }();
     std::string sn = mp.song < (int)songs.size() ? songs[mp.song][l] : std::to_string(mp.song + 1);
     sm_text_at(sm_text(sn, 3, 400, 16, 0), 14, MP_SY + 3, 400, 16);
-    if (bgm) {
+    if (ba > 0) {
         const BhTex* au = sm_piece_rot("arrow_l", true);
         const BhTex* ad = sm_piece_rot("arrow_r", true);
         float bob = 2.0f * (0.5f - 0.5f * cosf(sm_now * 6.2832f / 24.0f));
-        if (au) sm_at(au, 240 - au->ow / 2.0f, MP_SY - au->oh * 0.6f - bob);
-        if (ad) sm_at(ad, 240 - ad->ow / 2.0f, MP_SY + 22 - ad->oh * 0.4f + bob);
+        if (au) sm_at(au, 240 - au->ow / 2.0f, MP_SY - au->oh * 0.6f - bob, -1, -1, sm_a(ba));
+        if (ad) sm_at(ad, 240 - ad->ow / 2.0f, MP_SY + 22 - ad->oh * 0.4f + bob, -1, -1, sm_a(ba));
     }
     // time and senzu (TTT S+0x214 +8, +0xC, +0x10): Square / its key enters
     bool pn = mp.foc == MP_PANEL;
     if (!mp.train) {
-    uint32_t pa = pn ? 0xFFFFFFFFu : 0xD8FFFFFFu;
+    uint32_t pa = sm_a((pn ? 1.0f : 0xD8 / 255.0f) * q);
     sm_at(sm_piece("color_box"), MP_PX, MP_PY, 172, 76, pa);
     static const char* TV[2][5] = {{"60 s", "120 s", "180 s", "240 s", "No limit"}, {"60 s", "120 s", "180 s", "240 s", "Sin límite"}};
     const char* LB[3] = {l ? "Tiempo" : "Time", l ? "Senzu A" : "Senzu A", l ? "Senzu B" : "Senzu B"};
@@ -1400,6 +1445,28 @@ static void mp_draw(const Ctx& c) {
         sm_text_at(sm_text(v, 3, 64, 14, 1), MP_PX + 88, ry + 3, 64, 14, pa);
         if (on) { float wob = (sm_frame / 8) & 1 ? 1.5f : 0.0f; sm_at(sm_piece("arrow_l"), MP_PX + 82 + wob, ry + 4, 8, 11); sm_at(sm_piece("arrow_r"), MP_PX + 152 - wob, ry + 4, 8, 11); }
     }
+    }
+    if (vl) {   // BT3 fl_vs logo (256x256 of 512x448 = 240x155 here): turns in 12 frames from 11 rising 12, pulses at 23, grows and fades from 45 in 19
+        static const float SP[12] = {3.0f, 2.45f, 1.33f, 0.0f, -1.16f, -1.88f, -2.0f, -1.59f, -0.83f, 0.0f, 0.66f, 1.01f}, PU[7] = {1, 1.08f, 1.17f, 1.25f, 1.17f, 1.08f, 1};
+        static const float GP[13] = {0.5f, 0.75f, 1, 1.25f, 1.17f, 1.08f, 1, 1.08f, 1.17f, 1.25f, 1.17f, 1.08f, 1};
+        float tv = sm_now - mp.xt, sx = 1, sy = 1, va = 1, vy = 126, k = 0;
+        if (tv >= 64 && !mp.vlog) { mp.vlog = true; printf("sel81: fase de mapa: VS terminada, la pagina del juego sigue activa\n"); }
+        int ti = (int)tv;
+        if (ti >= 11 && ti < 23) { sx = sy = SP[ti - 11]; va = (ti - 11) / 12.0f; vy += 12 * (1 - (ti - 11) / 12.0f); }
+        else if (ti >= 23 && ti < 30) sx = sy = PU[ti - 23];
+        else if (ti >= 45) { k = std::min(19.0f, tv - 44); sx = 1 + 0.0489f * k; sy = 1 + 0.0405f * k; va = 1 - 0.05f * k; vy += 0.6f * k; }
+        auto fit = [](const BhTex* p, float& w, float& h) { w = MP_VSW; h = w * p->oh / p->ow; if (h > MP_VSH) { h = MP_VSH; w = h * p->ow / p->oh; } };
+        if (const BhTex* gl = ti >= 23 ? sm_piece("vs_glow") : nullptr) {   // the glow behind: pulses at 23..35, fades with the logo
+            float gs = ti < 36 ? GP[ti - 23] : 1, ga = 1 - 0.05f * k, w, h;
+            fit(gl, w, h);
+            if (ga > 0) bh_quad(gl, 0, (float)gl->ow, 0, (float)gl->oh, 235.3f - w * gs / 2, 235.3f + w * gs / 2, 125.4f - h * gs / 2, 125.4f + h * gs / 2, sm_a(ga));
+        }
+        if (ti >= 11 && va > 0) {
+            float w, h, u0 = 0, u1 = (float)vl->ow, v0 = 0, v1 = (float)vl->oh;
+            fit(vl, w, h);
+            if (sx < 0) { std::swap(u0, u1); std::swap(v0, v1); sx = -sx; sy = -sy; }
+            bh_quad(vl, u0, u1, v0, v1, 240 - w * sx / 2, 240 + w * sx / 2, vy - h * sy / 2, vy + h * sy / 2, sm_a(va));
+        }
     }
     bh_end();
     mp_replay = true;   // the title over everything but the button bar
@@ -1424,6 +1491,7 @@ static bool sm_draw(const Ctx& c) {
     if (!said) { said = true; printf("sel81: dibujo del menu BT3 activo\n"); }
     sc_mark();
     bool d3 = sc_ready();   // the stage and the models in 3D behind (scene3d.inc): last frame's 3D pasted here, the menu over it
+    sm_d3 = d3;
     if (d3) bh_w(0x00, 0xF30000u);
     bh_begin();
     if (const BhTex* t = d3 ? nullptr : sm_map((int)psp_l32(sm.w + 0xB8 + 0x214))) {   // the map's big render behind, down to the button bar
