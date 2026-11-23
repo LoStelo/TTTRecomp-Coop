@@ -94,6 +94,11 @@ static float sm_xo = -1, sm_rt0 = -1;   // character plates leaving (map entry) 
 static bool sm_d3 = false;
 enum { MP_X_BACK = 1, MP_X_VS = 2 };
 static bool mp_replay = false;
+static bool sm_hold = false;
+static std::map<std::string, BhTex> sm_tx;   // text textures (sm_text)   // after a release for the battle: no new uploads until the next select
+static void sm_release(const char* why);
+static void sm_low_mem();
+extern void (*psp_on_low)();
 static uint32_t mp_seen = 0;   // vblank of the last map phase draw
 static bool mp_enabled() { const char* e = getenv("TTT_SEL_MAP"); return !(e && *e == '0'); }   // hidden switch: 0 = the game's own map page
 static bool sm_busy() { return sm.on; }
@@ -450,6 +455,7 @@ static bool sm_begin(uint32_t w, uint32_t o) {
     }
     sm_t0 = sm.ret ? -1 : sm_now;
     sm_rt0 = sm.ret ? sm_now : -1;
+    sm_hold = false;
     sm.ret = false;
     sm.hide = 8;
     if (sm_rng == 0x9E3779B9u) sm_rng ^= (uint32_t)psp_time_us();
@@ -497,9 +503,11 @@ static void mp_song(Ctx& c, int s) {   // preview as the music row of the game (
     Ctx c2 = c; c2.r[4] = psp_l32(0x08A78EE8u); c2.r[5] = 0; c2.r[6] = 0; c2.r[7] = (uint32_t)(0x112E + s); c2.r[8] = 0; c2.r[9] = 0; c2.f[12].f = 0.0f; c2.r[31] = 0;
     psp_call(c2, 0x0883A430u);
 }
+static void mp_help(bool on);
 static void mp_open(const Ctx& c, uint32_t o) {
     mp = SmMap();
     mp.on = true; mp.cur = o;
+    { static int n = 0; if (n < 12) { n++; printf("sel81: fase de mapa: abre, cursor 0x%08X estado %d mando %d\n", o, (int)psp_l32(o + 0x78), (int)(psp_l32(o + 0x80) & 3)); } }
     int n = st_get().n;
     for (int i = 0; i < n; i++) if (mpm_call(c, 0x08A07220u, o, (uint32_t)i)) mp.ids.push_back(i);
     mp.ids.push_back(n);
@@ -512,15 +520,32 @@ static void mp_open(const Ctx& c, uint32_t o) {
     mp.song = mp.song0 = cl(psp_l32(b + 4), 8); mp.tsel = cl(psp_l32(b + 8), 4); mp.sz[0] = cl(psp_l32(b + 0xC), 4); mp.sz[1] = cl(psp_l32(b + 0x10), 4);
     mp.bg = mp.ids[at]; mp.an.on = sm_now;
     mp.t0 = sm_now; mp.vis = true; mp.d3 = sm_d3; mp_seen = psp_l32(0x08A78E14u); mp.train = psp_l32(sm.w + 0x40) == 0x08A905F8u;   // 48_30 = training: time and senzu are not offered (the game fixes them)
+    mp_help(!mp.train);
+}
+static uint32_t mp_hl = 0, mp_hl_p = 0, mp_hl_n = 0;   // local stage bar: the game's list {6,1},{5,0},{4,7} + Square "Time and senzu" (label 10)
+static void mp_help(bool on) {
+    const uint32_t P = 0x08A7FE64u, N = 0x08A73AECu;
+    static int env = -1;
+    if (env < 0) { const char* e = getenv("TTT_SEL_TS"); env = e && *e == '0' ? 0 : 1; if (!env) printf("sel81: barra local: lista del port desactivada (TTT_SEL_TS=0)\n"); }
+    if (on && !mp_hl_p && env) {
+        if (!mp_hl) mp_hl = psp_reserve(48);
+        static const uint32_t L[4][2] = {{6, 1}, {5, 0}, {4, 7}, {7, 10}};   // the game's local list (0x08A05E5C, filled only at its first call) + Square
+        for (int i = 0; i < 4; i++) { psp_s32(mp_hl + 12 * i, L[i][0]); psp_s32(mp_hl + 12 * i + 4, L[i][1]); psp_s32(mp_hl + 12 * i + 8, 0x3F800000u); }
+        mp_hl_p = psp_l32(P); mp_hl_n = psp_l32(N);
+        psp_s32(P, mp_hl); psp_s32(N, 4);
+        printf("sel81: barra local: Cuadrado \"Tiempo y senzu\" (etiqueta 10), lista del port en 0x%08X\n", mp_hl);
+    } else if (!on && mp_hl_p) { psp_s32(P, mp_hl_p); psp_s32(N, mp_hl_n); mp_hl_p = 0; }
 }
 static void mp_leave(Ctx& c, int a1) {
     uint32_t o = mp.cur, vt = psp_l32(sm.w + 0x40);
     mp.on = false; mp.leave = true;
+    mp_help(false);
     if (a1) mp.vis = false;
     mpm_call(c, psp_l32(vt + 0xCC), sm.w + (uint32_t)(int16_t)psp_l16(vt + 0xC8), (uint32_t)a1, o);
 }
 static const BhTex* sm_piece(const char* name);
 static float mp_vs_len() { return sm_piece("vs") ? 64.0f : 29.0f; }   // BT3 fl_vs: 64 frames with the VS logo, without it the logo frames are left out
+uint32_t psp_reserve_left();
 static void mp_go_end(Ctx& c);
 static void mp_go(Ctx& c, int m) {   // the game's confirm runs at once: its own (hidden) page exit and the load go on while BT3 fl_vs plays
     uint32_t b = mp_blk(), o = mp.cur;
@@ -528,7 +553,7 @@ static void mp_go(Ctx& c, int m) {   // the game's confirm runs at once: its own
     psp_s32(o + 0x8C + 4 * 7, (uint32_t)m);
     mpm_sfx(c, 1, 6);
     mp.go = m; mp.xk = MP_X_VS; mp.xt = sm_now;
-    printf("sel81: fase de mapa: animacion VS de BT3, %d cuadros%s\n", (int)mp_vs_len(), sm_piece("vs") ? "" : " (sin pieza vs: sin logo)");
+    printf("sel81: fase de mapa: animacion VS de BT3, memoria del port libre %u KB\n", psp_reserve_left() / 1024);
     mp_go_end(c);
 }
 static void mp_go_end(Ctx& c) {
@@ -588,7 +613,14 @@ static void mp_input(Ctx& c) {
 static bool mp_cursor(Ctx& c) {
     uint32_t o = c.r[4], w = psp_l32(o + 0x12C);
     int st = (int)psp_l32(o + 0x78), nx = (int)psp_l32(o + 0x7C);
-    if (st < 7 || st > 11) { if (mp.cur == o && (mp.on || mp.leave)) { mp.on = false; mp.leave = false; } return false; }
+    if (st < 7 || st > 11) {
+        if (mp.cur == o && (mp.on || mp.leave)) {
+            static int n = 0;
+            if (n < 12) { n++; printf("sel81: fase de mapa: cierra, cursor 0x%08X pasa al estado %d (abierta %d, saliendo %d)\n", o, st, (int)mp.on, (int)mp.leave); }
+            mp.on = false; mp.leave = false; mp_help(false);
+        }
+        return false;
+    }
     if (!mp_enabled() || mp.leave || !sm_masked || !sm_gp(w) || w != sm.w || sm_style() != 1 || !sm_vt_ok(w) || st != nx) return false;
     if (!mp.on) mp_open(c, o);
     sm.last = st;
@@ -602,7 +634,7 @@ static bool mp_cursor(Ctx& c) {
 // the TTT title ("map select", 0x08A2E6B4 instances) is drawn after the port's background: its draws are kept and replayed by mp_draw
 static bool mp_title(const Ctx& c) {
     if (!mp.vis || mp_replay) return false;
-    if (psp_l32(0x08A78E14u) - mp_seen > 3) { mp.vis = false; return false; }   // the phase stopped drawing (battle): nothing of the game is held back
+    if (psp_l32(0x08A78E14u) - mp_seen > 3) { mp.vis = false; sm_release("batalla"); sm_hold = true; return false; }   // the phase stopped drawing (battle): nothing of the game is held back
     uint32_t ra = c.r[31];
     if (ra != 0x08A2E7B4u && ra != 0x08A2E870u && ra != 0x08A2E920u) return false;
     if (mp.title.size() < 8 && std::find(mp.title.begin(), mp.title.end(), c.r[4]) == mp.title.end()) mp.title.push_back(c.r[4]);
@@ -708,8 +740,9 @@ static void sm_upload(SmImg& e) {
 // an image by key, loaded in the worker the first time; nullptr until it is ready. Big renders: the 6 most recent stay
 static const BhTex* sm_get(const std::string& key, std::function<bool(std::vector<uint32_t>&, int*, int*)> load, bool big = false) {
     static bool started = false;
-    if (!started) { started = true; std::thread(sm_worker).detach(); }
+    if (!started) { started = true; std::thread(sm_worker).detach(); psp_on_low = sm_low_mem; }
     std::lock_guard<std::mutex> g(sm_mx);
+    if (sm_hold) return nullptr;
     SmImg& e = sm_img[key];
     e.use = sm_frame; e.big = big;
     if (e.st == 0) { e.st = 1; sm_q.emplace_back(key, std::move(load)); sm_cv.notify_one(); return nullptr; }
@@ -725,6 +758,22 @@ static const BhTex* sm_get(const std::string& key, std::function<bool(std::vecto
     }
     return e.st == 3 ? &e.t : nullptr;
 }
+// the select's textures live in the port pool, taken from the game's reserve: they go back before the battle needs it (a full
+// reserve made the battle's blocks run past 0x0E000000 into the volatile zone: no SFX, broken pause; s166)
+static void sm_release(const char* why) {
+    uint32_t kb = 0; int n = 0;
+    {
+        std::lock_guard<std::mutex> g(sm_mx);
+        for (auto it = sm_img.begin(); it != sm_img.end();) {
+            if (it->second.st == 3 && it->second.t.a) { kb += (uint32_t)(it->second.t.w * it->second.t.h * 4) / 1024; psp_free(it->second.t.a); n++; it = sm_img.erase(it); }
+            else ++it;
+        }
+    }
+    for (auto& e : sm_tx) if (e.second.a) { kb += (uint32_t)(e.second.w * e.second.h * 4) / 1024; psp_free(e.second.a); n++; }
+    sm_tx.clear();
+    if (n) printf("sel81: %d texturas del selector liberadas (%u KB, %s)\n", n, kb, why);
+}
+static void sm_low_mem() { sm_release("memoria baja"); sm_hold = true; }
 static bool sm_file(const std::string& f, std::vector<uint32_t>& px, int* w, int* h) { return !f.empty() && sz_png(f, px, w, h); }
 // games/ttt/select_bt3/origen.txt: pieces read from the user's own assets (never shipped). One line per layer, same name = more layers:
 // name = lienzo W H [tam W H] [espejo] (whole piece: composed, then Lanczos as PIL, then mirrored)
@@ -1014,10 +1063,10 @@ static std::string sm_form(int menu) {
 }
 // a text texture (font of the select's names), cell cw x ch at 2x, aligned 0 left, 1 centre, 2 right
 static const BhTex* sm_text(const std::string& txt, int kind, int cw, int ch, int al) {
-    static std::map<std::string, BhTex> tx;
+    auto& tx = sm_tx;
     static ft::Font f[4] = {ft::load("../../games/ttt/fonts/char_name"), ft::load("../../games/ttt/fonts/char_form/right"), ft::load("../../games/ttt/fonts/map_name"),
                             ft::load("../../games/ttt/fonts/song_name")};
-    if (txt.empty() || !f[kind].ok) return nullptr;
+    if (txt.empty() || !f[kind].ok || sm_hold) return nullptr;
     std::string key = std::to_string(kind) + "|" + std::to_string(cw) + "|" + std::to_string(al) + "|" + txt;
     auto it = tx.find(key);
     if (it != tx.end()) return it->second.a ? &it->second : nullptr;
@@ -1281,7 +1330,7 @@ static void mp_cover(const BhTex* t, float a) {
     if (ar > sa) { float cw = t->oh * sa; u0 = (t->ow - cw) / 2; u1 = u0 + cw; } else { float chh = t->ow / sa; v0 = (t->oh - chh) / 2; v1 = v0 + chh; }
     bh_quad(t, u0, u1, v0, v1, 0, 480, 0, SM_BAR, sm_a(a));
 }
-static const float MP_BAND0 = 139, MP_RY0 = 171, MP_RH = 50, MP_P = 71, MP_RL = 10, MP_K = 1.28f, MP_SY0 = 229, MP_PX = 304, MP_PY = 36, MP_FY0 = 26, MP_FY1 = 251, MP_FA = 0.55f, MP_LIFT = 20, MP_BLIFT = 11, MP_BTR = 439, MP_RTR = 101, MP_VSW = 240, MP_VSH = 155;
+static const float MP_BAND0 = 139, MP_RY0 = 171, MP_RH = 50, MP_P = 71, MP_RL = 10, MP_K = 1.28f, MP_SY0 = 229, MP_PS = 0.75f, MP_PY = 36, MP_FY0 = 26, MP_FY1 = 251, MP_FA = 0.55f, MP_LIFT = 20, MP_BLIFT = 11, MP_BTR = 439, MP_RTR = 101, MP_VSW = 240, MP_VSH = 155;
 static const BhTex* mp_band() {   // black, fading out to both sides
     return sm_get("gband", [](std::vector<uint32_t>& px, int* w, int* h) {
         *w = 128; *h = 8; px.resize(128 * 8);
@@ -1327,6 +1376,7 @@ static void mp_draw(const Ctx& c) {
             const BhTex* b = sm_big(cl.ids[d.form < cl.n ? d.form : 0], d.col + (d.dmg == 2 ? 64 : 0));
             if (!b) continue;
             float cx = nk > 1 ? (j ? 58.0f : 150.0f) : 110.0f, y0 = MP_FY0, y1 = MP_FY1, lo = -480, hi = 960, al;
+            if (nk > 1) { y1 = MP_RY0 - MP_LIFT * mp.lift; y0 = y1 - (MP_FY1 - MP_FY0) / 2; }   // a team of 2: half size, the cut on the reel's top edge
             if (tm) cx = 480.0f - cx;
             if (!mp.d3 && ks[j] == sm.vis[tm]) {
                 float c0 = tm ? 360.0f : 120.0f, l0 = tm ? 241.0f : 0.0f, h0 = tm ? 480.0f : 239.0f;
@@ -1344,6 +1394,7 @@ static void mp_draw(const Ctx& c) {
         }
     }
     if (const BhTex* wt = !mp.d3 && !vs && g < 1 ? sm_white() : nullptr) bh_quad(wt, 0, 8, 0, 8, 239, 241, 0, SM_BAR, sm_a(1 - g, 0));
+    if (!mp.xk && t < 2) { sm_piece("vs"); sm_piece("vs_glow"); }   // asked early: the loader is asynchronous
     if (!mp.xk && t < 30) { sm_xo = sm_cl(t / 9); for (int sd = 0; sd < 2; sd++) sm_side_draw(c, sm.vis[sd]); sm_xo = -1; }   // plates out; reel and boxes end their own out
     if (const BhTex* gb = mp_band()) bh_quad(gb, 0, 128, 0, 8, bx, 480 + bx, MP_BAND, MP_BAND + 28, 0xFFFFFFFFu);
     int cm = mp_id(mp.row, mp.col) >= 0 ? mp_id(mp.row, mp.col) : mp.bg;
@@ -1433,17 +1484,26 @@ static void mp_draw(const Ctx& c) {
     bool pn = mp.foc == MP_PANEL;
     if (!mp.train) {
     uint32_t pa = sm_a((pn ? 1.0f : 0xD8 / 255.0f) * q);
-    sm_at(sm_piece("color_box"), MP_PX, MP_PY, 172, 76, pa);
+    const float S = MP_PS, PX = 240 - 86 * S;   // centred, scaled
+    auto opt = [](const char* n) { return sm_origins().count(n) ? sm_piece(n) : nullptr; };   // optional game pieces (origen.txt)
+    const BhTex* ic[2] = {opt("time_icon"), opt("senzu_icon")};
+    const BhTex* inf = opt("time_inf");
+    sm_at(sm_piece("color_box"), PX, MP_PY, 172 * S, 76 * S, pa);
     static const char* TV[2][5] = {{"60 s", "120 s", "180 s", "240 s", "No limit"}, {"60 s", "120 s", "180 s", "240 s", "Sin límite"}};
     const char* LB[3] = {l ? "Tiempo" : "Time", l ? "Senzu A" : "Senzu A", l ? "Senzu B" : "Senzu B"};
     for (int r = 0; r < 3; r++) {
-        float ry = MP_PY + 6 + 22 * r;
+        float ry = MP_PY + (6 + 22 * r) * S;
         bool on = pn && mp.prow == r;
-        sm_at(sm_piece(on ? "color_row_on" : "color_row"), MP_PX + 6, ry, 160, 20, pa);
-        sm_text_at(sm_text(LB[r], 3, 70, 14, 0), MP_PX + 12, ry + 3, 70, 14, pa);
-        std::string v = r ? std::to_string(mp.sz[r - 1]) : TV[l][mp.tsel];
-        sm_text_at(sm_text(v, 3, 64, 14, 1), MP_PX + 88, ry + 3, 64, 14, pa);
-        if (on) { float wob = (sm_frame / 8) & 1 ? 1.5f : 0.0f; sm_at(sm_piece("arrow_l"), MP_PX + 82 + wob, ry + 4, 8, 11); sm_at(sm_piece("arrow_r"), MP_PX + 152 - wob, ry + 4, 8, 11); }
+        sm_at(sm_piece(on ? "color_row_on" : "color_row"), PX + 6 * S, ry, 160 * S, 20 * S, pa);
+        const BhTex* ri = ic[r ? 1 : 0];
+        if (ri) { float ih = 16 * S, iw = ih * ri->ow / ri->oh; sm_at(ri, PX + 9 * S, ry + 2 * S, iw, ih, pa); }
+        sm_text_at(sm_text(LB[r], 3, 70, 14, 0), PX + (ri ? 28 : 12) * S, ry + 3 * S, 70 * S, 14 * S, pa);
+        if (!r && mp.tsel == 4 && inf) { float ih = 12 * S, iw = ih * inf->ow / inf->oh; sm_at(inf, PX + 120 * S - iw / 2, ry + 4 * S, iw, ih, pa); }
+        else {
+            std::string v = r ? std::to_string(mp.sz[r - 1]) : TV[l][mp.tsel];
+            sm_text_at(sm_text(v, 3, 64, 14, 1), PX + 88 * S, ry + 3 * S, 64 * S, 14 * S, pa);
+        }
+        if (on) { float wob = ((sm_frame / 8) & 1 ? 1.5f : 0.0f) * S; sm_at(sm_piece("arrow_l"), PX + 82 * S + wob, ry + 4 * S, 8 * S, 11 * S); sm_at(sm_piece("arrow_r"), PX + 152 * S - wob, ry + 4 * S, 8 * S, 11 * S); }
     }
     }
     if (vl) {   // BT3 fl_vs logo (256x256 of 512x448 = 240x155 here): turns in 12 frames from 11 rising 12, pulses at 23, grows and fades from 45 in 19
