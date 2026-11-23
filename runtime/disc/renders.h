@@ -824,6 +824,13 @@ bool psp_render_big_gen(int s, int c, std::vector<uint32_t>& px, int* w, int* h)
     px = m->px; *w = m->w; *h = m->h;
     return true;
 }
+int psp_render_big_col(int s, int c) {   // the colour whose big render really shows (as psp_render_big_gen then colour 0); 0 without generated ones
+    int q = gr::on_q();
+    if (!q || s < 0) return 0;
+    if (gr::have(s, c, q)) return c;
+    if (c >= gr::DMG && gr::have(s, c - gr::DMG, q)) return c - gr::DMG;
+    return 0;
+}
 bool psp_render_preview(int q, int s, int c, int k, std::vector<uint32_t>& px, int* w, int* h) {   // k = 0 big .. 5 beam clash (type 1)
     std::shared_ptr<gr::Img> img; gr::Src e;
     if (!ed_capture(q, s, c, img, e)) return false;

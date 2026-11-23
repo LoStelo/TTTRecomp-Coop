@@ -7,7 +7,7 @@ static bool sc_on = false, sc_new = false;
 static int sc_seen = -999, sc_map = -1, sc_ph = 0, sc_stg = -1, sc_sw = -1, sc_bad = -9, sc_sw_f = 0, sc_spend = -1, sc_swaps = 0;
 static uint32_t sc_rec[SC_N][2] = {}, sc_seq = 0, sc_sbuf = 0, sc_ssz = 0;
 static bool sc_frz = false, sc_frzm = false;   // VS: the last 3D frame stays pasted, the scene is already freed
-static float sc_tin = 0.75f, sc_tout = 2.05f, sc_tz = 0.35f, sc_tk = 1.9f, sc_tc = 0.35f;   // TTT_SEL3D_TEAM=inner,outer,back,dist,centre (map phase, teams of 2)   // one record per model: the object keeps its record (obj+0x10)
+static float sc_tin = 0.75f, sc_tout = 2.05f, sc_tz = 0.35f, sc_tk = 0.97f, sc_tc = 0.35f;   // TTT_SEL3D_TEAM=inner,outer,back,dist,centre (map phase, teams of 2)   // one record per model: the object keeps its record (obj+0x10)
 static bool sc_drawn = false;
 static float sc_cam[3] = {0, 0, 0}, sc_xs = 0.21f, sc_t0 = 0.152f, sc_top = 0.04f, sc_bot = 0.04f, sc_turn = 0.35f, sc_dn = 0.20f;   // TTT_SEL3D_SCENE=xs,t0,top,bot,turn,dn
 static uint64_t sc_t = 0;
