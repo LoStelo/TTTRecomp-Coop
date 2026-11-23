@@ -42,6 +42,14 @@ static void hs_release(uint32_t p) {
     auto pv = hs_free.lower_bound(b);
     if (pv != hs_free.begin()) { --pv; if (pv->first + pv->second == b) { b = pv->first; n += pv->second; hs_free.erase(pv); } }
     hs_free[b] = n;
+    for (size_t i = 0; i < hs_regions.size(); i++) {   // a block wholly free goes back to the port pool (it would stay taken for good)
+        if (hs_regions[i].first != b || hs_regions[i].second != n) continue;
+        hs_free.erase(b); psp_free(b);
+        hs_regions.erase(hs_regions.begin() + (long)i);
+        static int logs = 0;
+        if (logs++ < 40) { printf("memoria: bloque de reserva 0x%08X de %u KB devuelto, en reserva %u KB\n", b, n / 1024, hs_total / 1024); fflush(stdout); }
+        break;
+    }
 }
 // arena_room: arena record at [0x08A7D4D0] + 16 * id = {base, next, size, used}; 0x088FE410 never checks used against size.
 // Seen: Pilaf Machine (BT3) ultimate, a later node pool landed on the class 6 pool and broke its owner link (no model, endless destroy)

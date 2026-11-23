@@ -1287,6 +1287,14 @@ static void glr_state(const TexState& e) {
         }
         glClear(bits);
     }
+    if (m3_zclr && e.ztest && !e.cleared && d->w >= 480 * scale_int()) {   // 3D panel (select scene, map select): depth of the panel rect to the far end of its first depth test
+        int ke = scale_int(), f = e.zfun & 7;
+        m3_zclr = false;
+        glEnable(GL_SCISSOR_TEST); glScissor(m3_r[0] * ke, m3_r[1] * ke, (m3_r[2] - m3_r[0]) * ke, (m3_r[3] - m3_r[1]) * ke);
+        glDepthMask(GL_TRUE); glClearDepth(f == 6 || f == 7 ? 0.0 : 1.0); glClear(GL_DEPTH_BUFFER_BIT);
+        static int logs = 0;
+        if (logs++ < 2) printf("gpu: profundidad del panel 3D limpiada (prueba %d)\n", f);
+    }
     glViewport(0, 0, d->w, d->h);
     glEnable(GL_SCISSOR_TEST);
     int sx0 = e.sx0 < 0 ? 0 : e.sx0, sy0 = e.sy0 < 0 ? 0 : e.sy0;
@@ -1586,12 +1594,12 @@ static bool glr_view_copy(uint32_t dir, int width, int x0, int y0, int x1, int y
     return true;
 }
 
-// map select 3D: two same-size copies of the target, 0 = the screen before the panel's 3D, 1 = the 3D (rect copies and pastes)
-static GLuint m3_fbo[2] = {0, 0}, m3_tex[2] = {0, 0};
+// map select 3D: same-size copies of the target, 0 = the screen before the panel's 3D, 1 = the 3D, 2 = the BT3 map phase's 2D image
+static GLuint m3_fbo[3] = {0, 0, 0}, m3_tex[3] = {0, 0, 0};
 static int m3_w = 0, m3_h = 0;
 static bool glr_m3d_ready(DestGL* d) {
-    if (m3_fbo[1] && m3_w == d->w && m3_h == d->h) return true;
-    for (int k = 0; k < 2; k++) {
+    if (m3_fbo[2] && m3_w == d->w && m3_h == d->h) return true;
+    for (int k = 0; k < 3; k++) {
         if (!m3_tex[k]) glGenTextures(1, &m3_tex[k]);
         glBindTexture(GL_TEXTURE_2D, m3_tex[k]);
         glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, d->w, d->h, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
@@ -1608,8 +1616,16 @@ static bool glr_m3d_ready(DestGL* d) {
 }
 static DestGL* m3_dst = nullptr;   // the screen the 3D panel is drawn on: a model's first draw can leave another target current (a 256 wide one)
 static void glr_m3d_pin() { if (glr_current && glr_current->w >= 480 * scale_int()) m3_dst = glr_current; }
-static void glr_m3d_copy(int k, int x0, int y0, int x1, int y1) {
-    DestGL* d = m3_dst ? m3_dst : glr_current;
+static uint32_t glr_m3d_px(int k, int x, int y) {   // one pixel of copy k (probe)
+    uint8_t p[4] = {0, 0, 0, 0};
+    if (!m3_fbo[k]) return 0;
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, m3_fbo[k]); glReadPixels(x, y, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, p);
+    glBindFramebuffer(GL_FRAMEBUFFER, glr_current ? dfbo(glr_current) : 0);
+    return (uint32_t)p[0] << 16 | (uint32_t)p[1] << 8 | p[2];
+}
+static void glr_m3d_copy(int k, int x0, int y0, int x1, int y1, bool cur = false) {
+    DestGL* d = cur && glr_current ? glr_current : m3_dst ? m3_dst : glr_current;   // cur: the target being drawn now (the page's own)
+    if (cur && d && m3_fbo[2] && (m3_w != d->w || m3_h != d->h)) return;
     if (!d || !glr_m3d_ready(d)) return;
     x0 = std::max(0, x0); y0 = std::max(0, y0); x1 = std::min(d->w, x1); y1 = std::min(d->h, y1);
     if (x1 <= x0 || y1 <= y0) return;
@@ -1638,6 +1654,18 @@ static bool glr_m3d_paste(int k, int x0, int y0, int x1, int y1, bool pin = fals
     glBindFramebuffer(GL_FRAMEBUFFER, dfbo(glr_current ? glr_current : d));
     glEnable(GL_SCISSOR_TEST);
     return true;
+}
+
+// the BT3 map phase's 2D image pasted into the panel before its models are drawn: the GL state of the 3D is given back
+static bool glr_m3d_under(int x0, int y0, int x1, int y1) {
+    GlShadow g = gls;
+    bool ok = glr_m3d_paste(2, x0, y0, x1, y1, true);
+    if (g.vpk) glViewport(g.vp[0], g.vp[1], g.vp[2], g.vp[3]);
+    const GLenum caps[4] = {GL_SCISSOR_TEST, GL_DEPTH_TEST, GL_BLEND, GL_STENCIL_TEST};
+    for (int i = 0; i < 4; i++) { if (g.en & (1u << i)) glEnable(caps[i]); else glDisable(caps[i]); }
+    glColorMask(g.cm[0], g.cm[1], g.cm[2], g.cm[3]);
+    glUseProgram(g.prog); glBindVertexArray(g.vao); glActiveTexture(g.at);
+    return ok;
 }
 
 // tunables TTT_CEL_*: fill, edge, shade, tint, aura, skin, merge, sphere, face, soft, highlight, warm, bounce, vfx, map

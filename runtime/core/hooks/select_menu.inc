@@ -97,6 +97,14 @@ static bool mp_replay = false;
 static bool sm_hold = false;
 static std::map<std::string, BhTex> sm_tx;   // text textures (sm_text)   // after a release for the battle: no new uploads until the next select
 static void sm_release(const char* why);
+static void sm_trim(uint32_t keep_kb, const char* why);
+uint32_t psp_alloc_free();
+uint32_t psp_alloc_try(uint32_t n);
+static bool sc_ready();
+static void sc_mark(int ph);
+static int sc_frozen();
+static bool sc_models();
+static bool sc_bg_now();
 static void sm_low_mem();
 extern void (*psp_on_low)();
 static uint32_t mp_seen = 0;   // vblank of the last map phase draw
@@ -553,7 +561,8 @@ static void mp_go(Ctx& c, int m) {   // the game's confirm runs at once: its own
     psp_s32(o + 0x8C + 4 * 7, (uint32_t)m);
     mpm_sfx(c, 1, 6);
     mp.go = m; mp.xk = MP_X_VS; mp.xt = sm_now;
-    printf("sel81: fase de mapa: animacion VS de BT3, memoria del port libre %u KB\n", psp_reserve_left() / 1024);
+    sm_trim(0, "VS");   // only what the VS draws stays while the battle loads
+    printf("sel81: fase de mapa: animacion VS de BT3, memoria del port: reserva libre %u KB, fondo en uso %u KB, fondo libre %u KB\n", psp_reserve_left() / 1024, psp_alloc_used() / 1024, psp_alloc_free() / 1024);
     mp_go_end(c);
 }
 static void mp_go_end(Ctx& c) {
@@ -705,6 +714,25 @@ static std::mutex sm_mx;
 static std::condition_variable sm_cv;
 static std::deque<std::pair<std::string, std::function<bool(std::vector<uint32_t>&, int*, int*)>>> sm_q;
 static uint32_t sm_frame = 0;
+static bool sm_lk = false;   // sm_mx held by the game thread (sm_get): a release asked from inside does not lock again
+static const uint32_t SM_BUDGET_KB = 12 * 1024;
+static uint32_t sm_kb_of(const SmImg& e) { return e.st == 3 && e.t.a ? (uint32_t)(e.t.w * e.t.h * 4) / 1024 : 0; }
+// uploaded images not drawn in the last frames go back to the pool, oldest first, until the rest fits in keep_kb (pieces stay: 0 = all)
+static void sm_trim_locked(uint32_t keep_kb, const char* why) {
+    uint32_t tot = 0, freed = 0; int n = 0;
+    for (auto& e : sm_img) tot += sm_kb_of(e.second);
+    while (tot > keep_kb) {
+        auto old = sm_img.end();
+        for (auto it = sm_img.begin(); it != sm_img.end(); ++it) if (sm_kb_of(it->second) && it->second.use + 1 < sm_frame && it->first.compare(0, 2, "p:") && (old == sm_img.end() || it->second.use < old->second.use)) old = it;
+        if (old == sm_img.end()) break;
+        uint32_t k = sm_kb_of(old->second);
+        psp_free(old->second.t.a); sm_img.erase(old);
+        tot -= k; freed += k; n++;
+    }
+    static int logs = 0;
+    if (n && logs++ < 30) printf("sel81: %d texturas sin uso devueltas (%u KB, %s), quedan %u KB\n", n, freed, why, tot);
+}
+static void sm_trim(uint32_t keep_kb, const char* why) { std::lock_guard<std::mutex> g(sm_mx); sm_trim_locked(keep_kb, why); }
 static void sm_worker() {
     for (;;) {
         std::pair<std::string, std::function<bool(std::vector<uint32_t>&, int*, int*)>> j;
@@ -727,21 +755,25 @@ static void sm_worker() {
         if (ok) { e.px.swap(px); e.w = w; e.h = h; e.st = 2; } else e.st = 4;
     }
 }
-static void sm_upload(SmImg& e) {
+static bool sm_upload(SmImg& e) {
     int W = 1, H = 1;
     while (W < e.w) W <<= 1;
     while (H < e.h) H <<= 1;
-    e.t.a = psp_alloc((uint32_t)(W * H * 4)); e.t.w = W; e.t.h = H; e.t.ow = e.w; e.t.oh = e.h;
+    e.t.a = psp_alloc_try((uint32_t)(W * H * 4));   // no room now: the image stays decoded and is tried again
+    if (!e.t.a) { static int logs = 0; if (logs++ < 12) printf("sel81: sin sitio para una textura de %d KB, se reintenta\n", W * H * 4 / 1024); return false; }
+    e.t.w = W; e.t.h = H; e.t.ow = e.w; e.t.oh = e.h;
     memset(psp_p(e.t.a), 0, (size_t)W * H * 4);
     for (int y = 0; y < e.h; y++) memcpy(psp_p(e.t.a + (uint32_t)(y * W * 4)), e.px.data() + (size_t)y * e.w, (size_t)e.w * 4);
     std::vector<uint32_t>().swap(e.px);
     e.st = 3;
+    return true;
 }
 // an image by key, loaded in the worker the first time; nullptr until it is ready. Big renders: the 6 most recent stay
 static const BhTex* sm_get(const std::string& key, std::function<bool(std::vector<uint32_t>&, int*, int*)> load, bool big = false) {
     static bool started = false;
     if (!started) { started = true; std::thread(sm_worker).detach(); psp_on_low = sm_low_mem; }
     std::lock_guard<std::mutex> g(sm_mx);
+    struct Lk { Lk() { sm_lk = true; } ~Lk() { sm_lk = false; } } lk;
     if (sm_hold) return nullptr;
     SmImg& e = sm_img[key];
     e.use = sm_frame; e.big = big;
@@ -752,9 +784,9 @@ static const BhTex* sm_get(const std::string& key, std::function<bool(std::vecto
             for (auto it = sm_img.begin(); it != sm_img.end(); ++it) if (it->second.big && it->second.st == 3) { n++; if (old == sm_img.end() || it->second.use < old->second.use) old = it; }
             if (n >= 6 && old != sm_img.end() && old->second.use != sm_frame) { psp_free(old->second.t.a); sm_img.erase(old); }
         }
+        sm_trim_locked(SM_BUDGET_KB, "tope del selector");
         SmImg& f = sm_img[key];
-        sm_upload(f);
-        return &f.t;
+        return sm_upload(f) ? &f.t : nullptr;
     }
     return e.st == 3 ? &e.t : nullptr;
 }
@@ -763,7 +795,8 @@ static const BhTex* sm_get(const std::string& key, std::function<bool(std::vecto
 static void sm_release(const char* why) {
     uint32_t kb = 0; int n = 0;
     {
-        std::lock_guard<std::mutex> g(sm_mx);
+        std::unique_lock<std::mutex> g(sm_mx, std::defer_lock);
+        if (!sm_lk) g.lock();
         for (auto it = sm_img.begin(); it != sm_img.end();) {
             if (it->second.st == 3 && it->second.t.a) { kb += (uint32_t)(it->second.t.w * it->second.t.h * 4) / 1024; psp_free(it->second.t.a); n++; it = sm_img.erase(it); }
             else ++it;
@@ -773,7 +806,12 @@ static void sm_release(const char* why) {
     sm_tx.clear();
     if (n) printf("sel81: %d texturas del selector liberadas (%u KB, %s)\n", n, kb, why);
 }
-static void sm_low_mem() { sm_release("memoria baja"); sm_hold = true; }
+// low memory: while the select is on screen only what is not being drawn goes (it reloads when asked again); outside it, everything
+static void sm_low_mem() {
+    if (!sm.on && !mp.vis) { sm_release("memoria baja"); sm_hold = true; return; }
+    auto half = [] { uint32_t tot = 0; for (auto& e : sm_img) tot += sm_kb_of(e.second); sm_trim_locked(tot / 2, "memoria baja"); };
+    if (sm_lk) half(); else { std::lock_guard<std::mutex> g(sm_mx); half(); }
+}
 static bool sm_file(const std::string& f, std::vector<uint32_t>& px, int* w, int* h) { return !f.empty() && sz_png(f, px, w, h); }
 // games/ttt/select_bt3/origen.txt: pieces read from the user's own assets (never shipped). One line per layer, same name = more layers:
 // name = lienzo W H [tam W H] [espejo] (whole piece: composed, then Lanczos as PIL, then mirrored)
@@ -1074,7 +1112,7 @@ static const BhTex* sm_text(const std::string& txt, int kind, int cw, int ch, in
     ft::Img im = ft::compose(f[kind], txt, cw, ch, 2, al, 2);
     SmImg e; e.px = im.px; e.w = im.w; e.h = im.h;
     BhTex t{0, 0, 0};
-    if (e.w > 0 && e.h > 0 && e.w <= 1024 && e.h <= 512) { sm_upload(e); t = e.t; }
+    if (e.w > 0 && e.h > 0 && e.w <= 1024 && e.h <= 512) { if (!sm_upload(e)) return nullptr; t = e.t; }
     return &(tx[key] = t);
 }
 static void sm_at(const BhTex* t, float x, float y, float w = -1, float h = -1, uint32_t col = 0xFFFFFFFFu, bool flip = false) {
@@ -1354,19 +1392,33 @@ static void mp_draw(const Ctx& c) {
     float bx = -(1 - q) * MP_BTR, ry = (1 - q) * MP_RTR;
     const float MP_BAND = MP_BAND0 - MP_BLIFT * mp.lift, MP_RY = MP_RY0 - MP_LIFT * mp.lift + ry, MP_SY = MP_SY0 - MP_LIFT * mp.lift + ry;
     const BhTex* mbar = sm_piece(mus ? "music_bar_on" : "music_bar");   // song bar and its icon tab in one piece (480x48: tab over the bar's right end)
-    bh_begin();
-    const BhTex* nb = mp_img(mp.bg, 0);
-    const BhTex* ob = mp.bgp >= 0 && mp.fade < 1 ? mp_img(mp.bgp, 0) : nullptr;
-    if (nb) mp.fade = std::min(1.0f, mp.fade + dvb * 5.0f / 128.0f);
-    if (ob) mp_cover(ob, 1);
-    if (nb) mp_cover(nb, ob ? mp.fade : 1);
     // the chosen fighters, translucent behind: a team on each side (2 = the partner further out, behind); g blends from the character
     // phase's render (place, size, half clip, opaque) to the map phase's in 18 frames (BT3 fl_map), back in 9 (cancel, fl_vs)
     float g = mp.xk ? 1 - xq : sm_cl(t / 18), vo = 0;
     bool vs = mp.xk == MP_X_VS;
     const BhTex* vl = vs ? sm_piece("vs") : nullptr;
     if (vs) vo = sm_cl((sm_now - mp.xt - (vl ? 45 : 10)) / 19);   // fl_vs end: out to the sides and gone in 19 frames
-    for (int tm = 0; tm < 2; tm++) {
+    if (!vs) sc_mark(1);
+    int fz = sc_frozen();   // VS: the scene's last frame (1 map, 2 with models), faded into the 2D map image at the end
+    bool p3 = sc_ready() || fz, m3 = (sc_ready() && sc_models()) || fz == 2, bgc = !fz && sc_bg_now();   // bgc: 3D models over the 2D image
+    bh_begin();
+    const BhTex* nb = mp_img(mp.bg, 0);
+    const BhTex* ob = mp.bgp >= 0 && mp.fade < 1 ? mp_img(mp.bgp, 0) : nullptr;
+    if (nb) mp.fade = std::min(1.0f, mp.fade + dvb * 5.0f / 128.0f);
+    if (!p3 || bgc) {
+        if (ob) mp_cover(ob, 1);
+        if (nb) mp_cover(nb, ob ? mp.fade : 1);
+    }
+    if (p3 || bgc) {
+        bh_end();
+        if (bgc) bh_w(0x00, 0xFC0000u | (uint32_t)(SM_BAR / 2) << 8);   // gpu.cpp: the image copied for the scene of this frame end
+        if (p3) bh_w(0x00, 0xF30000u);   // last frame's 3D
+        bh_begin();
+        if (fz && vo > 0 && nb) mp_cover(nb, vo);
+    }
+    static int logs = 0, lk = -1;
+    if (int k = p3 | bgc << 1 | m3 << 2 | fz << 3; k != lk && logs < 30) { lk = k; logs++; printf("sel81: fase de mapa: fondo %s, luchadores %s%s\n", bgc ? "imagen 2D bajo los modelos" : p3 ? "3D" : "imagen 2D", m3 ? "en 3D" : "en 2D", fz ? ", VS sobre el ultimo cuadro 3D" : ""); }
+    for (int tm = 0; !m3 && tm < 2; tm++) {
         int ks[2], nk = 0;
         for (int i = 0; i < sm.n && nk < 2; i++) if (sm.s[sm.ord[i]].team == tm) ks[nk++] = sm.ord[i];
         for (int j = nk - 1; j >= 0; j--) {
@@ -1536,8 +1588,6 @@ static void mp_draw(const Ctx& c) {
     static bool said = false;
     if (!said) { said = true; printf("sel81: dibujo de la fase de mapa activo\n"); }
 }
-static bool sc_ready();
-static void sc_mark();
 static bool sm_draw(const Ctx& c) {
     if (sm_masked && !sm.on && sm_gp(sm.w) && c.r[4] == psp_l32(sm.w + 0x84)) return true;   // grid page: nothing until the port's menu starts
     if (!sm.on || c.r[4] != psp_l32(sm.w + 0x84)) return false;
@@ -1549,7 +1599,7 @@ static bool sm_draw(const Ctx& c) {
     if (!bh_vbuf) bh_vbuf = psp_reserve(BH_VSIZE);
     static bool said = false;
     if (!said) { said = true; printf("sel81: dibujo del menu BT3 activo\n"); }
-    sc_mark();
+    sc_mark(0);
     bool d3 = sc_ready();   // the stage and the models in 3D behind (scene3d.inc): last frame's 3D pasted here, the menu over it
     sm_d3 = d3;
     if (d3) bh_w(0x00, 0xF30000u);

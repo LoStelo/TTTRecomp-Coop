@@ -119,11 +119,14 @@ static float sp_sx = 1, sp_sy = 1, sp_ox = 0, sp_oy = 0;
 // centred, clipped to it); 0xE9 ends it. Used by the 3D model of the character select
 // map select 3D (map3d.inc): the panel's 3D is drawn at frame end, copied out and the screen restored (marker 0xF4 before 0xE7); the page
 // pastes that copy where the map's render goes (marker 0xF3) one frame later, so everything the page draws after it stays in front
-static bool m3_mode = false, m3_have = false;
+static bool m3_mode = false, m3_have = false, m3_zclr = false;   // m3_zclr: the panel's depth is cleared at its first 3D draw (the menu's 2D left depth there)
 static int pnl_np = 0, pnl_np_last = 0;   // primitives drawn visible in the 3D panel (scene3d.inc: a frame whose 3D came out empty)
 static int m3_r[4] = {0, 0, 0, 0};
-static void glr_m3d_copy(int k, int x0, int y0, int x1, int y1);
+static void glr_m3d_copy(int k, int x0, int y0, int x1, int y1, bool cur);
+static uint32_t glr_m3d_px(int k, int x, int y);
+static bool m3_probe = false;
 static bool glr_m3d_paste(int k, int x0, int y0, int x1, int y1, bool pin);
+static bool glr_m3d_under(int x0, int y0, int x1, int y1);
 static void glr_m3d_pin();
 static bool pnl_on = false, pnl_hide = false;   // pnl_hide (marker 0xEA): draws inside the panel reduced to one pixel (a model drawn only for its bone matrices)
 static uint32_t pnl_R[256];   // GE state before the panel's 3D, given back after it (the menu's 2D of the next frame must not inherit the 3D's)
@@ -6607,7 +6610,7 @@ static void psp_gpu_cmd_(int c, uint32_t arg) {
             memcpy(pnl_R, R, sizeof R);
             static int logs = 0;
             if (logs++ < 2) printf("gpu: panel 3D (%d, %d)-(%d, %d), escala %.3f\n", pnl_x0, pnl_y0, pnl_x1, pnl_y1, pnl_s);
-            if (m3_mode) { psp_gpu_flush_by(PC_VDEST); int ke = scale_int(); m3_r[0] = pnl_x0; m3_r[1] = pnl_y0; m3_r[2] = pnl_x1; m3_r[3] = pnl_y1; glr_m3d_pin(); glr_m3d_copy(0, pnl_x0 * ke, pnl_y0 * ke, pnl_x1 * ke, pnl_y1 * ke); }
+            if (m3_mode) { psp_gpu_flush_by(PC_VDEST); int ke = scale_int(); m3_r[0] = pnl_x0; m3_r[1] = pnl_y0; m3_r[2] = pnl_x1; m3_r[3] = pnl_y1; glr_m3d_pin(); glr_m3d_copy(0, pnl_x0 * ke, pnl_y0 * ke, pnl_x1 * ke, pnl_y1 * ke, false); m3_zclr = true; }
         }
         else if (tag == 0xEE) {   // game room: model k into its row's render (clipped to the drawn part), hidden when that render was not drawn this frame
             psp_gpu_flush_by(PC_VDEST);
@@ -6638,11 +6641,12 @@ static void psp_gpu_cmd_(int c, uint32_t arg) {
             }
             if (pnl_on && m3_mode) {   // the 3D of this frame kept apart, the screen as it was before it
                 int ke = scale_int();
-                glr_m3d_copy(1, m3_r[0] * ke, m3_r[1] * ke, m3_r[2] * ke, m3_r[3] * ke);
+                glr_m3d_copy(1, m3_r[0] * ke, m3_r[1] * ke, m3_r[2] * ke, m3_r[3] * ke, false);
+                if (m3_probe) printf("gpu: sonda: copia 3D tras los modelos 0x%06X\n", glr_m3d_px(1, 8 * ke, 60 * ke));
                 glr_m3d_paste(0, m3_r[0] * ke, m3_r[1] * ke, m3_r[2] * ke, m3_r[3] * ke, true);
                 m3_have = true;
             }
-            m3_mode = false;
+            m3_mode = false; m3_zclr = false;
             pnl_on = false; pnl_hide = false; }
         else if (tag == 0xEA) { psp_gpu_flush_by(PC_VDEST); pnl_hide = (arg & 1) != 0; }
         else if (tag == 0xF4) { m3_mode = (arg & 1) != 0; if (!(arg & 1)) m3_have = false; }
@@ -6654,6 +6658,22 @@ static void psp_gpu_cmd_(int c, uint32_t arg) {
             if (logs++ < 2) printf("gpu: mapa 3D pegado en la pagina: %s (%d, %d)-(%d, %d)\n", ok ? "si" : "no", m3_r[0], m3_r[1], m3_r[2], m3_r[3]);
             static int lf = 0;
             if (!ok && lf++ < 40) printf("gpu: 3D no pegado: copia %s, destino %dx%d\n", m3_have ? "si" : "no", glr_current ? glr_current->w : 0, glr_current ? glr_current->h : 0);
+        }
+        else if (tag == 0xFC) {   // BT3 map phase (scene3d.inc): arg 0 the page's 2D map image is copied, arg 1 it goes under the panel's models
+            psp_gpu_flush_by(PC_VDEST);
+            int ke = scale_int();
+            static int logs = 0;
+            bool ok = true;
+            if (!(arg & 1)) {
+                glr_m3d_copy(2, 0, 0, 480 * ke, (int)((arg >> 8) & 0xFF) * 2 * ke, true);
+                if (m3_probe) { m3_probe = false; printf("gpu: sonda: imagen 2D copiada 0x%06X, destino actual %dx%d, fijado %dx%d (%s)\n", glr_m3d_px(2, 8 * ke, 60 * ke), glr_current ? glr_current->w : 0, glr_current ? glr_current->h : 0, m3_dst ? m3_dst->w : 0, m3_dst ? m3_dst->h : 0, glr_current == m3_dst ? "el mismo" : "OTRO"); }
+            } else {
+                static int n = 0, pl = 0;
+                ok = pnl_on && glr_m3d_under(m3_r[0] * ke, m3_r[1] * ke, m3_r[2] * ke, m3_r[3] * ke);
+                m3_probe = (n++ % 240) == 30 && pl++ < 10;
+                if (m3_probe) printf("gpu: sonda: copia de la imagen al pegarla 0x%06X\n", glr_m3d_px(2, 8 * ke, 60 * ke));
+            }
+            if ((arg & 1) && (logs++ < 2 || (!ok && logs < 40))) printf("gpu: imagen 2D bajo los modelos: %s\n", ok ? "si" : "no");
         }
         else if (tag == 0xF9) sz_dbg = (int)(arg & 0xFF);
         else if (tag == 0xFB) lt_drop = (arg & 1) != 0;   // technique list (charge_list.inc): the AGS 280 draw of the game is discarded, the port draws the rows
