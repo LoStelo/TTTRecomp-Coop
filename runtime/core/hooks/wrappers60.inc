@@ -513,6 +513,53 @@ static uint32_t ld_next_d = 0, ld_next_epoch = 0, ld_waits0 = 0, ld_svb = 0xFFFF
 static int32_t ld_rx[4], ld_ack[4], ld_own = -1, ld_me = -1;
 static bool ld_on = false, ld_host = false, ld_seen[4];
 static bool pl_net() { return ld_on; }
+// item 81 step 10: port commands inside the lockstep input. Bits 26..31 of the buttons are no PSP button: each own entry carries one
+// nibble (bit 31 first nibble of a message, bit 30 valid, 26..29 data); they are taken out of raw pad k before 0x08819FA0 converts
+// it, the same lockstep frame on every machine, so the commands are applied in step everywhere
+static const int NC_LEN[16] = {0, 4};   // data nibbles after the type nibble (1 = test counter)
+static std::deque<uint8_t> nc_out;   // 0x10 = first nibble
+static uint8_t nc_msg[4][24];
+static int nc_n[4] = {-1, -1, -1, -1};
+static int32_t nc_last = -1;
+static void nc_apply(int k, int type, const uint8_t* d);
+static void nc_send(int type, const uint8_t* d) { nc_out.push_back((uint8_t)(0x10 | (type & 15))); for (int i = 0; i < NC_LEN[type & 15]; i++) nc_out.push_back(d[i] & 15); }
+static void nc_reset() { nc_out.clear(); for (int k = 0; k < 4; k++) nc_n[k] = -1; nc_last = -1; }
+static uint32_t nc_put(int32_t f, uint32_t b) {   // own store of frame f: next nibble into the free bits
+    b &= 0x03FFFFFFu;
+    if (f <= nc_last || nc_out.empty()) return b;
+    nc_last = f;
+    uint8_t v = nc_out.front(); nc_out.pop_front();
+    return b | 0x40000000u | (uint32_t)(v & 15) << 26 | (v & 0x10 ? 0x80000000u : 0);
+}
+static void nc_take(uint32_t k) {   // 0x08819FA0(k): the commands leave the raw pad before the game reads it
+    if (!ld_on || k > 3) return;
+    uint32_t a = 0x08AF31A0u + 16 * k + 4, b = psp_l32(a);
+    if (!(b & 0xFC000000u)) return;
+    psp_s32(a, b & 0x03FFFFFFu);
+    if (!(b & 0x40000000u)) return;
+    int v = (int)((b >> 26) & 15);
+    if (b & 0x80000000u) { nc_msg[k][0] = (uint8_t)v; nc_n[k] = 1; }
+    else if (nc_n[k] < 1) return;
+    else nc_msg[k][nc_n[k]++] = (uint8_t)v;
+    int t = nc_msg[k][0];
+    if (nc_n[k] < 1 + NC_LEN[t]) return;
+    nc_n[k] = -1;
+    if (NC_LEN[t]) nc_apply((int)k, t, nc_msg[k] + 1);
+}
+static bool nc_test_on() { static int v = -1; if (v < 0) { const char* e = getenv("TTT_NET_CMD_TEST"); v = e && *e == '1'; } return v != 0; }
+static void nc_test_tick() {   // TTT_NET_CMD_TEST=1: a numbered test message every 2 s; both machines must log it at the same frame
+    static uint32_t lvb = 0, n = 0;
+    uint32_t vb = psp_l32(0x08A78E14u);
+    if (!nc_test_on() || !ld_on || !nc_out.empty() || vb - lvb < 120) return;
+    lvb = vb; n++;
+    uint8_t d[4] = {(uint8_t)(n >> 12), (uint8_t)(n >> 8), (uint8_t)(n >> 4), (uint8_t)n};
+    nc_send(1, d);
+    printf("net: comando de prueba %u enviado (jugador %d, cuadro %u)\n", n & 0xFFFF, ld_me + 1, ld_cur);
+}
+static void nc_apply(int k, int type, const uint8_t* d) {
+    static int logs = 0;
+    if (type == 1 && logs++ < 60) printf("net: comando de prueba %d del jugador %d aplicado en el cuadro %u\n", d[0] << 12 | d[1] << 8 | d[2] << 4 | d[3], k + 1, ld_cur);
+}
 // 52b: a blast node lives its blast_params time after its hits and the attacker stays in the launch loop until the node's
 // destructor calls 0x08894ACC. Hits are counted on the victim side (0x0892424C, hit info +0x70 node, +0x74 attack); when
 // every victim got the hit count (blast_params +0x0A, plus 1) the attacker is released at once and the destructor's later
@@ -622,6 +669,7 @@ static void ld_end(bool wipe = true) {
             printf("net: peor tasa de esperas %.1f %%, ajuste del retardo para la logica a %u fps: +%d (antes +%d)\n", worst * 100, ld_sstep ? 30 : 60, x, was);
         }
     }
+    nc_reset();
     ld_on = false; ld_cur = 0; ld_frames = 0; ld_waits = 0; ld_wait_ms = 0; ld_waits0 = 0; ld_wait0_ms = 0; ld_got = 0; ld_late = 0;
     if (!wipe && ld_buf) return;
     if (!ld_buf) { ld_buf = psp_reserve((4 * LD_RING + 4) * 16); psp_net_set_stream(patch_net_delay.val != 0); }
@@ -706,6 +754,7 @@ static void ld_stream() {
 }
 static void ld_tick() {
     if (!patch_net_delay.val) return;
+    nc_test_tick();
     ld_drain();
     ld_stream();
     if (!ld_next_d && !(ld_on && ld_host)) return;
@@ -742,6 +791,7 @@ static bool ld_wrap(uint32_t dir, Ctx& c, void (*orig)(Ctx&)) {
         uint32_t k = c.r[5] & 3, e = c.r[6], f = psp_l32(e), s = ld_slot(k, f);
         if ((int32_t)f < 0) return true;
         memcpy(psp_p(s), psp_p(e), 16);
+        psp_s32(s + 8, nc_put((int32_t)f, psp_l32(s + 8)));
         ld_tag[k][f & (LD_RING - 1)] = LD_LOCAL;
         ld_me = (int32_t)k;
         if ((int32_t)f > ld_own) ld_own = (int32_t)f;
@@ -1762,6 +1812,7 @@ static void psp_wrap_body(uint32_t dir, Ctx& c, void (*orig)(Ctx&)) {
         if (psp_l32(0x08A78E14u) - s3d_a1a0_vb > 2) { cv_tick(c); s3d_tick(c); m3d_tick(c); rm_tick(c); sc_tick(c); vw_tick(c); }   // net session (scene 8, mode 8 in its select): the main loop skips 0x0881A1A0, the 3D views tick from the local pad read
     }
     if (dir == 0x088566C4u) { rs_result(c); orig(c); return; }
+    if (dir == 0x08819FA0u) { nc_take(c.r[4]); orig(c); return; }
     if ((dir == 0x0881A140u || dir == 0x08905008u) && ws_wrap(dir, c, orig)) return;
     if ((dir == 0x088174ACu || dir == 0x088174FCu || dir == 0x08816E24u) && ld_wrap(dir, c, orig)) return;
     if (dir == 0x0883EE74u && mv_wrap(c, orig)) return;
