@@ -226,7 +226,7 @@ static void sc_tick(const Ctx& c) {
             if (const char* e = getenv("TTT_SEL3D_TEAM")) sscanf(e, "%f,%f,%f,%f,%f", &sc_tin, &sc_tout, &sc_tz, &sc_tk, &sc_tc);
         }
         if (!sc_rec[0][0]) { for (auto& r : sc_rec) for (auto& q : r) q = psp_reserve(0x40); sc_scr = psp_reserve(0x80); }
-        int st = (int)psp_l32(sm.w + 0xB8 + 0x214), base = psp_stage_base();
+        int st = (int)psp_l32(mp_blk()), base = psp_stage_base();
         auto map_of = [&](int i) { return i >= 0 && i < 10 ? 0x495 + 2 * i : i >= 10 && base >= 0 ? base + 2 * (i - 10) : -1; };
         if ((sc_ph == 0 || sc_ph == 3) && mz.done && sm_style() == 2 && mz_map() >= 0 && mz_map() < st_get().n) st = mz_map();
         int m = map_of(st);
