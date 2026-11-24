@@ -202,8 +202,8 @@ static int sc_team(int tm, int* ks) {
 static void sc_tick(const Ctx& c) {
     if (!sc_late.empty() && mpm_call(c, 0x08852768u) == 1) { for (uint32_t b : sc_late) mpm_call(c, 0x089BFDB0u, b); sc_late.clear(); }
     if (!mp.vis && mc.go < 0) sc_frz = false;
-    if (sc_on && sc_ph == 3 && mc.go >= 0) {   // Sparking: the battle starts, the last frame stays pasted until the load, the scene is freed
-        if (!cv_busy()) { sc_frz = sc_drawn; sc_frzm = true; sc_close(c, "Sparking: empieza", sc_frz); }
+    if (sc_on && mc.go >= 0 && sm_style() == 2) {   // Sparking: the battle starts, the last frame stays pasted until the load, the scene is freed
+        if (!cv_busy()) { sc_frz = sc_drawn || mc.d3; sc_frzm = true; sc_close(c, "Sparking: empieza", sc_frz); }
         return;
     }
     if (sc_on && mp.vis && mp.xk == MP_X_VS && sc_ph == 1) {   // VS: the last frame stays pasted, models and stage are freed for the battle's load

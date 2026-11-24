@@ -121,6 +121,7 @@ static float sp_sx = 1, sp_sy = 1, sp_ox = 0, sp_oy = 0;
 // pastes that copy where the map's render goes (marker 0xF3) one frame later, so everything the page draws after it stays in front
 static bool m3_mode = false, m3_have = false, m3_zclr = false;   // m3_zclr: the panel's depth is cleared at its first 3D draw (the menu's 2D left depth there)
 static int pnl_np = 0, pnl_np_last = 0;   // primitives drawn visible in the 3D panel (scene3d.inc: a frame whose 3D came out empty)
+static uint32_t m3_zoom = 0;   // the next page paste (0xF3) grows: Sparking map select leaving
 static int m3_r[4] = {0, 0, 0, 0}, m3_e[4] = {0, 0, 0, 0};   // m3_e: the panel plus a margin, kept and given back around the scene's draw
 static void glr_m3d_copy(int k, int x0, int y0, int x1, int y1, bool cur);
 static uint32_t glr_m3d_px(int k, int x, int y);
@@ -6649,6 +6650,7 @@ static void psp_gpu_cmd_(int c, uint32_t arg) {
             m3_mode = false; m3_zclr = false;
             pnl_on = false; pnl_hide = false; }
         else if (tag == 0xEA) { psp_gpu_flush_by(PC_VDEST); pnl_hide = (arg & 1) != 0; }
+        else if (tag == 0xE0) m3_zoom = arg & 0xFFFF;
         else if (tag == 0xF4) { m3_mode = (arg & 1) != 0; if (!(arg & 1)) m3_have = false; }
         else if (tag == 0xF3) {   // the page: last frame's 3D where the map's render goes
             psp_gpu_flush_by(PC_VDEST);
@@ -6663,6 +6665,18 @@ static void psp_gpu_cmd_(int c, uint32_t arg) {
                 if (lq++ < 2) printf("gpu: mapa 3D: limite %.2f con aspecto %.4f x %.4f, fila %d (escala %d)\n", (arg & 0xFFFF) * 0.25f, asp_x, asp_y, yl, ke);
             }
             bool ok = m3_have && glr_m3d_paste(1, m3_r[0] * ke, m3_r[1] * ke, m3_r[2] * ke, yl, false);
+            if (ok && m3_zoom) {   // marker 0xE0: zoom / 128 (9 bits), pivot as fractions of the panel (x / 15, y / 7); pivot 0x7F = the face of the last panel frame
+                float fx = ((m3_zoom >> 9) & 15) / 15.0f, fy = ((m3_zoom >> 13) & 7) / 7.0f;
+                float qx = m3_r[0] + (m3_r[2] - m3_r[0]) * fx, qy = m3_r[1] + (m3_r[3] - m3_r[1]) * fy;
+                if (((m3_zoom >> 9) & 0x7F) == 0x7F) {
+                    bool fok = pnl_face_last[2] - pnl_face_last[0] >= 4.0f && pnl_face_last[3] - pnl_face_last[1] >= 4.0f;
+                    qx = fok ? (pnl_face_last[0] + pnl_face_last[2]) * 0.5f : (m3_r[0] + m3_r[2]) * 0.5f; qy = fok ? (pnl_face_last[1] + pnl_face_last[3]) * 0.5f : (m3_r[1] + m3_r[3]) * 0.5f;
+                    static int lf = 0;
+                    if (lf++ < 2) printf("gpu: zoom al rostro en (%.1f, %.1f)%s\n", qx, qy, fok ? "" : ", sin rostro: centro del panel");
+                }
+                glr_m3d_zoom(1, m3_r[0] * ke, m3_r[1] * ke, m3_r[2] * ke, m3_r[3] * ke, qx * ke, qy * ke, (m3_zoom & 0x1FF) / 128.0f, yl);
+            }
+            m3_zoom = 0;
             if (logs++ < 2) printf("gpu: mapa 3D pegado en la pagina: %s (%d, %d)-(%d, %d)\n", ok ? "si" : "no", m3_r[0], m3_r[1], m3_r[2], m3_r[3]);
             static int lf = 0;
             if (!ok && lf++ < 40) printf("gpu: 3D no pegado: copia %s, destino %dx%d\n", m3_have ? "si" : "no", glr_current ? glr_current->w : 0, glr_current ? glr_current->h : 0);

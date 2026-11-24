@@ -1663,6 +1663,36 @@ static bool glr_m3d_paste(int k, int x0, int y0, int x1, int y1, bool pin = fals
     glEnable(GL_SCISSOR_TEST);
     return true;
 }
+// copy k's rect grown by z about the point (px, py), down to row ylim (Sparking map select: the zoom into the map)
+static GLuint mzo_prog = 0, mzo_vao = 0; static GLint mzo_u[4] = {-1, -1, -1, -1};
+static bool glr_m3d_zoom(int k, int sx0, int sy0, int sx1, int sy1, float px, float py, float z, int ylim) {
+    DestGL* d = glr_current;
+    if (!d || !m3_fbo[k] || m3_w != d->w || m3_h != d->h || z <= 1.0f || sx1 <= sx0 || sy1 <= sy0) return false;
+    int x0 = std::max(0, (int)std::floor(px - (px - sx0) * z)), x1 = std::min(d->w, (int)std::ceil(px + (sx1 - px) * z));
+    int y0 = std::max(0, (int)std::floor(py - (py - sy0) * z)), y1 = std::min(std::min(d->h, ylim), (int)std::ceil(py + (sy1 - py) * z));
+    if (x1 <= x0 || y1 <= y0) return false;
+    if (!mzo_prog) {
+        mzo_prog = gl_program("#version 330 core\nvoid main(){ vec2 p = vec2((gl_VertexID & 1) * 4.0 - 1.0, (gl_VertexID >> 1) * 4.0 - 1.0); gl_Position = vec4(p, 0.0, 1.0); }\n",
+                              "#version 330 core\nuniform sampler2D src; uniform vec4 pz; uniform vec4 lim; uniform vec2 isz; out vec4 o; void main(){ vec2 s = clamp(pz.xy + (gl_FragCoord.xy - pz.xy) * pz.z, lim.xy, lim.zw); o = texture(src, s * isz); }\n");
+        glGenVertexArrays(1, &mzo_vao);
+        mzo_u[0] = glGetUniformLocation(mzo_prog, "src"); mzo_u[1] = glGetUniformLocation(mzo_prog, "pz"); mzo_u[2] = glGetUniformLocation(mzo_prog, "lim"); mzo_u[3] = glGetUniformLocation(mzo_prog, "isz");
+    }
+    glBindFramebuffer(GL_FRAMEBUFFER, dfbo(d));
+    glViewport(0, 0, d->w, d->mfbo ? d->mh : d->h);
+    glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+    glEnable(GL_SCISSOR_TEST); glScissor(x0, y0, x1 - x0, y1 - y0);
+    glDisable(GL_DEPTH_TEST); glDisable(GL_BLEND); glDisable(GL_STENCIL_TEST);
+    glUseProgram(mzo_prog); glBindVertexArray(mzo_vao);
+    glActiveTexture(GL_TEXTURE0 + 6); glBindTexture(GL_TEXTURE_2D, m3_tex[k]);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glUniform1i(mzo_u[0], 6); glUniform4f(mzo_u[1], px, py, 1.0f / z, 0.0f);
+    glUniform4f(mzo_u[2], sx0 + 0.5f, sy0 + 0.5f, sx1 - 0.5f, sy1 - 0.5f); glUniform2f(mzo_u[3], 1.0f / m3_w, 1.0f / m3_h);
+    glDrawArrays(GL_TRIANGLES, 0, 3);
+    glActiveTexture(GL_TEXTURE0);
+    glUseProgram(glr_prog); glBindVertexArray(glr_vao);
+    if (d->mfbo) d->dirty = true;
+    return true;
+}
 
 // the BT3 map phase's 2D image pasted into the panel before its models are drawn: the GL state of the 3D is given back
 static bool glr_m3d_under(int x0, int y0, int x1, int y1) {

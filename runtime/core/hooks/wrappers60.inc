@@ -1745,6 +1745,7 @@ static void psp_wrap_body(uint32_t dir, Ctx& c, void (*orig)(Ctx&)) {
     if ((dir == 0x08A06BB8u || dir == 0x089FC394u || dir == 0x089FCC08u) && cs_wrap(dir, c, orig)) return;
     if (dir == 0x08A0A0A0u) { sm_cursor(c, orig); return; }
     if (dir == 0x08A05634u) { if (!mp_stage_draw(c)) orig(c); return; }
+    if (dir == 0x089FA64Cu) { if (!mz_help(c)) orig(c); return; }
     if (dir == 0x0881A1A0u) { s3d_a1a0_vb = psp_l32(0x08A78E14u); wt_tick(); ch_tick(c); mpm_frame(c); cr_frame(c); s3d_tick(c); m3d_tick(c); rm_tick(c); sc_tick(c); vw_tick(c); ip_trace(c); }
     if (dir == 0x0880BBF4u) { cv_draw3d(c); s3d_draw(c); m3d_draw(c); rm_draw(c); sc_draw(c); orig(c); return; }
     if (dir == 0x089D1B94u && c.r[31] == 0x089F228Cu && bh_tw_band(c, orig)) return;   // technique window band (BT3 HUD)
@@ -1765,7 +1766,7 @@ static void psp_wrap_body(uint32_t dir, Ctx& c, void (*orig)(Ctx&)) {
     if ((dir == 0x088174ACu || dir == 0x088174FCu || dir == 0x08816E24u) && ld_wrap(dir, c, orig)) return;
     if (dir == 0x0883EE74u && mv_wrap(c, orig)) return;
     if (dir == 0x0883EE74u && mpn_wrap(dir, c, orig)) return;
-    if (dir == 0x0882FFA4u || dir == 0x08830274u) mpm_pak(dir, c);
+    if (dir == 0x0882FFA4u || dir == 0x08830274u || dir == 0x089D2828u) mpm_pak(dir, c);
     if (dir == 0x088404D8u && ro_bind(c, orig)) return;
     if (costume_wrap(dir, c, orig)) return;
     if (dir == 0x088553F0u && tw_wait(c)) { c.r[2] = 0; return; }

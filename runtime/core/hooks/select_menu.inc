@@ -151,9 +151,9 @@ static void sm_probe_inst(const Ctx& c) {
 static int sm_style() { const char* e = getenv("TTT_SEL_STYLE"); return e && *e ? atoi(e) : 0; }
 static bool sm_new() { int s = sm_style(); return s == 1 || s == 2; }   // 1 BT3, 2 modern (its map select first, then the characters)
 struct MzRow { int kind, idx; };   // rules tab: 0 time, 1 senzu (team), 2 team header, 3 CPU level (index)
-struct MzState { bool on = false, done = false, train = false; int tab = 1, cur[3] = {}, top[3] = {}, song = 0, tsel = 0, sz[2] = {}, ncpu = 0, crow[4] = {}, cteam[4] = {}, cnum[4] = {}, lv[4] = {}, lock = 0, pm = -1, tdir = 0, adir = 0; float t0 = 0, mt = -99, tt = -99, at = -99, nt = -99, ftop[3] = {}; std::vector<int> cells; std::vector<std::vector<int>> vars; std::vector<int> vsel; std::vector<MzRow> rules; };
+struct MzState { bool on = false, done = false, train = false; int tab = 1, cur[3] = {}, top[3] = {}, song = 0, tsel = 0, sz[2] = {}, ncpu = 0, crow[4] = {}, cteam[4] = {}, cnum[4] = {}, lv[4] = {}, lock = 0, pm = -1, tdir = 0, adir = 0; float t0 = 0, mt = -99, tt = -99, at = -99, nt = -99, xt = -1, ftop[3] = {}; std::vector<int> cells; std::vector<std::vector<int>> vars; std::vector<int> vsel; std::vector<MzRow> rules; };
 static MzState mz;
-struct McState { int k = -1, lock = 0, kd = 0, top = 0; uint32_t gv = 0; float t0 = 0, kt = -99, mt = -99, ht = -1, ftop = 0, go = -1; bool rel = false, all = false; };   // go: Start held, the battle loads   // Sparking character select: k = the active slot
+struct McState { int k = -1, lock = 0, kd = 0, top = 0; uint32_t gv = 0; float t0 = 0, kt = -99, mt = -99, ht = -1, ftop = 0, go = -1; bool rel = false, all = false, glow = false, d3 = false; };   // go: Start held, the battle loads   // Sparking character select: k = the active slot
 static McState mc;
 static int mz_map() { int k = mz.cur[1]; return k < (int)mz.cells.size() ? mz.vars[(size_t)k][(size_t)mz.vsel[(size_t)k]] : 0; }
 static int mz_near(int d) { int n = (int)mz.cells.size(); if (n < 2) return -1; size_t k = (size_t)((mz.cur[1] + d + n) % n); return mz.vars[k][(size_t)mz.vsel[k]]; }
@@ -716,6 +716,31 @@ static bool mp_title(const Ctx& c) {
 static const int MZ_VIS = 12;
 static const float MZ_BAR = 251.0f;   // the Sparking art and its 3D reach the bar's light band, over its dark top line (2D layout units: the window's aspect squeezes them, gpu.cpp fit_2d)
 static void mz_scis(bool open) { if (open) { bh_w(0x00, 0xFD0001u); bh_w(0xD4, 0); bh_w(0xD5, 479u | (251u << 10)); } else bh_w(0x00, 0xFD0000u); }
+static const float MZ_XN = 40.0f, MZ_PX = 160.0f + 320.0f * 10.0f / 15.0f, MZ_PY = 250.0f * 3.0f / 7.0f;   // map -> characters: frames of the zoom, its pivot (the circle's centre on the grid of marker 0xE0)
+static bool mz_zoom_on() { static int k = -1; if (k < 0) { const char* e = getenv("TTT_MZ_ZOOM"); k = e && *e == '0' ? 0 : 1; } return k != 0; }
+static uint32_t mz_hl = 0, mz_hpg = 0, mz_hbar = 0;
+static int mz_hst = -1;
+static bool mz_help_want() { return sm_style() == 2 && sm.on && mz.on; }
+static void mz_help_set(const Ctx& c, uint32_t bar) {   // the map select's own bar: Confirm and Back
+    if (!mz_hl) { mz_hl = psp_reserve(24); static const uint32_t L[2][2] = {{6, 1}, {5, 0}}; for (int i = 0; i < 2; i++) { psp_s32(mz_hl + 12 * i, L[i][0]); psp_s32(mz_hl + 12 * i + 4, L[i][1]); psp_s32(mz_hl + 12 * i + 8, 0x3F800000u); } }
+    mpm_call(c, 0x08A11398u, bar, 2, mz_hl, 0);
+}
+static bool mz_help(const Ctx& c) {   // grid page help entry 0x089FA64C (page, bar)
+    mz_hpg = c.r[4]; mz_hbar = c.r[5];
+    bool on = mz_help_want();
+    static int logs = 0;
+    if ((int)on != mz_hst && logs++ < 8) printf("sel81: menu moderno: barra de botones %s\n", on ? "del selector de mapas (Confirmar, Atras)" : "de la pagina");
+    mz_hst = on;
+    if (!on) return false;
+    mz_help_set(c, c.r[5]);
+    return true;
+}
+static void mz_help_sync(const Ctx& c) {   // the entry runs when the page asks: the bar follows the map select at once
+    bool on = mz_help_want();
+    if ((int)on == mz_hst || !sm_gp(mz_hbar) || !sm_gp(mz_hpg)) return;
+    mpm_call(c, 0x089FA64Cu, mz_hpg, mz_hbar);
+    if (mz_hst != (int)on) { mz_hst = on; if (on) mz_help_set(c, mz_hbar); }
+}
 static int mz_count(int t) { return t == 0 ? (int)mz.rules.size() : t == 1 ? (int)mz.cells.size() : 9; }
 static bool mz_pick(int t, int k) { return t != 0 || mz.rules[(size_t)k].kind != 2; }   // team headers are not rows to stand on
 static void mz_song(Ctx& c, int s) {   // preview as the game's music row (0x0883A430, id 0x112E + song)
@@ -764,12 +789,16 @@ static void mz_open(Ctx& c) {
     mz.tab = 1; mz.cur[0] = 0; mz.cur[2] = mz.song;
     while (mz.cur[0] < mz_count(0) - 1 && !mz_pick(0, mz.cur[0])) mz.cur[0]++;
     for (int t = 0; t < 3; t++) { mz.top[t] = std::max(0, std::min(mz.cur[t] - MZ_VIS / 2, mz_count(t) - MZ_VIS)); mz.ftop[t] = (float)mz.top[t]; }
-    mz.on = true; mz.done = false; mz.lock = 3; mz.t0 = sm_now; mz.pm = -1; mz.mt = mz.tt = mz.at = mz.nt = -99;
+    mz.on = true; mz.done = false; mz.lock = 3; mz.t0 = sm_now; mz.xt = -1; mz.pm = -1; mz.mt = mz.tt = mz.at = mz.nt = -99;
     printf("sel81: menu moderno: seleccion de mapas, %d casillas (%d mapas), mapa %d, %d CPU\n", (int)mz.cells.size(), n + 1, mz_map(), mz.ncpu);
 }
 static void mz_input(Ctx& c) {
     uint32_t pad = 0x08B4E990u + 0x58u * (psp_l32(sm.drv + 0x80) & 3), rep = psp_l32(pad + 0x34), edge = psp_l32(pad + 0x30), raw = psp_l32(pad + 0x14);
     bool ok = edge & psp_l32(0x08A793D4u), bk = edge & psp_l32(0x08A793D0u), L = rep & 1, R = rep & 2, D = rep & 4, U = rep & 8;
+    if (mz.xt >= 0) {   // the zoom into the map runs, then the character select
+        if (sm_now - mz.xt >= MZ_XN) { mz.xt = -1; mz.on = false; mz.done = true; mc = McState(); mc.t0 = sm_now; mc.lock = 3; mc.glow = true; }
+        return;
+    }
     if (mz.lock) {   // the key that opened the select must be gone first
         uint32_t km = psp_l32(0x08A793D4u) | psp_l32(0x08A793D0u);
         if (--mz.lock > 0 || ((psp_l32(pad + 0x2C) | edge) & km)) { mz.lock = std::max(mz.lock, 1); return; }
@@ -799,8 +828,9 @@ static void mz_input(Ctx& c) {
         mpm_sfx(c, 1, q.kind == 3 ? 4 : 3);
     } else if (ok && t == 1) {   // only a map moves on, from the stage tab
         for (int i = 0; i < mz.ncpu; i++) psp_s32(sm.w + 0xB8 + 4 + 0x6C * (uint32_t)mz.crow[i] + 0x50, (uint32_t)mz.lv[i]);
-        mz.on = false; mz.done = true; mpm_sfx(c, 1, 6);
-        mc = McState(); mc.t0 = sm_now; mc.lock = 3;
+        mpm_sfx(c, 1, 6);
+        if (mz_zoom_on()) mz.xt = sm_now;
+        else { mz.on = false; mz.done = true; mc = McState(); mc.t0 = sm_now; mc.lock = 3; }
         printf("sel81: menu moderno: mapa %d, cancion %d, tiempo %d, senzu %d %d: pasa a los personajes\n", mz_map(), mz.song, mz.tsel, mz.sz[0], mz.sz[1]);
     } else if (bk) { mz.on = false; mpm_sfx(c, 1, 0); sm_back_out(c); }
     if (mz_map() != m0) { mz.pm = m0; mz.mt = sm_now; }
@@ -852,7 +882,7 @@ static void mc_input(Ctx& c) {
     if (all) {
         if (!(held0 & 0x1000)) { mc.rel = true; mc.ht = -1; }
         else if (mc.rel && mc.ht < 0) mc.ht = sm_now;
-        if (mc.ht >= 0 && sm_now - mc.ht >= 60) { mc.ht = -1; mpm_sfx(c, 1, 6); printf("sel81: sparking: Start mantenido, empieza\n"); mc.go = sm_now; mc.gv = psp_l32(0x08A78E14u); sm_finish(c); return; }
+        if (mc.ht >= 0 && sm_now - mc.ht >= 60) { mc.ht = -1; mpm_sfx(c, 1, 6); printf("sel81: sparking: Start mantenido, empieza\n"); mc.go = sm_now; mc.gv = psp_l32(0x08A78E14u); mc.d3 = sc_ready(); sm_finish(c); return; }
     }
     if ((raw0 & 0x300) && sm.n > 1) {   // L / R, only J1: the active slot
         int i = 0, dir = (raw0 & 0x100) ? -1 : 1;
@@ -886,11 +916,40 @@ static void mc_input(Ctx& c) {
     sm_input0(c, mc.k);
     if (d.st == SM_DONE && st0 != SM_DONE) { int nx = mc_next(mc.k); if (nx >= 0) mc_set(nx, 1); }
 }
+static void sm_netprobe(uint32_t o, uint32_t w) {   // step 10 measurement: the select screens that are not 24_18 / 48_30 (net 56_38)
+    if (!sm_gp(w)) return;
+    uint32_t vt = psp_l32(w + 0x40);
+    if (vt == 0x08A905F8u || vt == 0x08A83C50u) return;
+    static uint32_t lw = 0; static int nw = 0, nl = 0;
+    static int lst[8] = {-9, -9, -9, -9, -9, -9, -9, -9}; static uint32_t lo[8] = {};
+    uint32_t m = psp_l32(0x08A7EA50u), net = psp_l32(0x08A78A28u);
+    if (w != lw && nw < 4) {
+        lw = w; nw++;
+        printf("sel81: red: pantalla 0x%08X vtable 0x%08X (registro 0x%08X, retorno 0x%08X), escena %d, fase de red %d, modo %d\n", w, vt, psp_l32(vt + 0xA4), psp_l32(vt + 0xCC),
+               sm_gp(m) ? (int)psp_l32(m + 0x10) : -1, sm_gp(net) ? (int)psp_l32(net + 0x2950) : -1, (int)psp_l32(0x08B48A20u + 8));
+        for (uint32_t i = 0x280; i < 0x2E0; i += 4) { uint32_t q = psp_l32(w + i); if (sm_gp(q)) printf("sel81: red:   +0x%03X = 0x%08X (vtable 0x%08X)\n", i, q, psp_l32(q + 0x40)); }
+        for (uint32_t i = 0x200; i < 0x400; i += 4) if (psp_l32(w + i) == o) printf("sel81: red:   cursor 0x%08X en +0x%03X\n", o, i);
+    }
+    int k = -1;
+    for (int i = 0; i < 8 && k < 0; i++) if (lo[i] == o) k = i;
+    for (int i = 0; i < 8 && k < 0; i++) if (!lo[i]) { lo[i] = o; k = i; }
+    if (k < 0) return;
+    int st = (int)psp_l32(o + 0x78);
+    if (st != lst[k] && nl < 80) {
+        lst[k] = st; nl++;
+        uint32_t pi = psp_l32(o + 0x80) & 3, hb = 0;
+        for (int j = 0; j < 4; j++) hb |= psp_l32(0x08B4E990u + 0x58u * (uint32_t)j + 0xC) & 0xFC000000u;
+        printf("sel81: red: cursor %d (0x%08X) estado %d, siguiente %d, mando %d (+0x84 %d), datos 0x%08X, bits altos de los mandos 0x%08X, vblank %u\n", k, o, st, (int)psp_l32(o + 0x7C), (int)pi,
+               (int)psp_l32(o + 0x84), psp_l32(o + 0x68), hb, psp_l32(0x08A78E14u));
+    }
+}
 static void sm_cursor(Ctx& c, void (*orig)(Ctx&)) {
     uint32_t o = c.r[4], w = psp_l32(o + 0x12C);
+    sm_netprobe(o, w);
     int st = (int)psp_l32(o + 0x78);
     if (sm.on && (w != sm.w || !sm_gp(w))) sm.on = false;
     if (sm.on && st >= 1 && st <= 5) {
+        if (o == sm.drv) mz_help_sync(c);
         if (o == sm.drv && mz.on) { mz_input(c); return; }
         if (o == sm.drv) {
             if (sm.hide > 0) {   // the game's character pages leave (0x089D161C) but the grid, whose draw becomes the port's select
@@ -1899,26 +1958,41 @@ static void mz_draw(const Ctx& c) {
     uint32_t W = sm_a(a);
     int m = mz_map();
     const float TAU = 6.2832f, SC = 1.02f, DX = 2.0f * sinf(t / 240 * TAU), DY = 1.5f * sinf(t / 300 * TAU), YB = MZ_BAR;
-    auto px = [&](float x) { return 240 + (x - 240) * SC + DX; };
-    auto py = [&](float y) { return 136 + (y - 136) * SC + DY; };
+    float xq = mz.xt >= 0 ? sm_cl((t - mz.xt) / MZ_XN) : 0, xe = xq * xq * (3 - 2 * xq);   // leaving: the art opens around the circle, the 3D grows to the whole screen, a glow ends it
+    float ZA = 1 + 1.1f * xe, ZP = 1 + 0.65f * xe, art = 1 - sm_cl((xq - 0.6f) / 0.4f);
+    auto px = [&](float x) { return MZ_PX + (240 + (x - 240) * SC + DX - MZ_PX) * ZA; };
+    auto py = [&](float y) { return MZ_PY + (136 + (y - 136) * SC + DY - MZ_PY) * ZA; };
+    auto clipq = [&](const BhTex* p, float u0, float u1, float v0, float v1, float X0, float X1, float Y0, float Y1, uint32_t col) {   // a quad cut to the screen above the bar
+        if (X1 <= X0 || Y1 <= Y0) return;
+        float ku = (u1 - u0) / (X1 - X0), kv = (v1 - v0) / (Y1 - Y0);
+        if (X0 < 0) { u0 -= X0 * ku; X0 = 0; }
+        if (Y0 < 0) { v0 -= Y0 * kv; Y0 = 0; }
+        if (X1 > 480) { u1 -= (X1 - 480) * ku; X1 = 480; }
+        if (Y1 > YB) { v1 -= (Y1 - YB) * kv; Y1 = YB; }
+        if (X1 > X0 && Y1 > Y0) bh_quad(p, u0, u1, v0, v1, X0, X1, Y0, Y1, col);
+    };
     auto layer = [&](const BhTex* p, float x0, float y0, float x1, float y1, uint32_t col) {   // a drifting full-art layer, cut at the bar
         if (!p) return;
+        col = (col & 0xFFFFFFu) | (uint32_t)((col >> 24) * art + 0.5f) << 24;
+        if (xq > 0) { clipq(p, 0, (float)p->ow, 0, (float)p->oh, px(x0), px(x1), py(y0), py(y1), col); return; }
         float X0 = px(x0), X1 = px(x1), Y0 = py(y0), Y1 = py(y1), v1 = (float)p->oh;
         if (Y1 > YB) { v1 *= (YB - Y0) / (Y1 - Y0); Y1 = YB; }
         bh_quad(p, 0, (float)p->ow, 0, v1, X0, X1, Y0, Y1, col);
     };
+    sm_white();   // asked early: the glow of the exit needs it loaded
     mz_scis(true);
     bh_begin();
     auto cover = [&](int mm, float al, float zm) {   // the map in the circle (centre 376,108, radius 207): its render, cropped
         const BhTex* b = mp_img(mm, 0);
         if (!b || al <= 0) return;
-        float X0 = px(160), X1 = 480, Y0 = 0, Y1 = YB, sw = (float)b->ow, sh = (float)b->oh;
-        float k = std::max((X1 - X0) / sw, (py(272) - Y0) / sh) * zm, uw = (X1 - X0) / k, vh = (Y1 - Y0) / k, u0 = (sw - uw) / 2, v0 = (sh - (py(272) - Y0) / k) / 2;
-        bh_quad(b, u0, u0 + uw, v0, v0 + vh, X0, X1, Y0, Y1, sm_a(al * a));
+        float X0 = xq > 0 ? 160 : px(160), X1 = 480, Y0 = 0, Y1 = YB, sw = (float)b->ow, sh = (float)b->oh, yf = xq > 0 ? 272 : py(272);
+        float k = std::max((X1 - X0) / sw, (yf - Y0) / sh) * zm, uw = (X1 - X0) / k, vh = (Y1 - Y0) / k, u0 = (sw - uw) / 2, v0 = (sh - (yf - Y0) / k) / 2;
+        if (xq > 0) clipq(b, u0, u0 + uw, v0, v0 + vh, MZ_PX + (X0 - MZ_PX) * ZP, MZ_PX + (X1 - MZ_PX) * ZP, MZ_PY + (Y0 - MZ_PY) * ZP, MZ_PY + (Y1 - MZ_PY) * ZP, sm_a(al * a));
+        else bh_quad(b, u0, u0 + uw, v0, v0 + vh, X0, X1, Y0, Y1, sm_a(al * a));
     };
     if (mz.on) sc_mark(2);
     int s3 = sc_shown();   // the 3D map with its cman loop (scene3d.inc): pasted under the circle, the 2D render over it until its own 3D is ready
-    if (s3 >= 0) { bh_end(); bh_w(0x00, 0xF30000u | (uint32_t)(MZ_BAR * 4)); bh_begin(); }   // the shown 3D stays until the next map's 3D replaces it (no 2D in between)
+    if (s3 >= 0) { bh_end(); if (xq > 0) bh_w(0x00, 0xE00000u | (std::min(511u, (uint32_t)(ZP * 128)) | 10u << 9 | 3u << 13)); bh_w(0x00, 0xF30000u | (uint32_t)(MZ_BAR * 4)); bh_begin(); }   // the shown 3D stays until the next map's 3D replaces it (no 2D in between)
     else cover(m, 1, 1);
     static int lg3 = 0, lm3 = -9;
     if (s3 == m && m != lm3) { lm3 = m; if (lg3++ < 40) printf("sel81: menu moderno: mapa %d en 3D en el circulo\n", m); }
@@ -1927,6 +2001,8 @@ static void mz_draw(const Ctx& c) {
     layer(mz_piece("stars_a"), 0, 0, 480, 272, sm_a(a * tw));
     layer(mz_piece("stars_b"), 0, 0, 480, 272, sm_a(a * (1 - tw)));
     layer(mz_piece("ring"), 160, 0, 480, 272, sm_a(a * (0.8f + 0.2f * sinf(t / 45 * TAU))));
+    float glow = sm_cl((xq - 0.35f) / 0.65f);
+    if (xq > 0) { a *= 1 - sm_cl(xq * 4); W = sm_a(a); }
     static const char* TAB[2][3] = {{"Rules", "Stage", "Music"}, {"Ajustes de reglas", "Escenario", "Música de fondo"}};
     int tb = mz.tab;
     float tf = sm_cl((t - mz.tt) / 8), te = 1 - (1 - tf) * (1 - tf);
@@ -1993,6 +2069,7 @@ static void mz_draw(const Ctx& c) {
     mz_txt(TAB[l][0], 3, 262, 215, 80, 7, 0, sm_a(a * 0.75f));
     mz_txt(rs, 3, 345, 215, 110, 7, 2, W);
     sm_at(mz_piece("info_line"), 258, 224, 200, 1.5f, W);
+    if (glow > 0) if (const BhTex* wt = sm_white()) bh_quad(wt, 0, 8, 0, 8, 0, 480, 0, YB, sm_a(glow * glow));
     bh_end();
     mz_scis(false);
 }
@@ -2019,19 +2096,20 @@ static int mc_menu(const SmSide& d) {   // the fighter a slot shows: Random -1
     const RosterCell& cl = sm_cell(d.pos);
     return cl.ids[d.form < cl.n ? d.form : 0];
 }
-static void mc_draw(const Ctx& c) {
+static void mc_draw(const Ctx& c, float xa = -1) {   // xa >= 0: the battle starts, only the menu fading over the hold's 3D
     static const float GX = 16.5f, GY = 72, PX = 35, PY = 25.5f, CW = 32, CH = 22.5f;
     static const uint32_t TC[2] = {0x9FD4FF, 0xFFB08A};
     int l = sm_lang();
-    float t = sm_now, a = sm_cl((t - mc.t0) / 12), TAU = 6.2832f;
+    bool ex = xa >= 0;
+    float t = sm_now, a = sm_cl((t - mc.t0) / 12) * (ex ? xa : 1), TAU = 6.2832f;
     uint32_t W = sm_a(a);
     if (mc.k < 0 || mc.k >= sm.n) { int k = mc_next(-1); mc.k = k < 0 ? sm.ord[0] : k; }
     SmSide& d = sm.s[mc.k];
-    sc_mark(3);
-    bool d3 = sc_ready();
+    if (!ex) sc_mark(3);
+    bool d3 = !ex && sc_ready();
     if (d3) bh_w(0x00, 0xF30000u);
     bh_begin();
-    if (const BhTex* mt = d3 ? nullptr : mp_img(mz_map(), 0)) {   // until its 3D is ready: the map's render, cut at the bar
+    if (const BhTex* mt = d3 || ex ? nullptr : mp_img(mz_map(), 0)) {   // until its 3D is ready: the map's render, cut at the bar
         float ar = (float)mt->ow / mt->oh, sa = 480.0f / SM_BAR, u0 = 0, u1 = (float)mt->ow, v0 = 0, v1 = (float)mt->oh;
         if (ar > sa) { float cw = mt->oh * sa; u0 = (mt->ow - cw) / 2; u1 = u0 + cw; } else { float chh = mt->ow / sa; v0 = (mt->oh - chh) / 2; v1 = v0 + chh; }
         bh_quad(mt, u0, u1, v0, v1, 0, 480, 0, SM_BAR);
@@ -2140,22 +2218,33 @@ static void mc_draw(const Ctx& c) {
         sm_at(mz_glyph(2), cx - 4.5f, cy - 3.2f, 9, 6.5f, P);
         mz_txt(l ? "Comenzar batalla" : "Start battle", 3, x0 + 20, y0 + 4, 94, 8, 1, P);
     }
+    if (mc.glow && !ex) {   // the glow of the map's zoom opens the select
+        float g = 1 - sm_cl((t - mc.t0) / 44);
+        if (g <= 0) mc.glow = false;
+        else if (const BhTex* wt = sm_white()) bh_quad(wt, 0, 8, 0, 8, 0, 480, 0, SM_BAR, sm_a(g));
+    }
     bh_end();
     static bool said = false;
     if (!said) { said = true; printf("sel81: sparking: seleccion de personajes, %d puestos, mapa %d, 3D %s\n", sm.n, mz_map(), d3 ? "si" : "aun no"); }
 }
-static void mc_hold(const Ctx& c) {   // Start held: the last 3D frame, darkening, over the game's empty stage page until the battle loads
+static const float MC_XZ = 36.0f, MC_XF = 10.0f, MC_XG0 = 14.0f, MC_XG = 22.0f;   // characters -> battle: zoom frames, menu fade, glow start and length
+static void mc_hold(const Ctx& c) {   // Start held: the last 3D frame zooms to the fighter's face, the menu fades, a glow covers the page until the battle loads
     static uint32_t lv = 0;
     uint32_t vb = psp_l32(0x08A78E14u);
     if (mc.go < 0 || vb == lv) return;
     lv = vb;
-    float t = (float)(vb - mc.gv);
-    if (sc_frozen()) bh_w(0x00, 0xF30000u);
+    float t = (float)(vb - mc.gv), zq = sm_cl(t / MC_XZ), ze = zq * zq * (3 - 2 * zq), g = sm_cl((t - MC_XG0) / MC_XG);
+    bool p3 = mc.d3 || sc_frozen();
+    static int zon = -1;
+    if (zon < 0) { const char* e = getenv("TTT_MC_ZOOM"); zon = e && *e == '0' ? 0 : 1; }
+    if (p3) { if (zon && ze > 0) bh_w(0x00, 0xE00000u | (std::min(511u, (uint32_t)((1 + 1.0f * ze) * 128)) | 0x7Fu << 9)); bh_w(0x00, 0xF30000u); }   // pivot code 0x7F: the face of the last panel frame (gpu.cpp)
+    else { bh_begin(); if (const BhTex* wt = sm_white()) bh_quad(wt, 0, 8, 0, 8, 0, 480, 0, 272, 0xFF000000u); bh_end(); }
+    if (t < MC_XF && mc.k >= 0 && mc.k < sm.n) mc_draw(c, 1 - t / MC_XF);
     bh_begin();
-    if (const BhTex* wt = sm_white()) bh_quad(wt, 0, 8, 0, 8, 0, 480, 0, 272, sc_frozen() ? sm_a(sm_cl(t / 14)) & 0xFF000000u : 0xFF000000u);
+    if (const BhTex* wt = sm_white()) if (g > 0) bh_quad(wt, 0, 8, 0, 8, 0, 480, 0, SM_BAR, sm_a(g * (2 - g)));
     bh_end();
     static int logs = 0;
-    if (logs++ < 1) printf("sel81: sparking: espera de la carga cubierta (%s)\n", sc_frozen() ? "ultimo cuadro 3D" : "negro");
+    if (logs++ < 1) printf("sel81: sparking: inicio de batalla, %s\n", p3 ? "zoom al rostro sobre el ultimo cuadro 3D" : "sin 3D (negro)");
 }
 static bool sm_draw(const Ctx& c) {
     if (sm_masked && !sm.on && sm_gp(sm.w) && c.r[4] == psp_l32(sm.w + 0x84)) { if (sm_style() == 2) mc_hold(c); return true; }   // grid page: nothing until the port's menu starts
@@ -2190,8 +2279,8 @@ static bool sm_draw(const Ctx& c) {
 // the stage page's draw (0x08A05634, page W+0x9C) becomes the map phase while the BT3 style owns the menu
 static bool mp_stage_draw(const Ctx& c) {
     if (!mp_enabled() || !sm_masked || !sm.w || c.r[4] != psp_l32(sm.w + 0x9C) || psp_l32(c.r[4] + 0x40) != 0x08A73A10u) return false;
+    if (sm_style() == 2) { mc_hold(c); return true; }   // Sparking: the map was chosen in its own select, the BT3 map phase is never drawn (its first frame took the scene away)
     if (!mp.on && !mp.leave && sm_gp(sm.drv)) { int nx = (int)psp_l32(sm.drv + 0x7C); if (nx >= 7 && nx <= 11) mp_open(c, sm.drv); }
     if (mp.vis) mp_draw(c);
-    else if (sm_style() == 2) mc_hold(c);
     return true;
 }
