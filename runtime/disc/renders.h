@@ -1099,6 +1099,19 @@ bool psp_sel_small(int menu, std::vector<uint32_t>& px, int* w, int* h) {
     px = c.px; *w = c.w; *h = c.h;
     return true;
 }
+// Sparking select grid: the mid render of a menu number, the generated one first (Graphics > Renders), else the atlas cell
+bool psp_sel_mid(int menu, std::vector<uint32_t>& px, int* w, int* h) {
+    static std::mutex m;
+    int s = gr::sys_of_menu(menu), q = gr::on_q();
+    if (s < 0) return false;
+    if (q > 0 && gr::have(s, 0, q))
+        if (auto g = gr::file_img(q, s, 0, gr::K_MID, false)) { px = g->px; *w = g->w; *h = g->h; return true; }
+    std::shared_ptr<gr::Img> o;
+    { std::lock_guard<std::mutex> g(m); o = tw_mid_orig(s); }
+    if (!o || !o->w) return false;
+    px = o->px; *w = o->w; *h = o->h;
+    return true;
+}
 static std::shared_ptr<gr::Img> tw_compose(uint32_t id, int* nserved) {
     const int S = 4, W = 256 * S, H = 192 * S, D = 56 * S;
     auto out = std::make_shared<gr::Img>();

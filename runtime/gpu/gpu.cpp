@@ -121,7 +121,7 @@ static float sp_sx = 1, sp_sy = 1, sp_ox = 0, sp_oy = 0;
 // pastes that copy where the map's render goes (marker 0xF3) one frame later, so everything the page draws after it stays in front
 static bool m3_mode = false, m3_have = false, m3_zclr = false;   // m3_zclr: the panel's depth is cleared at its first 3D draw (the menu's 2D left depth there)
 static int pnl_np = 0, pnl_np_last = 0;   // primitives drawn visible in the 3D panel (scene3d.inc: a frame whose 3D came out empty)
-static int m3_r[4] = {0, 0, 0, 0};
+static int m3_r[4] = {0, 0, 0, 0}, m3_e[4] = {0, 0, 0, 0};   // m3_e: the panel plus a margin, kept and given back around the scene's draw
 static void glr_m3d_copy(int k, int x0, int y0, int x1, int y1, bool cur);
 static uint32_t glr_m3d_px(int k, int x, int y);
 static bool m3_probe = false;
@@ -6610,7 +6610,7 @@ static void psp_gpu_cmd_(int c, uint32_t arg) {
             memcpy(pnl_R, R, sizeof R);
             static int logs = 0;
             if (logs++ < 2) printf("gpu: panel 3D (%d, %d)-(%d, %d), escala %.3f\n", pnl_x0, pnl_y0, pnl_x1, pnl_y1, pnl_s);
-            if (m3_mode) { psp_gpu_flush_by(PC_VDEST); int ke = scale_int(); m3_r[0] = pnl_x0; m3_r[1] = pnl_y0; m3_r[2] = pnl_x1; m3_r[3] = pnl_y1; glr_m3d_pin(); glr_m3d_copy(0, pnl_x0 * ke, pnl_y0 * ke, pnl_x1 * ke, pnl_y1 * ke, false); m3_zclr = true; }
+            if (m3_mode) { psp_gpu_flush_by(PC_VDEST); int ke = scale_int(); m3_r[0] = pnl_x0; m3_r[1] = pnl_y0; m3_r[2] = pnl_x1; m3_r[3] = pnl_y1; m3_e[0] = std::max(0, pnl_x0 - 8); m3_e[1] = std::max(0, pnl_y0 - 8); m3_e[2] = std::min(480, pnl_x1 + 8); m3_e[3] = std::min(272, pnl_y1 + 8); glr_m3d_pin(); glr_m3d_copy(0, m3_e[0] * ke, m3_e[1] * ke, m3_e[2] * ke, m3_e[3] * ke, false); m3_zclr = true; }
         }
         else if (tag == 0xEE) {   // game room: model k into its row's render (clipped to the drawn part), hidden when that render was not drawn this frame
             psp_gpu_flush_by(PC_VDEST);
@@ -6641,9 +6641,9 @@ static void psp_gpu_cmd_(int c, uint32_t arg) {
             }
             if (pnl_on && m3_mode) {   // the 3D of this frame kept apart, the screen as it was before it
                 int ke = scale_int();
-                glr_m3d_copy(1, m3_r[0] * ke, m3_r[1] * ke, m3_r[2] * ke, m3_r[3] * ke, false);
+                glr_m3d_copy(1, m3_e[0] * ke, m3_e[1] * ke, m3_e[2] * ke, m3_e[3] * ke, false);
                 if (m3_probe) printf("gpu: sonda: copia 3D tras los modelos 0x%06X\n", glr_m3d_px(1, 8 * ke, 60 * ke));
-                glr_m3d_paste(0, m3_r[0] * ke, m3_r[1] * ke, m3_r[2] * ke, m3_r[3] * ke, true);
+                glr_m3d_paste(0, m3_e[0] * ke, m3_e[1] * ke, m3_e[2] * ke, m3_e[3] * ke, true);
                 m3_have = true;
             }
             m3_mode = false; m3_zclr = false;
@@ -6654,7 +6654,15 @@ static void psp_gpu_cmd_(int c, uint32_t arg) {
             psp_gpu_flush_by(PC_VDEST);
             int ke = scale_int();
             static int logs = 0;
-            bool ok = m3_have && glr_m3d_paste(1, m3_r[0] * ke, m3_r[1] * ke, m3_r[2] * ke, m3_r[3] * ke, false);
+            int yl = m3_r[3] * ke;
+            if (arg & 0xFFFF) {   // arg: bottom limit in quarter units of the 2D layout, which the window's aspect squeezes (fit_2d); a blit is not squeezed
+                float q = (arg & 0xFFFF) * 0.25f;
+                if (fit_2d_on()) q = 136.0f + (q - 136.0f) * asp_y;
+                yl = std::min(yl, (int)(q * ke + 0.5f));
+                static int lq = 0;
+                if (lq++ < 2) printf("gpu: mapa 3D: limite %.2f con aspecto %.4f x %.4f, fila %d (escala %d)\n", (arg & 0xFFFF) * 0.25f, asp_x, asp_y, yl, ke);
+            }
+            bool ok = m3_have && glr_m3d_paste(1, m3_r[0] * ke, m3_r[1] * ke, m3_r[2] * ke, yl, false);
             if (logs++ < 2) printf("gpu: mapa 3D pegado en la pagina: %s (%d, %d)-(%d, %d)\n", ok ? "si" : "no", m3_r[0], m3_r[1], m3_r[2], m3_r[3]);
             static int lf = 0;
             if (!ok && lf++ < 40) printf("gpu: 3D no pegado: copia %s, destino %dx%d\n", m3_have ? "si" : "no", glr_current ? glr_current->w : 0, glr_current ? glr_current->h : 0);
@@ -6674,6 +6682,11 @@ static void psp_gpu_cmd_(int c, uint32_t arg) {
                 if (m3_probe) printf("gpu: sonda: copia de la imagen al pegarla 0x%06X\n", glr_m3d_px(2, 8 * ke, 60 * ke));
             }
             if ((arg & 1) && (logs++ < 2 || (!ok && logs < 40))) printf("gpu: imagen 2D bajo los modelos: %s\n", ok ? "si" : "no");
+        }
+        else if (tag == 0xFD) {   // Sparking select: arg 1 keeps the page's scissor (the port's art goes to the bar), arg 0 gives it back
+            static uint32_t s4 = 0, s5 = 0;
+            psp_gpu_flush_by(PC_VDEST);
+            if (arg & 1) { s4 = R[0xD4]; s5 = R[0xD5]; } else { R[0xD4] = s4; R[0xD5] = s5; }
         }
         else if (tag == 0xF9) sz_dbg = (int)(arg & 0xFF);
         else if (tag == 0xFB) lt_drop = (arg & 1) != 0;   // technique list (charge_list.inc): the AGS 280 draw of the game is discarded, the port draws the rows

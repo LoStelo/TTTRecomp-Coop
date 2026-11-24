@@ -7,6 +7,7 @@ static bool sc_on = false, sc_new = false;
 static int sc_seen = -999, sc_map = -1, sc_ph = 0, sc_stg = -1, sc_sw = -1, sc_bad = -9, sc_sw_f = 0, sc_spend = -1, sc_swaps = 0;
 static uint32_t sc_rec[SC_N][2] = {}, sc_seq = 0, sc_sbuf = 0, sc_ssz = 0;
 static bool sc_frz = false, sc_frzm = false;   // VS: the last 3D frame stays pasted, the scene is already freed
+static float sc_pk = 0.72f, sc_pu = 0.30f, sc_pb = 21.0f;   // TTT_SEL3D_SPARK=dist,aim up,height band (Sparking characters)
 static float sc_tin = 0.75f, sc_tout = 2.05f, sc_tz = 0.35f, sc_tk = 0.97f, sc_tc = 0.35f;   // TTT_SEL3D_TEAM=inner,outer,back,dist,centre (map phase, teams of 2)   // one record per model: the object keeps its record (obj+0x10)
 static bool sc_drawn = false;
 static float sc_cam[3] = {0, 0, 0}, sc_xs = 0.21f, sc_t0 = 0.152f, sc_top = 0.04f, sc_bot = 0.04f, sc_turn = 0.35f, sc_dn = 0.20f;   // TTT_SEL3D_SCENE=xs,t0,top,bot,turn,dn
@@ -21,9 +22,10 @@ static bool m3d_cman(Ctx& c);
 static uint32_t m3d_slot_cam();
 static void m3d_scene(Ctx& c, uint32_t mgr, uint32_t cam);
 static void ly_scratch_ensure();
-static bool sc_blocks() { return (sm.on || mp.vis) && (s3d_enabled() || (mp.vis && m3d_enabled())) && !gen_run; }
+static bool sc_blocks() { return (sm.on || mp.vis) && (s3d_enabled() || (mp.vis && m3d_enabled()) || mz.on || sm_style() == 2) && !gen_run; }
 static bool sc_live() { return sc_on && cv_owner() == 5 && !cv.map_wait; }
 static bool sc_ready() { return sc_live() && sc_drawn; }
+static int sc_shown() { return sc_ready() ? sc_stg : -1; }
 static void sc_mark(int ph) { sc_seen = s3d_frame; sc_ph = ph; }
 static int sc_frozen() { return sc_frz ? (sc_frzm ? 2 : 1) : 0; }
 static bool sc_models() { return s3d_enabled(); }
@@ -162,7 +164,8 @@ static void sc_bind(const Ctx& c, uint32_t buf, uint32_t sz, int idx) {
 }
 // the stage wanted: the menu's map in the character phase; in the map phase the map under the cursor with "3D map in select", else none
 static int sc_stage_want() {
-    if (sc_ph == 0) return sc_map;
+    if (sc_ph == 0 || sc_ph == 3) { int m = mz.done && sm_style() == 2 ? mz_map() : -1; return m >= 0 && m < st_get().n ? m : sc_map; }   // Sparking: the map already chosen
+    if (sc_ph == 2) { int m = mz_map(); return m3d_entry(m) ? m : -1; }   // Sparking map select: always 3D
     static int sw = 1, n = 0;
     if ((n++ & 63) == 0) { const char* e = getenv("TTT_SEL3D_MAPSWAP"); sw = !(e && *e == '0'); }   // hidden: 0 = models over the 2D image only
     if (!m3d_enabled() || mp.bg < 0 || (!sw && s3d_enabled())) return -1;
@@ -177,7 +180,7 @@ static void sc_stage_tick(const Ctx& c, bool pend) {
         return;
     }
     int w = sc_stage_want();
-    if (w != sc_sw) { sc_sw = w; sc_sw_f = s3d_frame; sc_bad = -9; for (int d : {1, -1}) if (sc_ph == 1 && w >= 0) if (uint32_t e = m3d_entry(w + d)) if (e != 0xFFFFFFFFu) psp_disc_hold(e, true); }
+    if (w != sc_sw) { sc_sw = w; sc_sw_f = s3d_frame; sc_bad = -9; for (int d : {1, -1}) if (sc_ph >= 1 && w >= 0) if (uint32_t e = m3d_entry(sc_ph == 2 ? mz_near(d) : w + d)) if (e != 0xFFFFFFFFu) psp_disc_hold(e, true); }
     if (w == sc_stg || w == sc_bad) return;
     if (w < 0) { sc_bind(c, 0, 0, -1); return; }   // no 3D map wanted: the stage goes at once (the 2D image shows)
     if (pend || s3d_frame - sc_sw_f < 3 || mpm_call(c, 0x08852768u) != 1) return;   // one read at a time; the cursor rests 3 frames
@@ -198,12 +201,16 @@ static int sc_team(int tm, int* ks) {
 // once per frame from the pad read, after the select's tick
 static void sc_tick(const Ctx& c) {
     if (!sc_late.empty() && mpm_call(c, 0x08852768u) == 1) { for (uint32_t b : sc_late) mpm_call(c, 0x089BFDB0u, b); sc_late.clear(); }
-    if (!mp.vis) sc_frz = false;
+    if (!mp.vis && mc.go < 0) sc_frz = false;
+    if (sc_on && sc_ph == 3 && mc.go >= 0) {   // Sparking: the battle starts, the last frame stays pasted until the load, the scene is freed
+        if (!cv_busy()) { sc_frz = sc_drawn; sc_frzm = true; sc_close(c, "Sparking: empieza", sc_frz); }
+        return;
+    }
     if (sc_on && mp.vis && mp.xk == MP_X_VS && sc_ph == 1) {   // VS: the last frame stays pasted, models and stage are freed for the battle's load
         if (!cv_busy()) { sc_frz = sc_drawn; sc_frzm = s3d_enabled(); sc_close(c, "VS", sc_frz); }
         return;
     }
-    bool want = !gen_run && !sc_frz && s3d_frame - sc_seen <= 3 && (s3d_enabled() || (sc_ph == 1 && m3d_enabled()));   // drawn by the menu within 3 frames (the phases hand over)
+    bool want = !gen_run && !sc_frz && s3d_frame - sc_seen <= 3 && (s3d_enabled() || (sc_ph == 1 && m3d_enabled()) || sc_ph >= 2);   // Sparking (2 map select, 3 characters): always   // drawn by the menu within 3 frames (the phases hand over)
     bool pend = false;
     for (auto& s : sc_s) pend |= s.pend;
     if (sc_on && !want) { if (!cv_busy()) sc_close(c, sm.on ? "opcion apagada" : "seleccion terminada"); return; }
@@ -215,20 +222,22 @@ static void sc_tick(const Ctx& c) {
         if (!cfg) {
             cfg = true;
             if (const char* e = getenv("TTT_SEL3D_SCENE")) sscanf(e, "%f,%f,%f,%f,%f,%f", &sc_xs, &sc_t0, &sc_top, &sc_bot, &sc_turn, &sc_dn);
+            if (const char* e = getenv("TTT_SEL3D_SPARK")) sscanf(e, "%f,%f,%f", &sc_pk, &sc_pu, &sc_pb);
             if (const char* e = getenv("TTT_SEL3D_TEAM")) sscanf(e, "%f,%f,%f,%f,%f", &sc_tin, &sc_tout, &sc_tz, &sc_tk, &sc_tc);
         }
         if (!sc_rec[0][0]) { for (auto& r : sc_rec) for (auto& q : r) q = psp_reserve(0x40); sc_scr = psp_reserve(0x80); }
         int st = (int)psp_l32(sm.w + 0xB8 + 0x214), base = psp_stage_base();
         auto map_of = [&](int i) { return i >= 0 && i < 10 ? 0x495 + 2 * i : i >= 10 && base >= 0 ? base + 2 * (i - 10) : -1; };
+        if ((sc_ph == 0 || sc_ph == 3) && mz.done && sm_style() == 2 && mz_map() >= 0 && mz_map() < st_get().n) st = mz_map();
         int m = map_of(st);
         uint32_t sz = m > 0 ? mpm_call(c, 0x08831CACu, (uint32_t)m) : 0;
         if (!sz || sz > 0x400000u) { st = 0; m = map_of(0); }
         sc_map = st; sc_t = 0; sc_new = true; sc_spend = -1; sc_sbuf = 0;
-        if (sc_ph == 0) { cv_init(c, m, 5); sc_stg = st; sc_sw = st; }   // the character phase opens with the menu's map, as before
+        if (sc_ph == 0 || sc_ph == 3) { cv_init(c, m, 5); sc_stg = st; sc_sw = st; }   // the character phase opens with the menu's map, as before
         else { cv_init(c, -1, 5); sc_stg = -1; sc_sw = -2; }   // the map phase loads the cursor's map itself
         sc_on = true;
         for (auto& s : sc_s) { s.want = -1; s.mem = -1; s.pend = false; s.pset = false; s.ret = sm_t0 < 0; s.ps.blend = 0; }
-        printf("scene3d: abierta, %s, mapa %d (entrada %d)%s, separacion %.3f, encuadre %.3f, giro %.2f\n", sc_ph ? "fase de mapa" : "fase de personajes", sc_ph ? -1 : st, sc_ph ? -1 : m, sm_t0 < 0 ? ", vuelta del mapa" : "", sc_xs, sc_t0, sc_turn); fflush(stdout);
+        printf("scene3d: abierta, %s, mapa %d (entrada %d)%s, separacion %.3f, encuadre %.3f, giro %.2f\n", sc_ph == 3 ? "personajes Sparking" : sc_ph == 2 ? "seleccion Sparking" : sc_ph == 1 ? "fase de mapa" : "fase de personajes", sc_ph == 1 || sc_ph == 2 ? -1 : st, sc_ph == 1 || sc_ph == 2 ? -1 : m, sm_t0 < 0 ? ", vuelta del mapa" : "", sc_xs, sc_t0, sc_turn); fflush(stdout);
         s3d_hold_all(c);
         return;
     }
@@ -236,7 +245,8 @@ static void sc_tick(const Ctx& c) {
     if (pend && sc_spend < 0 && mpm_call(c, 0x08852768u) == 1) { for (int k = 0; k < SC_N; k++) if (sc_s[k].pend) { sc_create(c, k); break; } pend = false; for (auto& s : sc_s) pend |= s.pend; }   // one model per frame
     sc_stage_tick(c, pend);
     int mem[SC_N] = {-1, -1, -1, -1};
-    if (s3d_enabled()) {
+    if (sc_ph == 3) { if (mc.k >= 0 && mc.k < sm.n) mem[1] = mc.k; }   // Sparking characters: the active slot, on the right
+    else if (s3d_enabled() && sc_ph != 2) {
         mem[0] = sm.vis[0]; mem[1] = sm.vis[1];
         if (sc_ph == 1 && mp.xk != MP_X_BACK) for (int tm = 0; tm < 2; tm++) { int ks[2]; if (sc_team(tm, ks) == 2) mem[2 + tm] = ks[0] == sm.vis[tm] ? ks[1] : ks[0]; }
     }
@@ -320,7 +330,7 @@ static void sc_draw(Ctx& c) {
     if (!mgr) return;
     bool stage = psp_l32(0x08A7E678u) != 0 && (sc_ph == 0 || sc_stg >= 0);
     if (stage) ly_scratch_ensure();
-    if (sc_ph == 1 && !s3d_enabled()) {   // map only
+    if ((sc_ph == 1 && !s3d_enabled()) || sc_ph == 2) {   // map only (Sparking: in the circle's area)
         if (!stage) { sc_drawn = false; return; }
         cv_flags();
         psp_s32(CV_W + 0x5BD0, 0x1F); psp_s32(CV_W + 0x5BD4, 0);
@@ -328,12 +338,12 @@ static void sc_draw(Ctx& c) {
         uint32_t cam = m3d_slot_cam();
         if (!cam) { sc_drawn = false; return; }
         s3d_mark_list(c, 0x00F40001u, 0);
-        s3d_mark_list(c, 0x00E70000u | (240u << 8), 0x00E80000u | ((uint32_t)(SM_BAR / 2) << 8));
+        s3d_mark_list(c, 0x00E70000u | (sc_ph == 2 ? 80u | (240u << 8) : 240u << 8), 0x00E80000u | ((uint32_t)(SM_BAR / 2) << 8));
         m3d_scene(c, mgr, cam);
         s3d_mark_list(c, 0x00E90000u, 0);
         sc_drawn = true;
         static int logs = 0;
-        if (logs++ < 1) { printf("scene3d: primer dibujo del mapa sin modelos, mapa %d\n", sc_stg); fflush(stdout); }
+        if (logs++ < 3) { printf("scene3d: primer dibujo del mapa sin modelos, mapa %d%s\n", sc_stg, sc_ph == 2 ? " (Sparking)" : ""); fflush(stdout); }
         return;
     }
     sc_seq++;
@@ -352,15 +362,21 @@ static void sc_draw(Ctx& c) {
         if (on[k]) hid[nh++] = on[k];
         if (oc[k] && sc_s[k].cur.hold) hid[nh++] = oc[k];
     }
+    if (sc_ph == 3) {   // Sparking: fighters up to the band share one framing, taller ones are framed by their height
+        static float lh = -1;
+        if (std::fabs(h - lh) > 0.5f) { lh = h; static int lg = 0; if (lg++ < 60) { printf("scene3d: sparking: altura %.1f, encuadre %.1f\n", h, h <= sc_pb ? 19.0f : 19.0f + (h - sc_pb)); fflush(stdout); } }
+        h = h <= sc_pb ? 19.0f : 19.0f + (h - sc_pb);
+    }
     float top = -h * (1.0f + sc_top), bot = h * sc_bot, d0 = (bot - top) * 0.5f / std::max(0.05f, sc_t0);
     float want[3] = {(top + bot) * 0.5f + sc_dn * (bot - top), d0, 0};
-    if (team) { want[1] = d0 * sc_tk; want[0] = -sc_tc * h; }   // teams of 2 in the map phase: further, the feet over the map reel
+    if (team) { want[1] = d0 * sc_tk; want[0] = -sc_tc * h; }
+    if (sc_ph == 3) want[1] = d0 * sc_pk;   // teams of 2 in the map phase: further, the feet over the map reel
     uint64_t now = psp_time_us();
     float dt = sc_t ? std::min(0.1f, (now - sc_t) / 1e6f) : 1.0f, e = sc_t ? 1.0f - expf(-dt * 9.0f) : 1.0f;
     sc_t = now;
     for (int i = 0; i < 2; i++) sc_cam[i] += (want[i] - sc_cam[i]) * e;
     float dist = sc_cam[1], ctr[3], eye[3];
-    sc_world(0.0f, 0.0f, ctr); ctr[1] = sc_fc[1] + sc_cam[0];
+    sc_world(0.0f, 0.0f, ctr); ctr[1] = sc_fc[1] + sc_cam[0] - (sc_ph == 3 ? sc_pu * h : 0.0f);   // Sparking: aimed higher, the floor goes down
     sc_world(0.0f, dist, eye); eye[1] = sc_fc[1] + std::min(-1.0f, sc_cam[0] - dist * 0.05f);
     for (int k = 0; k < SC_N; k++) {
         ScSide& s = sc_s[k];

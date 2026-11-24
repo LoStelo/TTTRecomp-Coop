@@ -1616,6 +1616,14 @@ static bool glr_m3d_ready(DestGL* d) {
 }
 static DestGL* m3_dst = nullptr;   // the screen the 3D panel is drawn on: a model's first draw can leave another target current (a 256 wide one)
 static void glr_m3d_pin() { if (glr_current && glr_current->w >= 480 * scale_int()) m3_dst = glr_current; }
+static uint32_t glr_cur_px(int x, int y) {   // one pixel of the target being drawn (probe)
+    uint8_t p[4] = {0, 0, 0, 0};
+    DestGL* d = glr_current;
+    if (!d) return 0;
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, d->fbo); glReadPixels(x, y, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, p);
+    glBindFramebuffer(GL_FRAMEBUFFER, dfbo(d));
+    return (uint32_t)p[0] << 16 | (uint32_t)p[1] << 8 | p[2];
+}
 static uint32_t glr_m3d_px(int k, int x, int y) {   // one pixel of copy k (probe)
     uint8_t p[4] = {0, 0, 0, 0};
     if (!m3_fbo[k]) return 0;
