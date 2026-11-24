@@ -11,6 +11,17 @@ static bool sm_probe_on() {
     return on != 0;
 }
 static bool sm_gp(uint32_t a) { return a >= 0x08800000u && a < 0x10000000u; }
+// select screen layout by W vtable: 24_18 / 48_30, and the net select 56_38 (EBOOT_TTT 153); pages by role
+enum { SP_TEAM, SP_GRID, SP_CHAR, SP_BOX, SP_FORM, SP_COLOR, SP_CUSTOM, SP_STAGE, SP_TIME, SP_MUSIC, SP_SENZU, SP_ROOM, SP_B0, SP_N };
+struct SmLay { uint32_t cur, dat, pg[SP_N]; };
+static const SmLay SM_L24 = {0x70, 0xB8, {0x80, 0x84, 0x88, 0x8C, 0x90, 0x94, 0x98, 0x9C, 0xA0, 0xA4, 0xA8, 0xAC, 0xB0}};
+static const SmLay SM_L56 = {0x294, 0x6C, {0x2A4, 0x2A8, 0x2AC, 0x2B0, 0x2B4, 0x2B8, 0x2BC, 0x2C8, 0x2CC, 0x2D0, 0x2D4, 0x2C0, 0x2C4}};
+static bool sm_net_w(uint32_t w) { return psp_l32(w + 0x40) == 0x08ABCCF8u; }
+static const SmLay& sm_lay(uint32_t w) { return sm_net_w(w) ? SM_L56 : SM_L24; }
+static uint32_t sm_cu(uint32_t w, int p) { return psp_l32(w + sm_lay(w).cur + 4 * (uint32_t)p); }
+static uint32_t sm_page(uint32_t w, int k) { return psp_l32(w + sm_lay(w).pg[k]); }
+static uint32_t sm_dat(uint32_t w) { return w + sm_lay(w).dat; }
+static uint32_t sm_row(uint32_t w, int r) { return sm_dat(w) + 4 + 0x6C * (uint32_t)r; }
 
 static void sm_probe(uint32_t o) {
     static uint32_t lw = 0;
@@ -19,20 +30,20 @@ static void sm_probe(uint32_t o) {
     static uint32_t held[4];
     uint32_t w = psp_l32(o + 0x12C);
     if (!sm_gp(w) || lines > 900) return;
-    uint32_t c0 = psp_l32(w + 0x70);
+    uint32_t c0 = sm_cu(w, 0);
     if (o != c0) return;   // once per frame, from cursor 0
-    uint32_t vb = psp_l32(0x08A78E14u), b = w + 0xB8, g = 0x08B63D88u;
+    uint32_t vb = psp_l32(0x08A78E14u), b = sm_dat(w), g = 0x08B63D88u;
     if (w != lw) {
         lw = w; lc.clear(); lr.clear(); lp.clear(); lg.clear(); memset(held, 0, sizeof held);
         uint32_t m = psp_l32(0x08A7EA50u);
         printf("sel81: W 0x%08X vt 0x%08X datos 0x%08X, modo W %d G %d, G+0x2E8 %d, modo global %d, escena %d, cursores 0x%08X 0x%08X 0x%08X 0x%08X\n",
                w, psp_l32(w + 0x40), psp_l32(o + 0x68), (int)psp_l32(b), (int)psp_l32(g + 0xC0), (int)psp_l32(g + 0x2E8), (int)psp_l32(0x08B48A28u),
-               sm_gp(m) ? (int)psp_l32(m + 0x10) : -1, c0, psp_l32(w + 0x74), psp_l32(w + 0x78), psp_l32(w + 0x7C));
+               sm_gp(m) ? (int)psp_l32(m + 0x10) : -1, c0, sm_cu(w, 1), sm_cu(w, 2), sm_cu(w, 3));
         lines++;
     }
     char t[1024]; int n = 0;
     for (int p = 0; p < 4; p++) {
-        uint32_t q = psp_l32(w + 0x70 + 4 * p);
+        uint32_t q = sm_cu(w, p);
         if (!sm_gp(q)) { n += snprintf(t + n, sizeof t - n, " | c%d -", p); continue; }
         uint32_t st = psp_l32(q + 0x78);
         int v = st < 12 ? (int)psp_l32(q + 0x8C + 4 * st) : -9, fl = st < 12 ? (int)psp_l32(q + 0xEC + 4 * st) : -9;
@@ -51,10 +62,10 @@ static void sm_probe(uint32_t o) {
     }
     if (lr != t) { lr = t; lines++; printf("sel81: v%u filas%s\n", vb, t); }
     n = 0;
-    for (int k = 0; k < 13; k++) {
-        uint32_t pg = psp_l32(w + 0x80 + 4 * k);
+    for (int k = 0; k < SP_N; k++) {
+        uint32_t pg = sm_page(w, k);
         if (!sm_gp(pg)) continue;
-        n += snprintf(t + n, sizeof t - n, " +%X %d/%d", 0x80 + 4 * k, (int)psp_l32(pg + 0x48), (int)psp_l32(pg + 0x50));
+        n += snprintf(t + n, sizeof t - n, " +%X %d/%d", sm_lay(w).pg[k], (int)psp_l32(pg + 0x48), (int)psp_l32(pg + 0x50));
     }
     if (lp != t) { lp = t; lines++; printf("sel81: v%u paginas%s\n", vb, t); }
     snprintf(t, sizeof t, " peticion %d, mapa %d musica %d tiempo %d senzu %d %d | global mapa %d musica %d tiempo %d senzu %d %d | modo %d", (int)psp_l32(w + 0x6C), (int)psp_l32(b + 0x214),
@@ -65,7 +76,7 @@ static void sm_probe(uint32_t o) {
         uint32_t pr = psp_l32(0x08B4E990u + 0x58u * k + 0x30);
         if (pr && pr != held[k]) {
             int who = -1;
-            for (int p = 0; p < 4; p++) { uint32_t q = psp_l32(w + 0x70 + 4 * p); if (sm_gp(q) && psp_l32(q + 0x80) == (uint32_t)k) who = p; }
+            for (int p = 0; p < 4; p++) { uint32_t q = sm_cu(w, p); if (sm_gp(q) && psp_l32(q + 0x80) == (uint32_t)k) who = p; }
             lines++;
             printf("sel81: v%u entrada %d pulsa 0x%X, cursor %d\n", vb, k, pr, who);
         }
@@ -74,7 +85,7 @@ static void sm_probe(uint32_t o) {
 }
 
 // BT3 style logic (decomp CharSel, handoff 92.5) over the game's own records: the cursors of the select stay frozen in states 1..5 and
-// the port writes W+0x26C+0x18*row (+0 cell id, +4 menu number, +8 form, +0xC colour); the stage select opens through the page
+// the port writes the records (data base + 0x1B4 + 0x18*row) (+0 cell id, +4 menu number, +8 form, +0xC colour); the stage select opens through the page
 // callback (W vtable +0xC8, state 5, value 4). Supported: free battle of one player (48_30) and local (24_18), one fighter per team
 enum { SM_GRID, SM_FORM, SM_COLOR, SM_CUSTOM, SM_DONE };
 struct SmSide { int row = -1, pad = 0, st = SM_GRID, pos = 0, form = 0, col = 0, dmg = 0, foc = 0, cus = 0, team = 0, cm = -1, rp = -1, rf = 0; bool human = false; };   // rp/rf: the fighter Random drew (BT3: drawn at the last confirm, never shown)
@@ -118,7 +129,7 @@ static void sm_probe_inst(const Ctx& c) {
     static std::set<std::string> seen;
     static std::set<uint32_t> pseen;
     if (!sm_probe_on() || !sm_gp(sm.w) || lines > 160) return;
-    uint32_t w = sm.w, c0 = psp_l32(w + 0x70), vb = psp_l32(0x08A78E14u);
+    uint32_t w = sm.w, c0 = sm_cu(w, 0), vb = psp_l32(0x08A78E14u);
     if (!sm_gp(c0)) return;
     int st = (int)psp_l32(c0 + 0x78);
     if (vb != fvb) {
@@ -128,18 +139,18 @@ static void sm_probe_inst(const Ctx& c) {
     if (st < 6 || st > 11) return;
     uint32_t inst = c.r[4];
     char b[48] = "?";
-    for (int k = 0; k <= 13 && b[0] == '?'; k++) {
-        uint32_t pg = k == 13 ? w : psp_l32(w + 0x80 + 4 * k);
+    for (int k = 0; k <= SP_N && b[0] == '?'; k++) {
+        uint32_t pg = k == SP_N ? w : sm_page(w, k);
         if (!sm_gp(pg)) continue;
-        if (k < 13 && !pseen.count(pg) && lines < 160) {
+        if (k < SP_N && !pseen.count(pg) && lines < 160) {
             pseen.insert(pg);
             uint32_t vt = psp_l32(pg + 0x40);
             lines++;
-            printf("sel81: pagina +0x%X objeto 0x%08X vtable 0x%08X dibujo 0x%08X anim %d\n", 0x80 + 4 * k, pg, vt, sm_gp(vt) ? psp_l32(vt + 0x6C) : 0, (int)psp_l32(pg + 0x48));
+            printf("sel81: pagina +0x%X objeto 0x%08X vtable 0x%08X dibujo 0x%08X anim %d\n", sm_lay(w).pg[k], pg, vt, sm_gp(vt) ? psp_l32(vt + 0x6C) : 0, (int)psp_l32(pg + 0x48));
         }
         for (uint32_t j = 0x44; j < 0x740; j += 4) {
             uint32_t v = psp_l32(pg + j);
-            if (v == inst || (sm_gp(v) && !(v & 3) && psp_l32(v) == inst)) { if (k == 13) snprintf(b, sizeof b, "W.%X", j); else snprintf(b, sizeof b, "+%X.%X", 0x80 + 4 * k, j); break; }
+            if (v == inst || (sm_gp(v) && !(v & 3) && psp_l32(v) == inst)) { if (k == SP_N) snprintf(b, sizeof b, "W.%X", j); else snprintf(b, sizeof b, "+%X.%X", sm_lay(w).pg[k], j); break; }
         }
     }
     if (b[0] == '?') snprintf(b, sizeof b, "?%08X", inst);
@@ -165,7 +176,7 @@ static uint32_t sm_rng = 0x9E3779B9u;
 static int sm_rand(int n) { sm_rng ^= sm_rng << 13; sm_rng ^= sm_rng >> 17; sm_rng ^= sm_rng << 5; return n > 0 ? (int)(sm_rng % (uint32_t)n) : 0; }
 static bool sm_scene6() { uint32_t m = psp_l32(0x08A7EA50u); return sm_gp(m) && psp_l32(m + 0x10) == 6; }   // Free Battle scene (one player, local, COM VS COM); net selects are scene 8
 static bool sm_vt_ok(uint32_t w) { uint32_t vt = psp_l32(w + 0x40); return vt == 0x08A905F8u || (vt == 0x08A83C50u && (lmp_cfg_on || sm_scene6())); }
-static uint32_t sm_rec(int row) { return sm.w + 0x26C + 0x18 * row; }
+static uint32_t sm_rec(int row) { return sm_dat(sm.w) + 0x1B4 + 0x18 * (uint32_t)row; }
 static int sm_cells() { return (int)ro_get().cells.size(); }
 static const RosterCell& sm_cell(int pos) { return ro_get().cells[pos]; }
 static bool sm_random(int pos) { return sm_cell(pos).ids[0] == RO_RANDOM; }
@@ -259,13 +270,13 @@ static void sm_finish(Ctx& c) {
     sm.on = false;
     if (!vt) return;
     for (int p = 0; p < 4; p++) {
-        uint32_t q = psp_l32(sm.w + 0x70 + 4 * p);
+        uint32_t q = sm_cu(sm.w, p);
         if (!sm_gp(q) || q == o) continue;
         int st = (int)psp_l32(q + 0x78);
         if (st >= 1 && st <= 5) { psp_s32(q + 0x78, 0); psp_s32(q + 0x7C, 0); psp_s32(q + 0x80, 0xFFFFFFFFu); }
     }
     for (int i = 0; i < 6; i++) {   // character pages leave as the game's state 4 -> 5 does (0x089D161C)
-        uint32_t q = psp_l32(sm.w + 0x84 + 4 * i);
+        uint32_t q = sm_page(sm.w, SP_GRID + i);
         if (sm_gp(q) && (int)psp_l32(q + 0x48) != -1) mpm_call(c, 0x089D161Cu, q);
     }
     psp_s32(o + 0x78, 5); psp_s32(o + 0x7C, 5); psp_s32(o + 0x8C + 4 * 5, 4);
@@ -419,7 +430,7 @@ static void sm_input(Ctx& c, int k) {
 static bool sm_rows(uint32_t w, int rows[2][2], int* cnt) {   // active rows per team; 1 or 2 each (1 vs 1 .. 2 vs 2)
     cnt[0] = cnt[1] = 0;
     for (int r = 0; r < 4; r++) {
-        uint32_t row = w + 0xB8 + 4 + 0x6C * r;
+        uint32_t row = sm_row(w, r);
         if (!psp_l32(row + 0x44)) continue;
         int t = psp_l32(row + 0x40) ? 1 : 0;
         if (cnt[t] < 2) rows[t][cnt[t]] = r;
@@ -432,12 +443,12 @@ static bool sm_rows(uint32_t w, int rows[2][2], int* cnt) {   // active rows per
 static std::map<uint32_t, uint32_t> sm_vtc, sm_vto;
 static bool sm_masked = false;
 static void sm_mask(uint32_t w, bool on) {
-    static const uint32_t PG[] = {0x88, 0x8C, 0x90, 0x94, 0x98, 0xAC, 0xA0, 0xA4, 0xA8};
+    static const int PG[] = {SP_CHAR, SP_BOX, SP_FORM, SP_COLOR, SP_CUSTOM, SP_ROOM, SP_TIME, SP_MUSIC, SP_SENZU};
     if (!on && !sm_masked) return;
     sm_masked = on;
-    for (uint32_t off : PG) {
-        if (off >= 0xA0 && off != 0xAC && !mp_enabled()) continue;
-        uint32_t q = psp_l32(w + off);
+    for (int k : PG) {
+        if ((k == SP_TIME || k == SP_MUSIC || k == SP_SENZU) && !mp_enabled()) continue;
+        uint32_t q = sm_page(w, k);
         if (!sm_gp(q)) continue;
         uint32_t vt = psp_l32(q + 0x40);
         if (!sm_gp(vt)) continue;
@@ -448,7 +459,7 @@ static void sm_mask(uint32_t w, bool on) {
                 memcpy(psp_p(cp), psp_p(vt), 0x100);
                 psp_s32(cp + 0x68, 0); psp_s32(cp + 0x6C, 0x089F8FA0u);
                 sm_vto[cp] = vt;
-                printf("sel81: pagina +0x%X (vtable 0x%08X, dibujo 0x%08X) sin dibujo mientras manda el menu del port\n", off, vt, psp_l32(vt + 0x6C));
+                printf("sel81: pagina +0x%X (vtable 0x%08X, dibujo 0x%08X) sin dibujo mientras manda el menu del port\n", sm_lay(w).pg[k], vt, psp_l32(vt + 0x6C));
             }
             psp_s32(q + 0x40, cp);
         } else if (!on && sm_vto.count(vt)) psp_s32(q + 0x40, sm_vto[vt]);
@@ -516,21 +527,21 @@ static void sm_handover() {
 }
 
 // item 81 step 2: BT3 map phase (decomp CharSel stage phase, StgGrid_*) in place of the game's stage select (cursor states 7..11): the
-// port writes the stage block W+0xB8+0x214 (+0 map, +4 song, +8 time, +0xC/+0x10 senzu) and leaves through the page callback as the
+// port writes the stage block data + 0x214 (+0 map, +4 song, +8 time, +0xC/+0x10 senzu) and leaves through the page callback as the
 // stage handler 0x08A07284 does (confirm: (1,6), a1 0, preload 0x08A070E8; back: (1,0), a1 1)
 static const int MP_COLS = 6, MP_BGM_COL = 6;
-static uint32_t mp_blk() { return sm.w + 0xB8 + 0x214; }
+static uint32_t mp_blk() { return sm_dat(sm.w) + 0x214; }
 // CPU level of each COM row (game room 0x08A09BF4: row +0x50, 0..4, -1 "standing" only in training; battle setup maps it with 0x089CE9D4)
 static int mp_lvmin() { return mp.train ? -1 : 0; }
 static int mp_pbase() { return mp.train ? 0 : 3; }
 static int mp_prows() { return mp_pbase() + mp.ncpu; }
-static uint32_t mp_crow(int i) { return sm.w + 0xB8 + 4 + 0x6C * (uint32_t)mp.crow[i]; }
+static uint32_t mp_crow(int i) { return sm_row(sm.w, mp.crow[i]); }
 static void mp_cpu_scan() {
     mp.ncpu = 0;
     for (int k = 0; k < sm.n && mp.ncpu < 4; k++) {
         int r = sm.s[k].row;
         if (r < 0 || r > 3 || sm.s[k].human) continue;
-        uint32_t row = sm.w + 0xB8 + 4 + 0x6C * (uint32_t)r;
+        uint32_t row = sm_row(sm.w, r);
         if (!psp_l32(row + 0x44) || !psp_l32(row + 0x4C)) continue;
         int v = (int)psp_l32(row + 0x50);
         mp.crow[mp.ncpu] = r; mp.cside[mp.ncpu] = k; mp.lv[mp.ncpu] = v < mp_lvmin() ? mp_lvmin() : v > 4 ? 4 : v;
@@ -617,7 +628,7 @@ static void mp_go_end(Ctx& c) {
     int m = mp.go;
     uint32_t o = mp.cur;
     char pg[160]; int pn = 0;
-    for (int k = 0; k < 13; k++) { uint32_t q = psp_l32(sm.w + 0x80 + 4 * k); if (sm_gp(q)) pn += snprintf(pg + pn, sizeof pg - pn, " +%X %d", 0x80 + 4 * k, (int)psp_l32(q + 0x48)); }
+    for (int k = 0; k < SP_N; k++) { uint32_t q = sm_page(sm.w, k); if (sm_gp(q)) pn += snprintf(pg + pn, sizeof pg - pn, " +%X %d", sm_lay(sm.w).pg[k], (int)psp_l32(q + 0x48)); }
     char lvs[48]; int ln = 0; lvs[0] = 0;
     for (int i = 0; i < mp.ncpu; i++) ln += snprintf(lvs + ln, sizeof lvs - ln, " %d:%d", mp.crow[i], (int)psp_l32(mp_crow(i) + 0x50));
     printf("sel81: fase de mapa: confirma el mapa %d%s, cancion %d, tiempo %d, senzu %d %d, niveles CPU%s, paginas%s\n", m, m == st_get().n ? " (Random)" : "", mp.song, mp.tsel, mp.sz[0], mp.sz[1], mp.ncpu ? lvs : " -", pg);
@@ -771,7 +782,7 @@ static void mz_open(Ctx& c) {
     mz.ncpu = 0;
     for (int r = 0; r < 4; r++) for (int k = 0; k < sm.n && mz.ncpu < 4; k++) {   // row order: team A (rows 0, 1) then team B (2, 3)
         if (sm.s[k].row != r || sm.s[k].human) continue;
-        uint32_t row = sm.w + 0xB8 + 4 + 0x6C * (uint32_t)r;
+        uint32_t row = sm_row(sm.w, r);
         if (!psp_l32(row + 0x44) || !psp_l32(row + 0x4C)) continue;
         int v = (int)psp_l32(row + 0x50), lo = mz.train ? -1 : 0;
         mz.crow[mz.ncpu] = r; mz.cteam[mz.ncpu] = sm.s[k].team; mz.lv[mz.ncpu] = v < lo ? lo : v > 4 ? 4 : v; mz.ncpu++;
@@ -827,7 +838,7 @@ static void mz_input(Ctx& c) {
         mz.adir = L ? -1 : 1; mz.at = sm_now;
         mpm_sfx(c, 1, q.kind == 3 ? 4 : 3);
     } else if (ok && t == 1) {   // only a map moves on, from the stage tab
-        for (int i = 0; i < mz.ncpu; i++) psp_s32(sm.w + 0xB8 + 4 + 0x6C * (uint32_t)mz.crow[i] + 0x50, (uint32_t)mz.lv[i]);
+        for (int i = 0; i < mz.ncpu; i++) psp_s32(sm_row(sm.w, mz.crow[i]) + 0x50, (uint32_t)mz.lv[i]);
         mpm_sfx(c, 1, 6);
         if (mz_zoom_on()) mz.xt = sm_now;
         else { mz.on = false; mz.done = true; mc = McState(); mc.t0 = sm_now; mc.lock = 3; }
@@ -916,36 +927,9 @@ static void mc_input(Ctx& c) {
     sm_input0(c, mc.k);
     if (d.st == SM_DONE && st0 != SM_DONE) { int nx = mc_next(mc.k); if (nx >= 0) mc_set(nx, 1); }
 }
-static void sm_netprobe(uint32_t o, uint32_t w) {   // step 10 measurement: the select screens that are not 24_18 / 48_30 (net 56_38)
-    if (!sm_gp(w)) return;
-    uint32_t vt = psp_l32(w + 0x40);
-    if (vt == 0x08A905F8u || vt == 0x08A83C50u) return;
-    static uint32_t lw = 0; static int nw = 0, nl = 0;
-    static int lst[8] = {-9, -9, -9, -9, -9, -9, -9, -9}; static uint32_t lo[8] = {};
-    uint32_t m = psp_l32(0x08A7EA50u), net = psp_l32(0x08A78A28u);
-    if (w != lw && nw < 4) {
-        lw = w; nw++;
-        printf("sel81: red: pantalla 0x%08X vtable 0x%08X (registro 0x%08X, retorno 0x%08X), escena %d, fase de red %d, modo %d\n", w, vt, psp_l32(vt + 0xA4), psp_l32(vt + 0xCC),
-               sm_gp(m) ? (int)psp_l32(m + 0x10) : -1, sm_gp(net) ? (int)psp_l32(net + 0x2950) : -1, (int)psp_l32(0x08B48A20u + 8));
-        for (uint32_t i = 0x280; i < 0x2E0; i += 4) { uint32_t q = psp_l32(w + i); if (sm_gp(q)) printf("sel81: red:   +0x%03X = 0x%08X (vtable 0x%08X)\n", i, q, psp_l32(q + 0x40)); }
-        for (uint32_t i = 0x200; i < 0x400; i += 4) if (psp_l32(w + i) == o) printf("sel81: red:   cursor 0x%08X en +0x%03X\n", o, i);
-    }
-    int k = -1;
-    for (int i = 0; i < 8 && k < 0; i++) if (lo[i] == o) k = i;
-    for (int i = 0; i < 8 && k < 0; i++) if (!lo[i]) { lo[i] = o; k = i; }
-    if (k < 0) return;
-    int st = (int)psp_l32(o + 0x78);
-    if (st != lst[k] && nl < 80) {
-        lst[k] = st; nl++;
-        uint32_t pi = psp_l32(o + 0x80) & 3, hb = 0;
-        for (int j = 0; j < 4; j++) hb |= psp_l32(0x08B4E990u + 0x58u * (uint32_t)j + 0xC) & 0xFC000000u;
-        printf("sel81: red: cursor %d (0x%08X) estado %d, siguiente %d, mando %d (+0x84 %d), datos 0x%08X, bits altos de los mandos 0x%08X, vblank %u\n", k, o, st, (int)psp_l32(o + 0x7C), (int)pi,
-               (int)psp_l32(o + 0x84), psp_l32(o + 0x68), hb, psp_l32(0x08A78E14u));
-    }
-}
+static bool sm_menu_live() { return (sm.on && mc.go < 0) || (mz.on && mz.xt < 0); }
 static void sm_cursor(Ctx& c, void (*orig)(Ctx&)) {
     uint32_t o = c.r[4], w = psp_l32(o + 0x12C);
-    sm_netprobe(o, w);
     int st = (int)psp_l32(o + 0x78);
     if (sm.on && (w != sm.w || !sm_gp(w))) sm.on = false;
     if (sm.on && st >= 1 && st <= 5) {
@@ -954,7 +938,7 @@ static void sm_cursor(Ctx& c, void (*orig)(Ctx&)) {
         if (o == sm.drv) {
             if (sm.hide > 0) {   // the game's character pages leave (0x089D161C) but the grid, whose draw becomes the port's select
                 sm.hide--;
-                for (int i = 1; i < 6; i++) { uint32_t q = psp_l32(sm.w + 0x84 + 4 * i); if (sm_gp(q) && (int)psp_l32(q + 0x48) != -1 && (int)psp_l32(q + 0x48) != 2) mpm_call(c, 0x089D161Cu, q); }
+                for (int i = 1; i < 6; i++) { uint32_t q = sm_page(sm.w, SP_GRID + i); if (sm_gp(q) && (int)psp_l32(q + 0x48) != -1 && (int)psp_l32(q + 0x48) != 2) mpm_call(c, 0x089D161Cu, q); }
             }
             if (sm_style() == 2) { mc_input(c); if (sm_probe_on()) sm_probe(o); return; }
             int k0 = -1;
@@ -972,13 +956,13 @@ static void sm_cursor(Ctx& c, void (*orig)(Ctx&)) {
     if (!sm.on && mp_cursor(c)) { if (sm_probe_on()) sm_probe(o); return; }
     orig(c);
     if (sm_probe_on()) sm_probe(o);
-    if (sm_gp(w) && !sm.on && o == psp_l32(w + 0x70)) {
+    if (sm_gp(w) && !sm.on && o == sm_cu(w, 0)) {
         int rows[2][2], cnt[2];
         sm_mask(w, sm_new() && sm_vt_ok(w) && sm_rows(w, rows, cnt));
     }
     if (!sm_gp(w) || sm.on || !sm_new() || !sm_vt_ok(w)) return;
     if (sm.w != w) { sm.w = w; sm.drv = 0; sm.last = -1; sm.ret = false; }
-    uint32_t mc = sm.drv ? sm.drv : psp_l32(w + 0x70);
+    uint32_t mc = sm.drv ? sm.drv : sm_cu(w, 0);
     int now = (int)psp_l32(o + 0x78);
     if (o == mc) {
         if (sm.last >= 6 && now == 5) sm.ret = true;
@@ -987,7 +971,7 @@ static void sm_cursor(Ctx& c, void (*orig)(Ctx&)) {
         if (now == 5 && sm.ret) {   // back from the stage select: the character page of J1's row opens again
             uint32_t vt = psp_l32(w + 0x40);
             int r = -1;
-            for (int q = 0; q < 4 && r < 0; q++) if (psp_l32(w + 0xB8 + 4 + 0x6C * q + 0x44)) r = q;
+            for (int q = 0; q < 4 && r < 0; q++) if (psp_l32(sm_row(w, q) + 0x44)) r = q;
             if (lmp_cfg_on && lmp_cfg_n > 0) r = lmp_cfg_slot[0];
             psp_s32(o + 0x8C + 4 * 5, (uint32_t)(r < 0 ? 0 : r));
             printf("sel81: atras desde la seleccion de mapa: abre la fila %d\n", r);
@@ -1052,11 +1036,13 @@ static void sm_worker() {
         if (ok) { e.px.swap(px); e.w = w; e.h = h; e.st = 2; } else e.st = 4;
     }
 }
+static bool sm_menu_live();
 static bool sm_upload(SmImg& e) {
     int W = 1, H = 1;
     while (W < e.w) W <<= 1;
     while (H < e.h) H <<= 1;
     e.t.a = psp_alloc_try((uint32_t)(W * H * 4));   // no room now: the image stays decoded and is tried again
+    if (!e.t.a && sm_menu_live()) { bh_menu_free(); e.t.a = psp_alloc_try((uint32_t)(W * H * 4)); }   // the last battle's HUD holds the pool
     if (!e.t.a) { static int logs = 0; if (logs++ < 12) printf("sel81: sin sitio para una textura de %d KB, se reintenta\n", W * H * 4 / 1024); return false; }
     e.t.w = W; e.t.h = H; e.t.ow = e.w; e.t.oh = e.h;
     memset(psp_p(e.t.a), 0, (size_t)W * H * 4);
@@ -1979,7 +1965,7 @@ static void mz_draw(const Ctx& c) {
         if (Y1 > YB) { v1 *= (YB - Y0) / (Y1 - Y0); Y1 = YB; }
         bh_quad(p, 0, (float)p->ow, 0, v1, X0, X1, Y0, Y1, col);
     };
-    sm_white();   // asked early: the glow of the exit needs it loaded
+    if (const BhTex* wt = sm_white()) { bh_begin(); bh_quad(wt, 0, 8, 0, 8, 0, 480, 0, YB, 0xFF000000u); bh_end(); }   // the page is ours down to the button bar (drawn before the page): nothing of earlier frames under the art's soft alpha
     mz_scis(true);
     bh_begin();
     auto cover = [&](int mm, float al, float zm) {   // the map in the circle (centre 376,108, radius 207): its render, cropped
@@ -2139,7 +2125,10 @@ static void mc_draw(const Ctx& c, float xa = -1) {   // xa >= 0: the battle star
     int n = forms ? cl.n : sm_cells(), cur = forms ? d.form : d.pos, rows = (n + MC_C - 1) / MC_C;
     int want = std::max(0, std::min(cur / MC_C - MC_R / 2, rows - MC_R));
     if (forms) want = 0;
-    if (cur / MC_C < mc.top || cur / MC_C >= mc.top + MC_R || forms) mc.top = want;
+    if (forms) mc.top = want;
+    else if (cur / MC_C < mc.top) mc.top = cur / MC_C;   // TTT: one row revealed at a time, the cursor stays on the edge row
+    else if (cur / MC_C >= mc.top + MC_R) mc.top = cur / MC_C - MC_R + 1;
+    mc.top = std::max(0, std::min(mc.top, rows - MC_R));
     mc.ftop += (mc.top - mc.ftop) * 0.35f;
     if (fabsf(mc.ftop - mc.top) < 0.01f) mc.ftop = (float)mc.top;
     float ga = d.st == SM_GRID || forms ? 1 : 0.55f;
@@ -2247,8 +2236,8 @@ static void mc_hold(const Ctx& c) {   // Start held: the last 3D frame zooms to 
     if (logs++ < 1) printf("sel81: sparking: inicio de batalla, %s\n", p3 ? "zoom al rostro sobre el ultimo cuadro 3D" : "sin 3D (negro)");
 }
 static bool sm_draw(const Ctx& c) {
-    if (sm_masked && !sm.on && sm_gp(sm.w) && c.r[4] == psp_l32(sm.w + 0x84)) { if (sm_style() == 2) mc_hold(c); return true; }   // grid page: nothing until the port's menu starts
-    if (!sm.on || c.r[4] != psp_l32(sm.w + 0x84)) return false;
+    if (sm_masked && !sm.on && sm_gp(sm.w) && c.r[4] == sm_page(sm.w, SP_GRID)) { if (sm_style() == 2) mc_hold(c); return true; }   // grid page: nothing until the port's menu starts
+    if (!sm.on || c.r[4] != sm_page(sm.w, SP_GRID)) return false;
     sm_frame++;
     sm_seen = psp_l32(0x08A78E14u);
     static uint32_t lvb = 0;
@@ -2265,7 +2254,7 @@ static bool sm_draw(const Ctx& c) {
     sm_d3 = d3;
     if (d3) bh_w(0x00, 0xF30000u);
     bh_begin();
-    if (const BhTex* t = d3 ? nullptr : sm_map((int)psp_l32(sm.w + 0xB8 + 0x214))) {   // the map's big render behind, down to the button bar
+    if (const BhTex* t = d3 ? nullptr : sm_map((int)psp_l32(mp_blk()))) {   // the map's big render behind, down to the button bar
         float a = (float)t->ow / t->oh, sa = 480.0f / SM_BAR, u0 = 0, u1 = (float)t->ow, v0 = 0, v1 = (float)t->oh;
         if (a > sa) { float cw = t->oh * sa; u0 = (t->ow - cw) / 2; u1 = u0 + cw; } else { float chh = t->ow / sa; v0 = (t->oh - chh) / 2; v1 = v0 + chh; }
         bh_quad(t, u0, u1, v0, v1, 0, 480, 0, SM_BAR);
@@ -2278,7 +2267,7 @@ static bool sm_draw(const Ctx& c) {
 }
 // the stage page's draw (0x08A05634, page W+0x9C) becomes the map phase while the BT3 style owns the menu
 static bool mp_stage_draw(const Ctx& c) {
-    if (!mp_enabled() || !sm_masked || !sm.w || c.r[4] != psp_l32(sm.w + 0x9C) || psp_l32(c.r[4] + 0x40) != 0x08A73A10u) return false;
+    if (!mp_enabled() || !sm_masked || !sm.w || c.r[4] != sm_page(sm.w, SP_STAGE) || psp_l32(c.r[4] + 0x40) != 0x08A73A10u) return false;
     if (sm_style() == 2) { mc_hold(c); return true; }   // Sparking: the map was chosen in its own select, the BT3 map phase is never drawn (its first frame took the scene away)
     if (!mp.on && !mp.leave && sm_gp(sm.drv)) { int nx = (int)psp_l32(sm.drv + 0x7C); if (nx >= 7 && nx <= 11) mp_open(c, sm.drv); }
     if (mp.vis) mp_draw(c);

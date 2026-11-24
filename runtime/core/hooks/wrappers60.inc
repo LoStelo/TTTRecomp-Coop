@@ -881,7 +881,7 @@ static void wat_wrap(Ctx& c, void (*orig)(Ctx&)) {
             float b0 = -(a01 * a22 - a02 * a21) / det, b1 = (a00 * a22 - a02 * a20) / det, b2 = -(a00 * a21 - a01 * a20) / det;
             psp_wat_cam[0] = b0; psp_wat_cam[1] = b1; psp_wat_cam[2] = b2;
             psp_wat_cam[3] = -(m[12] * b0 + m[13] * b1 + m[14] * b2);
-            psp_wat_cam[4] = 1.0f; psp_wat_cam[5] += 1.0f;
+            psp_wat_cam[4] = 1.0f; if (!cv.on) psp_wat_cam[5] += 1.0f;   // the counter marks a battle frame (screen effects); a menu 3D view drawn with the camera left by the last battle is not one
         }
     }
     orig(c);
