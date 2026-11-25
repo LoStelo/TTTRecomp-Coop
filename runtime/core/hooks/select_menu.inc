@@ -88,7 +88,7 @@ static void sm_probe(uint32_t o) {
 // the port writes the records (data base + 0x1B4 + 0x18*row) (+0 cell id, +4 menu number, +8 form, +0xC colour); the stage select opens through the page
 // callback (W vtable +0xC8, state 5, value 4). Supported: free battle of one player (48_30) and local (24_18), one fighter per team
 enum { SM_GRID, SM_FORM, SM_COLOR, SM_CUSTOM, SM_DONE };
-struct SmSide { int row = -1, pad = 0, st = SM_GRID, pos = 0, form = 0, col = 0, dmg = 0, foc = 0, cus = 0, team = 0, cm = -1, rp = -1, rf = 0; bool human = false; };   // rp/rf: the fighter Random drew (BT3: drawn at the last confirm, never shown)
+struct SmSide { int row = -1, pad = 0, st = SM_GRID, pos = 0, form = 0, col = 0, dmg = 0, foc = 0, cus = 0, team = 0, cm = -1, rp = -1, rf = 0, drv = -1; bool human = false; };   // rp/rf: the fighter Random drew (BT3: drawn at the last confirm, never shown)
 // up to 4 slots (rows); seq = more than 2: one slot picks at a time in ord (his design 93.5); vis = the slot each side of the screen shows
 struct SmMenu { bool on = false, ret = false, seq = false; uint32_t w = 0, drv = 0; int last = -1, shown = 0, logs = 0, hide = 0, n = 0, act = -1, ord[4] = {0, 1, 2, 3}, vis[2] = {0, 1}; SmSide s[4]; };
 static SmMenu sm;
@@ -96,7 +96,8 @@ static SmMenu sm;
 // keep their cursor frozen in states 1..4 on every machine and their choice arrives as command 3, applied everywhere at the same
 // lockstep frame through the state 4 callback (ready byte + room), as a customize confirm; from the room on the game runs as is
 struct SnCmd { int k, t; uint8_t d[8]; };
-struct SnState { bool on = false, sent = false, room = false, cus = true, com = false, hide = false, drawn = false, map = false, msent = false, mdone = false, d1 = false, mph = false, ex = false; uint32_t w = 0, f = 0, hv = 0; float ext = 0; std::chrono::steady_clock::time_point t0; int me = -1, mapv = 0, mtry = 0, lk = 0, exy = 1, sty[4] = {-1, -1, -1, -1}, logs = 0, ls[4][4] = {}; std::vector<SnCmd> q; };
+static uint32_t sn_xw = 0;   // the select the local player left
+struct SnState { bool on = false, sent = false, room = false, cus = true, com = false, hide = false, drawn = false, map = false, msent = false, mdone = false, d1 = false, mph = false, ex = false, gone = false; uint32_t w = 0, f = 0, hv = 0; float ext = 0; std::chrono::steady_clock::time_point t0; int me = -1, mapv = 0, mtry = 0, lk = 0, exy = 1, csent = 0, sty[4] = {-1, -1, -1, -1}, logs = 0, ls[4][8] = {}; std::vector<SnCmd> q; };
 static SnState sn;
 static bool sn_wr = false;
 static bool pl_net();
@@ -271,7 +272,8 @@ static int sm_prev0(int k) {
     for (int j = k - 1; j >= 0; j--) if (sm.s[j].pad == 0) return j;
     return -1;
 }
-static int sm_cur() { for (int i = 0; i < sm.n; i++) if (sm.s[sm.ord[i]].st != SM_DONE) return sm.ord[i]; return -1; }
+static bool sn_mine(int k) { return !(sn.on && sm.w == sn.w) || sm.s[k].drv == sn.me; }   // net: the local human and the COM rows he chooses for
+static int sm_cur() { for (int i = 0; i < sm.n; i++) if (sn_mine(sm.ord[i]) && sm.s[sm.ord[i]].st != SM_DONE) return sm.ord[i]; return -1; }
 static bool sm_act(int k) { return sm.seq ? k == sm_cur() : sm_turn(k); }
 static int sm_prev(int k) {
     if (!sm.seq) return sm_prev0(k);
@@ -389,7 +391,7 @@ static void sm_input0(Ctx& c, int k) {
             else d.st = cl->n > 1 ? SM_FORM : SM_COLOR;
             if (d.st == SM_COLOR) sm_col_enter(c, d);
             mpm_sfx(c, 1, 6); sm_write(c, k); sm_log(k, "confirma");
-        } else if (bk && sn.on) { mpm_sfx(c, 1, 0); sn.ex = true; sn.exy = 1; sn.ext = sm_now; }   // net: the exit question, as the original
+        } else if (bk && sn.on) { int j = sm_prev(k); mpm_sfx(c, 1, 0); if (j >= 0 && sn_mine(j)) { sm.s[j].st = sm_back_st(sm.s[j]); sm_show(j); sm_log(j, "vuelve"); } else { sn.ex = true; sn.exy = 1; sn.ext = sm_now; } }   // net: back to my previous slot, else the exit question
         else if (bk) {
             int j = sm_prev(k);
             if (j >= 0 && (sm.seq || d.pad == 0)) { mpm_sfx(c, 1, 0); sm.s[j].st = sm_back_st(sm.s[j]); sm_show(j); sm_write(c, j); sm_log(j, "vuelve"); }
@@ -451,6 +453,7 @@ static bool sm_rows(uint32_t w, int rows[2][2], int* cnt) {   // active rows per
         if (cnt[t] < 2) rows[t][cnt[t]] = r;
         cnt[t]++;
     }
+    if (sn.on && sn.w == w) return cnt[0] <= 2 && cnt[1] <= 2 && cnt[0] + cnt[1] >= 1;
     return cnt[0] >= 1 && cnt[0] <= 2 && cnt[1] >= 1 && cnt[1] <= 2;
 }
 // the game's select pages stay alive but draw nothing while the port's menu owns the screen (also their in/out animations): each page
@@ -494,24 +497,41 @@ static bool sm_begin(uint32_t w, uint32_t o) {
     int n = 0, sl[2][2];
     for (int t = 0; t < 2; t++) for (int i = 0; i < cnt[t]; i++) {
         SmSide& d = sm.s[n];
-        int r = rows[t][i], pl = sn.on && sn.w == w ? r : lmp_cfg_on ? mpm_row_player(r) : (n == 0 ? 0 : -1);   // net: row r reads pad r
+        bool net = sn.on && sn.w == w;
+        int r = rows[t][i], pl = net ? (psp_l32(sm_row(w, r) + 0x4C) ? -1 : r) : lmp_cfg_on ? mpm_row_player(r) : (n == 0 ? 0 : -1);   // net: row r reads pad r
         if (d.row != r || !sm.ret) d = SmSide();
         d.row = r; d.team = t; d.human = pl >= 0; d.pad = pl >= 0 ? pl : 0;
+        if (net) {   // a COM row: the human of its team chooses for it, else the host (as J1 in local)
+            d.drv = r;
+            if (!d.human) { d.drv = 0; for (int j = 0; j < cnt[t]; j++) if (!psp_l32(sm_row(w, rows[t][j]) + 0x4C)) { d.drv = rows[t][j]; break; } }
+            d.pad = d.drv;
+        }
         uint32_t rec = sm_rec(r);
         if (!sm.ret) { uint32_t cell = psp_l32(rec); d.pos = cell == 99 ? 0 : sm_pos_of_cell(cell); d.st = SM_GRID; }
         else d.st = SM_DONE;
         sl[t][i] = n++;
     }
-    sm.n = n; sm.seq = n > 2 && !(sn.on && sn.w == w);   // net: each machine drives only its own row
+    sm.n = n; sm.seq = n > 2 || (sn.on && sn.w == w);   // net: each machine drives its own row, then its COM rows (sm_cur skips the others)
     // order: J1, then its partner when human (same reel), else J1, COM1, partner, COM2 (93.5)
     int q = 0;
     if (cnt[0] == 2 && sm.s[sl[0][1]].human) { sm.ord[q++] = sl[0][0]; sm.ord[q++] = sl[0][1]; for (int i = 0; i < cnt[1]; i++) sm.ord[q++] = sl[1][i]; }
     else for (int i = 0; i < 2; i++) for (int t = 0; t < 2; t++) if (i < cnt[t]) sm.ord[q++] = sl[t][i];
+    if (sn.on && sn.w == w) {   // net: the local human first, then his COM rows (his team first), then the rest
+        int me = sn.me, k0 = -1; q = 0;
+        for (int k = 0; k < n; k++) if (sm.s[k].row == me) k0 = k;
+        int tm = k0 >= 0 ? sm.s[k0].team : 0;
+        if (k0 >= 0) sm.ord[q++] = k0;
+        for (int pass = 0; pass < 3; pass++) for (int k = 0; k < n; k++) {
+            if (k == k0) continue;
+            bool mine = sm.s[k].drv == me, same = sm.s[k].team == tm;
+            if ((pass == 0 && mine && same) || (pass == 1 && mine && !same) || (pass == 2 && !mine)) sm.ord[q++] = k;
+        }
+    }
     if (sm.ret) {
         if (sm.seq) sm.s[sm.ord[n - 1]].st = sm_back_st(sm.s[sm.ord[n - 1]]);
         else for (int k = 1; k >= 0; k--) if (sm.s[k].pad == 0 || sm.s[k].human) { sm.s[k].st = sm_back_st(sm.s[k]); if (sm.s[k].pad == 0) break; }
         for (int t = 0; t < 2; t++) for (int i = 0; i < n; i++) if (sm.s[sm.ord[i]].team == t) sm.vis[t] = sm.ord[i];
-    } else for (int t = 0; t < 2; t++) sm.vis[t] = sl[t][0];
+    } else for (int t = 0; t < 2; t++) sm.vis[t] = cnt[t] ? sl[t][0] : -1;   // net: a team of COMs has no side
     sm.act = sm.seq ? sm_cur() : -1;
     for (int k = 0; k < n; k++) {
         SmAnim& a = sm_an[k];
@@ -883,7 +903,7 @@ static const int MC_C = 6, MC_R = 5;
 static int mc_next(int from) {
     int i0 = 0;
     for (int i = 0; i < sm.n; i++) if (sm.ord[i] == from) i0 = i + 1;
-    for (int j = 0; j < sm.n; j++) { int k = sm.ord[(i0 + j) % sm.n]; if (sm.s[k].st != SM_DONE) return k; }
+    for (int j = 0; j < sm.n; j++) { int k = sm.ord[(i0 + j) % sm.n]; if (sn_mine(k) && sm.s[k].st != SM_DONE) return k; }
     return -1;
 }
 static void mc_set(int k, int dir) {
@@ -911,7 +931,7 @@ static void mc_input(Ctx& c) {
     if (mc.k < 0 || mc.k >= sm.n) { int k = mc_next(-1); mc_set(k < 0 ? sm.ord[0] : k, 0); }
     uint32_t p0 = 0x08B4E990u, raw0 = psp_l32(p0 + 0x14), held0 = psp_l32(p0 + 0x2C);
     SmSide& d = sm.s[mc.k];
-    uint32_t pad = 0x08B4E990u + 0x58u * (uint32_t)(d.human ? d.pad : 0), rep = psp_l32(pad + 0x34), edge = psp_l32(pad + 0x30);
+    uint32_t pad = 0x08B4E990u + 0x58u * (uint32_t)(d.human || sn.on ? d.pad : 0), rep = psp_l32(pad + 0x34), edge = psp_l32(pad + 0x30);
     if (mc.lock) {   // the key that ended the last choice must be gone first
         uint32_t km = psp_l32(0x08A793D4u) | psp_l32(0x08A793D0u);
         if (--mc.lock > 0 || ((psp_l32(pad + 0x2C) | edge) & km)) { mc.lock = std::max(mc.lock, 1); return; }
@@ -952,7 +972,7 @@ static void mc_input(Ctx& c) {
             } else d.st = cl.n > 1 ? SM_FORM : SM_COLOR;
             if (d.st == SM_COLOR) sm_col_enter(c, d);
             mpm_sfx(c, 1, 6); sm_write(c, mc.k); sm_log(mc.k, "confirma");
-        } else if (bk && sn.on) { mpm_sfx(c, 1, 0); sn.ex = true; sn.exy = 1; sn.ext = sm_now; }
+        } else if (bk && sn.on) { int j = sm_prev(mc.k); mpm_sfx(c, 1, 0); if (j >= 0 && sn_mine(j)) { sm.s[j].st = sm_back_st(sm.s[j]); sm_log(j, "vuelve"); } else { sn.ex = true; sn.exy = 1; sn.ext = sm_now; } }
         else if (bk && !(d.human && d.pad != 0)) { mpm_sfx(c, 1, 0); mz.on = true; mz.lock = 3; mz.t0 = sm_now; printf("sel81: sparking: atras, vuelve a la seleccion de mapas\n"); }
         return;
     }
@@ -965,13 +985,17 @@ static bool sm_menu_live() { return (sm.on && mc.go < 0) || (mz.on && mz.xt < 0)
 // ---- net select 56_38 (sn_*): the local row in the port's menu, every row's choice applied by command on every machine
 static int sn_side(int row) { for (int k = 0; k < sm.n; k++) if (sm.s[k].row == row) return k; return -1; }
 static int sn_team() { int k = sn_side(sn.me); return k >= 0 ? sm.s[k].team : -1; }
-static bool sn_hid(int tm) { return sn.on && sm.w == sn.w && sn.me >= 0 && tm != sn_team(); }   // net: the rival team is never shown before the battle
+static bool sn_hid(int tm) {   // net: a team with none of my sides is never shown before the battle
+    if (!(sn.on && sm.w == sn.w && sn.me >= 0)) return false;
+    for (int k = 0; k < sm.n; k++) if (sm.s[k].team == tm && sm.s[k].drv == sn.me) return false;
+    return true;
+}
 static std::string sn_wait_txt(int l) {
     bool rival = false;
     for (int r = 0; r < 4; r++) {
         uint32_t q = sm_cu(sn.w, r);
         int qn = sm_gp(q) ? (int)psp_l32(q + 0x7C) : -1;
-        if (r != sn.me && psp_l32(sm_row(sn.w, r) + 0x44) && qn >= 1 && qn <= 4) rival = true;
+        if (r != sn.me && psp_l32(sm_row(sn.w, r) + 0x44) && !psp_l32(sm_row(sn.w, r) + 0x4C) && qn >= 1 && qn <= 4) rival = true;
     }
     return rival ? (l ? "Esperando al rival" : "Waiting for the rival") : sn.me != 0 ? (l ? "Esperando al anfitrión" : "Waiting for the host") : (l ? "Esperando" : "Waiting");
 }
@@ -979,15 +1003,17 @@ static void sm_net_cmd(int k, int type, const uint8_t* d, uint32_t f) {   // fro
     if (!sn.on || k < 0 || k > 3) return;
     if (type == 2) { sn.sty[k] = d[0] == 1 || d[0] == 2 ? d[0] : 0; printf("sel81: red: el jugador %d usa el menu %s (cuadro %u)\n", k + 1, sn.sty[k] == 2 ? "Sparking" : sn.sty[k] == 1 ? "BT3" : "original", f); return; }
     if (type == 3 || type == 4 || type == 5) { SnCmd m{}; m.k = k; m.t = type; memcpy(m.d, d, 7); m.d[7] = 0; sn.q.push_back(m); }
+    if (type == 6 && d[0] < 4 && psp_l32(sm_row(sn.w, d[0]) + 0x4C)) { SnCmd m{}; m.k = d[0]; m.t = 3; memcpy(m.d, d + 1, 7); m.d[7] = 0; sn.q.push_back(m); }   // a COM row's choice, from the player who chooses for it
 }
 static void sn_end(const char* why, uint32_t w = 0) {
     if (!sn.on) return;
     if (sm.on && sm.w == sn.w) sm.on = false;
-    if (w && w == sn.w && sm_masked) sm_mask(w, false);
+    if (w && w == sn.w && sm_masked && w != sn_xw) sm_mask(w, false);   // a select the player left keeps its pages hidden while it fades out
     sn.on = false; sn.q.clear();
     printf("sel81: red: seleccion por comandos terminada (%s)\n", why);
 }
 static void sn_begin(Ctx& c, uint32_t w, uint32_t drv) {
+    if (sm_masked) { if (sm.w == w) sm_mask(w, false); else sm_masked = false; }   // a session the lockstep ended without sn_end (the other player left)
     sn = SnState(); sn.on = true; sn.w = w; sm.w = w; sn.t0 = std::chrono::steady_clock::now();
     int rows[2][2], cnt[2], act = 0;
     bool fit = sm_rows(w, rows, cnt);
@@ -995,14 +1021,15 @@ static void sn_begin(Ctx& c, uint32_t w, uint32_t drv) {
         uint32_t q = sm_cu(w, r), row = sm_row(w, r);
         if (sm_gp(q) && psp_l32(q + 0x80) == psp_l32(q + 0x84)) sn.me = r;
         if (psp_l32(row + 0x44)) { act |= 1 << r; if (psp_l32(row + 0x4C)) sn.com = true; }
+        if (sm_gp(q)) printf("sel81: red: inicio fila %d: activa %d, com %d, nivel %d, equipo +0x40 %d, cursor 0x%08X mando %d/%d/%d\n", r, (int)psp_l32(row + 0x44), (int)psp_l32(row + 0x4C), (int)psp_l32(row + 0x50), (int)psp_l32(row + 0x40), q, (int)psp_l32(q + 0x80), (int)psp_l32(q + 0x84), (int)psp_l32(q + 0x88));
     }
-    for (int r = 0; r < 4; r++) if (!(act >> r & 1)) sn.sty[r] = 0;   // empty rows: never held
+    for (int r = 0; r < 4; r++) if (!(act >> r & 1) || psp_l32(sm_row(w, r) + 0x4C)) sn.sty[r] = 0;   // empty and COM rows: never held
     uint32_t rm = mpm_call(c, 0x088118ACu, psp_l32(0x08A78A28u));   // the room (0x08811A58): +0x1D3 customize allowed
     sn.cus = !sm_gp(rm) || psp_l8(rm + 0x1D3) != 0;
-    int ls = sm_new() && fit && !sn.com && sn.me >= 0 ? sm_style() : 0;
-    if (sn.com || !fit) for (int r = 0; r < 4; r++) sn.sty[r] = 0;   // the same rows on every machine: all keep the original menu
+    int ls = sm_new() && fit && sn.me >= 0 ? sm_style() : 0;
+    if (!fit) for (int r = 0; r < 4; r++) sn.sty[r] = 0;   // the same rows on every machine: all keep the original menu
     else { uint8_t d[1] = {(uint8_t)ls}; nc_send(2, d); }
-    printf("sel81: red: seleccion de personajes, fila local %d, filas 0x%X, personalizar %s, menu local %s%s\n", sn.me, act, sn.cus ? "si" : "no", ls == 2 ? "Sparking" : ls == 1 ? "BT3" : "original", sn.com ? " (sala con COM: original)" : !fit ? " (equipos no soportados: original)" : "");
+    printf("sel81: red: seleccion de personajes, fila local %d, filas 0x%X, personalizar %s, menu local %s%s\n", sn.me, act, sn.cus ? "si" : "no", ls == 2 ? "Sparking" : ls == 1 ? "BT3" : "original", sn.com && fit ? " (filas COM: las deja el juego)" : !fit ? " (equipos no soportados: original)" : "");
     if (!ls) return;
     sm.ret = false;
     if (!sm_begin(w, drv)) return;
@@ -1070,12 +1097,13 @@ static void sn_apply(Ctx& c, const SnCmd& m) {
 static void sn_exit(Ctx& c, int r) {   // the original back + "yes" (0x08AB4F68, 0x08AB6FD4 phase 3): cursor -1 everywhere; the player himself leaves the room
     uint32_t w = sn.w, q = sm_cu(w, r);
     if (sm_gp(q)) psp_s32(q + 0x7C, 0xFFFFFFFFu);
-    printf("sel81: red: el jugador %d sale de la sala (cuadro %u)\n", r + 1, sn.f);
+    printf("sel81: red: el jugador %d sale de la sala (cuadro %u, local %d, salida W+0x310 %d)\n", r + 1, sn.f, sn.me, (int)psp_l32(w + 0x310));
     if (r != sn.me) return;
+    sn_xw = w;
     for (uint32_t o : {0x2A8u, 0x2ACu, 0x2B0u}) { uint32_t g = psp_l32(w + o); if (sm_gp(g)) mpm_call(c, 0x089D161Cu, g); }
     psp_s8(w + 0x31C + 8, 1);   // timer paused
     psp_s32(w + 0x310, 1);   // exit code read by [vt] 0x08AB3960
-    sn_end("salida de la sala", w);
+    sn.ex = false; sn.gone = true;   // the port's menu stays on screen, without input, until the select closes
     mpm_call(c, 0x089D161Cu, w);
 }
 static void sn_ex_input(Ctx& c, const SmSide& d) {   // local only; "yes" goes as command 5
@@ -1089,7 +1117,7 @@ static void sn_ex_input(Ctx& c, const SmSide& d) {   // local only; "yes" goes a
         mpm_sfx(c, 1, 6);
         uint8_t m[1] = {0};
         nc_send(5, m);
-        sn.sent = true; sn.room = false;
+        sn.gone = true;
         printf("sel81: red: salida de la sala enviada (cuadro %u)\n", sn.f);
     }
 }
@@ -1097,10 +1125,11 @@ static void sn_log_rows(uint32_t w) {
     for (int r = 0; r < 4; r++) {
         uint32_t q = sm_cu(w, r);
         if (!sm_gp(q)) continue;
-        int v[4] = {(int)psp_l32(q + 0x78), (int)psp_l32(q + 0x7C), (int)psp_l32(w + 0x2F8 + 4 * r), (int)psp_l8(w + 0x308 + r)};
+        uint32_t row = sm_row(w, r);
+        int v[8] = {(int)psp_l32(q + 0x78), (int)psp_l32(q + 0x7C), (int)psp_l32(w + 0x2F8 + 4 * r), (int)psp_l8(w + 0x308 + r), (int)psp_l32(q + 0x80), (int)psp_l32(q + 0x88), (int)psp_l32(row + 0x44), (int)psp_l32(row + 0x4C)};
         if (!memcmp(v, sn.ls[r], sizeof v)) continue;
         memcpy(sn.ls[r], v, sizeof v);
-        if (sn.logs++ < 150) printf("sel81: red: fila %d estado %d (siguiente %d), fase %d, lista %d, cuadro %u\n", r, v[0], v[1], v[2], v[3], sn.f);
+        if (sn.logs++ < 400) printf("sel81: red: fila %d estado %d (siguiente %d), fase %d, lista %d, mando %d/%d, activa %d, com %d, cuadro %u\n", r, v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7], sn.f);
     }
 }
 static void sn_leave(Ctx& c, uint32_t w) {   // host: the game's stage select takes the screen (the port's map select comes later)
@@ -1110,19 +1139,34 @@ static void sn_leave(Ctx& c, uint32_t w) {   // host: the game's stage select ta
     if (sm_gp(g) && (int)psp_l32(g + 0x48) != -1) mpm_call(c, 0x089D161Cu, g);
     printf("sel81: red: el anfitrion pasa a la seleccion de escenario del juego (cuadro %u)\n", sn.f);
 }
+static void sn_send_all(bool room) {   // my COM rows first (once), then my own row: the game starts the room when the humans are ready
+    for (int i = 0; i <= sm.n; i++) {
+        int k = i < sm.n ? sm.ord[i] : sn_side(sn.me);
+        if (k < 0 || !sn_mine(k) || sm.s[k].st != SM_DONE) continue;
+        SmSide& d = sm.s[k];
+        bool com = !d.human;
+        if (com != (i < sm.n) || (com && (sn.csent >> d.row & 1))) continue;
+        bool rd = sm_random(d.pos) && d.rp >= 0;   // Random is drawn here: the other machines get the fighter
+        int pos = rd ? d.rp : d.pos, f = rd ? d.rf : d.form;
+        uint8_t m[8] = {(uint8_t)d.row, (uint8_t)(pos >> 8 & 15), (uint8_t)(pos >> 4 & 15), (uint8_t)(pos & 15), (uint8_t)(f & 15), (uint8_t)(rd ? 0 : d.col & 15), (uint8_t)(rd ? 0 : d.dmg & 15), (uint8_t)(sn.cus ? d.cus & 3 : 0)};
+        if (com) { nc_send(6, m); sn.csent |= 1 << d.row; }
+        else nc_send(3, m + 1);
+        printf("sel81: red: eleccion enviada en el cuadro %u: fila %d (%s), casilla %d, forma %d, color %d, danado %d, personalizar %d\n", sn.f, d.row, com ? "COM" : "local", pos, f, m[5], m[6], m[7]);
+    }
+    sn.sent = true; sn.room = room;
+}
 static void sn_frame(Ctx& c, uint32_t w, uint32_t drv) {   // once per lockstep frame, from the dispatch of row 0's cursor
     int d0 = (int)psp_l32(drv + 0x78), n0 = (int)psp_l32(drv + 0x7C);
     if (sn.on && sn.w == w && n0 == 0) sn_end("vuelta a la pantalla de equipos", w);
-    if (!sn.on || sn.w != w) { if (d0 == 1 && n0 == 1) sn_begin(c, w, drv); if (!sn.on || sn.w != w) return; }
+    if (!sn.on || sn.w != w) { if (d0 == 1 && n0 == 1 && w != sn_xw) sn_begin(c, w, drv); if (!sn.on || sn.w != w) return; }
     sn.f++;
     std::vector<SnCmd> cq;
     cq.swap(sn.q);
     for (const SnCmd& m : cq) { if (!sn.on) break; if (m.t == 4) sn_apply_map(m); else if (m.t == 5) sn_exit(c, m.k); else sn_apply(c, m); }
-    if (!sn.on || sn.w != w) return;
+    if (!sn.on || sn.w != w || sn.gone) return;
     sn_stage(c, w);
     sn_log_rows(w);
     if (sn.f == 600) for (int r = 0; r < 4; r++) if (sn.sty[r] < 0) printf("aviso: red: el jugador %d no anuncio su menu (version distinta?)\n", r + 1);
-    if (sm.on && sm.w == w && sn.me >= 0) { int k = sn_side(sn.me); if (k >= 0) mc.k = k; }   // the slot is always the local row (the map select resets mc)
     if (sn.mph) {   // BT3 host: his map phase at the stage page, the map goes by command
         mz_help_sync(c);
         int hn = (int)psp_l32(sm_cu(w, 0) + 0x7C);
@@ -1134,8 +1178,16 @@ static void sn_frame(Ctx& c, uint32_t w, uint32_t drv) {   // once per lockstep 
         else if (mp.on && !mp.xk) mp_input(c);
         return;
     }
-    if (!sm.on || sm.w != w || sn.me < 0 || mc.k < 0 || mc.k >= sm.n) return;
+    int own = sm.on && sm.w == w && sn.me >= 0 ? sn_side(sn.me) : -1;
+    if (own < 0) return;
+    {   // the active slot: mine until done, then each of my COM rows (the map select resets mc)
+        int k = sm_cur();
+        if (k < 0) k = own;
+        if (k != mc.k) { if (sm_style() == 2 && mc.k >= 0 && mc.k < sm.n) mc_set(k, 1); else { mc.k = k; sm_show(k); } sn.lk = 3; }
+        if (sm_style() == 1) sm_handover();
+    }
     SmSide& d = sm.s[mc.k];
+    SmSide& me = sm.s[own];
     int qn = (int)psp_l32(sm_cu(w, sn.me) + 0x7C);
     bool port = qn >= 1 && qn <= 4;
     mz_help_sync(c);
@@ -1151,10 +1203,23 @@ static void sn_frame(Ctx& c, uint32_t w, uint32_t drv) {   // once per lockstep 
     }
     if (sn.sent) {
         if (!port) sn.room = true;
-        else if (sn.room) { SmSide o = d; sn.sent = sn.room = false; d.st = sm_back_st(d); mc.lock = 3; sn.lk = 3; if (sm_style() == 1) sm_ev(mc.k, o, false); printf("sel81: red: vuelve de la sala a elegir (cuadro %u)\n", sn.f); }
+        else if (sn.room) { SmSide o = me; sn.sent = sn.room = false; me.st = sm_back_st(me); mc.lock = 3; sn.lk = 3; if (sm_style() == 1) sm_ev(own, o, false); printf("sel81: red: vuelve de la sala a elegir (cuadro %u)\n", sn.f); }
         return;
     }
-    if (!port) { sn.ex = false; SmSide o = d; d.st = SM_DONE; if (sm_style() == 1) sm_ev(mc.k, o, false); sn.sent = sn.room = true; printf("sel81: red: el juego cerro la eleccion local (estado %d, cuadro %u)\n", qn, sn.f); return; }   // time up
+    if (!port) {   // time up: every slot of mine as it is
+        sn.ex = false;
+        for (int k = 0; k < sm.n; k++) {
+            SmSide& e = sm.s[k];
+            if (!sn_mine(k) || e.st == SM_DONE) continue;
+            SmSide o = e;
+            if (sm_random(e.pos) && e.rp < 0) sm_rdraw(e, sm_cells());
+            e.st = SM_DONE;
+            if (sm_style() == 1) sm_ev(k, o, false);
+        }
+        printf("sel81: red: el juego cerro la eleccion local (estado %d, cuadro %u)\n", qn, sn.f);
+        sn_send_all(true);
+        return;
+    }
     if (sn.ex) { sn_ex_input(c, d); return; }
     if (sm_style() == 2) mc_input(c);
     else {
@@ -1162,13 +1227,8 @@ static void sn_frame(Ctx& c, uint32_t w, uint32_t drv) {   // once per lockstep 
         if (sn.lk && (--sn.lk > 0 || ((psp_l32(pad + 0x2C) | psp_l32(pad + 0x30)) & km))) sn.lk = std::max(sn.lk, 1);   // the key that ended the last step must be gone first
         else sm_input(c, mc.k);
     }
-    if (d.st != SM_DONE) return;
-    bool rd = sm_random(d.pos) && d.rp >= 0;   // Random is drawn here: the other machines get the fighter
-    int pos = rd ? d.rp : d.pos, f = rd ? d.rf : d.form;
-    uint8_t m[7] = {(uint8_t)(pos >> 8 & 15), (uint8_t)(pos >> 4 & 15), (uint8_t)(pos & 15), (uint8_t)(f & 15), (uint8_t)(rd ? 0 : d.col & 15), (uint8_t)(rd ? 0 : d.dmg & 15), (uint8_t)(sn.cus ? d.cus & 3 : 0)};
-    nc_send(3, m);
-    sn.sent = true; sn.room = false;
-    printf("sel81: red: eleccion local enviada en el cuadro %u: casilla %d, forma %d, color %d, danado %d, personalizar %d\n", sn.f, pos, f, m[4], m[5], m[6]);
+    if (sm_cur() >= 0) return;
+    sn_send_all(false);
 }
 static void sn_cursor(Ctx& c, void (*orig)(Ctx&)) {
     uint32_t o = c.r[4], w = psp_l32(o + 0x12C);
@@ -2427,10 +2487,12 @@ static void mc_draw(const Ctx& c, float xa = -1) {   // xa >= 0: the battle star
     // the slots of the battle, the active one raised
     for (int i = 0; i < sm.n; i++) {
         int k = sm.ord[i];
-        if (sn.on && k != mc.k) continue;   // net: the rival's slot is never shown
+        if (!sn_mine(k)) continue;   // net: only my slots (mine and my COM rows)
         const SmSide& s2 = sm.s[k];
         bool on = k == mc.k, chosen = s2.st != SM_GRID || on;
-        float x = 14 + 44.0f * (sn.on ? 0 : i), y = 9 - (on ? 1.5f * sm_cl((t - mc.kt) / 6) : 0);
+        int vi = 0;
+        for (int j = 0; j < i; j++) if (sn_mine(sm.ord[j])) vi++;
+        float x = 14 + 44.0f * vi, y = 9 - (on ? 1.5f * sm_cl((t - mc.kt) / 6) : 0);
         if (chosen) {
             int m = mc_menu(s2);
             if (m >= 0) sm_at(mc_mid(m), x + 3, y + 2, 34, 24, sm_a(a * (s2.st == SM_DONE || on ? 1 : 0.6f)));
@@ -2534,7 +2596,7 @@ static void mc_draw(const Ctx& c, float xa = -1) {   // xa >= 0: the battle star
     }
     if (sn.on && !ex) {   // net: the game's time limit, and the wait once the choice is sent
         sn_clock(a, 214, 30);
-        if (sn.sent) {
+        if (sn.sent && !sn.gone) {
             std::string wt = sn_wait_txt(l);
             uint32_t P = sm_a(a * (0.75f + 0.25f * sinf(t / 30 * TAU / 2)));
             sm_at(mz_piece("start_pill"), 180, 228, 120, 16, P);
@@ -2608,10 +2670,10 @@ static bool sm_draw(const Ctx& c) {
     if (const BhTex* wt = d3 ? nullptr : sm_white()) bh_quad(wt, 0, 8, 0, 8, 239, 241, 0, SM_BAR, 0xFF000000u);   // dividing line between the sides
     for (int sd = 0; sd < 2; sd++) if (!sn_hid(sd)) sm_side_draw(c, sm.vis[sd]);
     if (sn.on && sn.me >= 0) {   // net: the rival's half holds the game's time limit and the wait
-        bool t0 = sn_team() == 0;   // the corner of the rival's empty reel: bottom right for team A, top left for team B
-        float cy = t0 ? SM_BAR - 25 : 6;
-        sn_clock_bt3(t0 ? 416 : 6, cy, 1);
-        if (sn.sent) sn_wait_bt3(t0 ? 252 : 68, cy, 1);
+        bool t0 = sn_team() == 0, both = !sn_hid(0) && !sn_hid(1);   // the corner of the rival's empty reel: bottom right for team A, top left for team B
+        float cy = both ? 112 : t0 ? SM_BAR - 25 : 6;   // both reels mine (the host choosing a COM team): on the dividing line
+        sn_clock_bt3(both ? 211 : t0 ? 416 : 6, cy, 1);
+        if (sn.sent && !sn.gone) sn_wait_bt3(both ? 160 : t0 ? 252 : 68, both ? cy + 22 : cy, 1);
         sn_ex_draw(true);
     }
     bh_end();
