@@ -96,7 +96,7 @@ static SmMenu sm;
 // keep their cursor frozen in states 1..4 on every machine and their choice arrives as command 3, applied everywhere at the same
 // lockstep frame through the state 4 callback (ready byte + room), as a customize confirm; from the room on the game runs as is
 struct SnCmd { int k, t; uint8_t d[8]; };
-struct SnState { bool on = false, sent = false, room = false, cus = true, com = false, hide = false, drawn = false, map = false, msent = false, mdone = false, d1 = false, mph = false; uint32_t w = 0, f = 0, hv = 0; std::chrono::steady_clock::time_point t0; int me = -1, mapv = 0, mtry = 0, lk = 0, sty[4] = {-1, -1, -1, -1}, logs = 0, ls[4][4] = {}; std::vector<SnCmd> q; };
+struct SnState { bool on = false, sent = false, room = false, cus = true, com = false, hide = false, drawn = false, map = false, msent = false, mdone = false, d1 = false, mph = false, ex = false; uint32_t w = 0, f = 0, hv = 0; float ext = 0; std::chrono::steady_clock::time_point t0; int me = -1, mapv = 0, mtry = 0, lk = 0, exy = 1, sty[4] = {-1, -1, -1, -1}, logs = 0, ls[4][4] = {}; std::vector<SnCmd> q; };
 static SnState sn;
 static bool sn_wr = false;
 static bool pl_net();
@@ -104,6 +104,7 @@ static void nc_send(int type, const uint8_t* d);
 static void sn_map_send(int m, int song, int tsel, int sz0, int sz1);
 static void sn_clock(float a, float cx = 456, float cy = 20);
 static bool sn_hid(int tm);
+static void sn_clock_bt3(float x0, float y0, float a);
 static int sm_voice_k = -1;   // slot whose character voice plays (scene3d.inc: lip sync)
 // BT3 movie timings (PZS3US1 file 0x1C1: side reels 23/24, plates 31/32, main 14), in 60 Hz frames since each event
 enum { SB_NONE, SB_COL_IN, SB_COL_OUT, SB_SWAP, SB_SWAP_BACK, SB_CUS_OK, SB_CUS_IN, SB_CUS_OUT };
@@ -388,7 +389,8 @@ static void sm_input0(Ctx& c, int k) {
             else d.st = cl->n > 1 ? SM_FORM : SM_COLOR;
             if (d.st == SM_COLOR) sm_col_enter(c, d);
             mpm_sfx(c, 1, 6); sm_write(c, k); sm_log(k, "confirma");
-        } else if (bk && !sn.on) {
+        } else if (bk && sn.on) { mpm_sfx(c, 1, 0); sn.ex = true; sn.exy = 1; sn.ext = sm_now; }   // net: the exit question, as the original
+        else if (bk) {
             int j = sm_prev(k);
             if (j >= 0 && (sm.seq || d.pad == 0)) { mpm_sfx(c, 1, 0); sm.s[j].st = sm_back_st(sm.s[j]); sm_show(j); sm_write(c, j); sm_log(j, "vuelve"); }
             else if (j < 0 && (sm.seq || k == 0 || d.pad == 0)) { mpm_sfx(c, 1, 0); if (sm_style() == 2) { mz.on = true; mz.lock = 3; mz.t0 = sm_now; } else sm_back_out(c); }   // modern: back to its map select
@@ -754,10 +756,15 @@ static const float MZ_XN = 40.0f, MZ_PX = 160.0f + 320.0f * 10.0f / 15.0f, MZ_PY
 static bool mz_zoom_on() { static int k = -1; if (k < 0) { const char* e = getenv("TTT_MZ_ZOOM"); k = e && *e == '0' ? 0 : 1; } return k != 0; }
 static uint32_t mz_hl = 0, mz_hpg = 0, mz_hbar = 0;
 static int mz_hst = -1;
-static bool mz_help_want() { return sm_style() == 2 && sm.on && mz.on; }
+static bool mz_help_want() { return (sm_style() == 2 && sm.on && mz.on) || (sn.mph && mp.on && !mp.xk); }
 static void mz_help_set(const Ctx& c, uint32_t bar) {   // the map select's own bar: Confirm and Back
-    if (!mz_hl) { mz_hl = psp_reserve(24); static const uint32_t L[2][2] = {{6, 1}, {5, 0}}; for (int i = 0; i < 2; i++) { psp_s32(mz_hl + 12 * i, L[i][0]); psp_s32(mz_hl + 12 * i + 4, L[i][1]); psp_s32(mz_hl + 12 * i + 8, 0x3F800000u); } }
-    mpm_call(c, 0x08A11398u, bar, 2, mz_hl, 0);
+    if (!mz_hl) {   // Sparking: Confirm, Back; BT3 host in net: Confirm, Random, Square "Time and senzu" (no Back)
+        mz_hl = psp_reserve(60);
+        static const uint32_t L[5][2] = {{6, 1}, {5, 0}, {6, 1}, {4, 7}, {7, 10}};
+        for (int i = 0; i < 5; i++) { psp_s32(mz_hl + 12 * i, L[i][0]); psp_s32(mz_hl + 12 * i + 4, L[i][1]); psp_s32(mz_hl + 12 * i + 8, 0x3F800000u); }
+    }
+    if (sn.mph) mpm_call(c, 0x08A11398u, bar, 3, mz_hl + 24, 0);
+    else mpm_call(c, 0x08A11398u, bar, 2, mz_hl, 0);
 }
 static bool mz_help(const Ctx& c) {   // grid page help entry 0x089FA64C (page, bar)
     mz_hpg = c.r[4]; mz_hbar = c.r[5];
@@ -945,7 +952,8 @@ static void mc_input(Ctx& c) {
             } else d.st = cl.n > 1 ? SM_FORM : SM_COLOR;
             if (d.st == SM_COLOR) sm_col_enter(c, d);
             mpm_sfx(c, 1, 6); sm_write(c, mc.k); sm_log(mc.k, "confirma");
-        } else if (bk && !(d.human && d.pad != 0) && !sn.on) { mpm_sfx(c, 1, 0); mz.on = true; mz.lock = 3; mz.t0 = sm_now; printf("sel81: sparking: atras, vuelve a la seleccion de mapas\n"); }
+        } else if (bk && sn.on) { mpm_sfx(c, 1, 0); sn.ex = true; sn.exy = 1; sn.ext = sm_now; }
+        else if (bk && !(d.human && d.pad != 0)) { mpm_sfx(c, 1, 0); mz.on = true; mz.lock = 3; mz.t0 = sm_now; printf("sel81: sparking: atras, vuelve a la seleccion de mapas\n"); }
         return;
     }
     int st0 = d.st;
@@ -970,7 +978,7 @@ static std::string sn_wait_txt(int l) {
 static void sm_net_cmd(int k, int type, const uint8_t* d, uint32_t f) {   // from nc_apply, inside the lockstep pad read
     if (!sn.on || k < 0 || k > 3) return;
     if (type == 2) { sn.sty[k] = d[0] == 1 || d[0] == 2 ? d[0] : 0; printf("sel81: red: el jugador %d usa el menu %s (cuadro %u)\n", k + 1, sn.sty[k] == 2 ? "Sparking" : sn.sty[k] == 1 ? "BT3" : "original", f); return; }
-    if (type == 3 || type == 4) { SnCmd m{}; m.k = k; m.t = type; memcpy(m.d, d, 7); m.d[7] = 0; sn.q.push_back(m); }
+    if (type == 3 || type == 4 || type == 5) { SnCmd m{}; m.k = k; m.t = type; memcpy(m.d, d, 7); m.d[7] = 0; sn.q.push_back(m); }
 }
 static void sn_end(const char* why, uint32_t w = 0) {
     if (!sn.on) return;
@@ -1059,6 +1067,32 @@ static void sn_apply(Ctx& c, const SnCmd& m) {
     const RosterCell& cl = sm_cell(pos);
     printf("sel81: red: fila %d lista por comando en el cuadro %u: menu %d, forma %d, color %d, danado %d, personalizar %d, estado siguiente %d\n", r, sn.f, cl.ids[s.form], s.form, s.col, s.dmg, s.cus, (int)psp_l32(q + 0x7C));
 }
+static void sn_exit(Ctx& c, int r) {   // the original back + "yes" (0x08AB4F68, 0x08AB6FD4 phase 3): cursor -1 everywhere; the player himself leaves the room
+    uint32_t w = sn.w, q = sm_cu(w, r);
+    if (sm_gp(q)) psp_s32(q + 0x7C, 0xFFFFFFFFu);
+    printf("sel81: red: el jugador %d sale de la sala (cuadro %u)\n", r + 1, sn.f);
+    if (r != sn.me) return;
+    for (uint32_t o : {0x2A8u, 0x2ACu, 0x2B0u}) { uint32_t g = psp_l32(w + o); if (sm_gp(g)) mpm_call(c, 0x089D161Cu, g); }
+    psp_s8(w + 0x31C + 8, 1);   // timer paused
+    psp_s32(w + 0x310, 1);   // exit code read by [vt] 0x08AB3960
+    sn_end("salida de la sala", w);
+    mpm_call(c, 0x089D161Cu, w);
+}
+static void sn_ex_input(Ctx& c, const SmSide& d) {   // local only; "yes" goes as command 5
+    uint32_t pad = 0x08B4E990u + 0x58u * (uint32_t)d.pad, edge = psp_l32(pad + 0x30), rep = psp_l32(pad + 0x34);
+    if (sm_now - sn.ext < 3) return;
+    if (rep & 0xF) { sn.exy ^= 1; mpm_sfx(c, 2, 5); }
+    else if (edge & psp_l32(0x08A793D0u)) { sn.ex = false; mpm_sfx(c, 1, 0); sn.lk = mc.lock = 3; }
+    else if (edge & psp_l32(0x08A793D4u)) {
+        sn.ex = false; sn.lk = mc.lock = 3;
+        if (sn.exy) { mpm_sfx(c, 1, 0); return; }
+        mpm_sfx(c, 1, 6);
+        uint8_t m[1] = {0};
+        nc_send(5, m);
+        sn.sent = true; sn.room = false;
+        printf("sel81: red: salida de la sala enviada (cuadro %u)\n", sn.f);
+    }
+}
 static void sn_log_rows(uint32_t w) {
     for (int r = 0; r < 4; r++) {
         uint32_t q = sm_cu(w, r);
@@ -1081,17 +1115,21 @@ static void sn_frame(Ctx& c, uint32_t w, uint32_t drv) {   // once per lockstep 
     if (sn.on && sn.w == w && n0 == 0) sn_end("vuelta a la pantalla de equipos", w);
     if (!sn.on || sn.w != w) { if (d0 == 1 && n0 == 1) sn_begin(c, w, drv); if (!sn.on || sn.w != w) return; }
     sn.f++;
-    for (const SnCmd& m : sn.q) { if (m.t == 4) sn_apply_map(m); else sn_apply(c, m); }
-    sn.q.clear();
+    std::vector<SnCmd> cq;
+    cq.swap(sn.q);
+    for (const SnCmd& m : cq) { if (!sn.on) break; if (m.t == 4) sn_apply_map(m); else if (m.t == 5) sn_exit(c, m.k); else sn_apply(c, m); }
+    if (!sn.on || sn.w != w) return;
     sn_stage(c, w);
     sn_log_rows(w);
     if (sn.f == 600) for (int r = 0; r < 4; r++) if (sn.sty[r] < 0) printf("aviso: red: el jugador %d no anuncio su menu (version distinta?)\n", r + 1);
     if (sm.on && sm.w == w && sn.me >= 0) { int k = sn_side(sn.me); if (k >= 0) mc.k = k; }   // the slot is always the local row (the map select resets mc)
     if (sn.mph) {   // BT3 host: his map phase at the stage page, the map goes by command
+        mz_help_sync(c);
         int hn = (int)psp_l32(sm_cu(w, 0) + 0x7C);
         if (hn < 7 || hn > 11) {
             if (mp.on && !sn.msent) { int b = (int)psp_l32(mp_blk()); mp.bgp = -1; mp.bg = b; mp.fade = 1; mp.go = b; mp.xk = MP_X_VS; mp.xt = sm_now; printf("sel81: red: tiempo agotado en la fase de mapa (estado %d, cuadro %u), mapa %d\n", hn, sn.f, b); }
             mp.on = false; sn.mph = false;
+            mz_help_sync(c);
         }
         else if (mp.on && !mp.xk) mp_input(c);
         return;
@@ -1116,7 +1154,8 @@ static void sn_frame(Ctx& c, uint32_t w, uint32_t drv) {   // once per lockstep 
         else if (sn.room) { SmSide o = d; sn.sent = sn.room = false; d.st = sm_back_st(d); mc.lock = 3; sn.lk = 3; if (sm_style() == 1) sm_ev(mc.k, o, false); printf("sel81: red: vuelve de la sala a elegir (cuadro %u)\n", sn.f); }
         return;
     }
-    if (!port) { SmSide o = d; d.st = SM_DONE; if (sm_style() == 1) sm_ev(mc.k, o, false); sn.sent = sn.room = true; printf("sel81: red: el juego cerro la eleccion local (estado %d, cuadro %u)\n", qn, sn.f); return; }   // time up
+    if (!port) { sn.ex = false; SmSide o = d; d.st = SM_DONE; if (sm_style() == 1) sm_ev(mc.k, o, false); sn.sent = sn.room = true; printf("sel81: red: el juego cerro la eleccion local (estado %d, cuadro %u)\n", qn, sn.f); return; }   // time up
+    if (sn.ex) { sn_ex_input(c, d); return; }
     if (sm_style() == 2) mc_input(c);
     else {
         uint32_t pad = 0x08B4E990u + 0x58u * (uint32_t)d.pad, km = psp_l32(0x08A793D4u) | psp_l32(0x08A793D0u);
@@ -2112,7 +2151,7 @@ static void mp_draw(const Ctx& c) {
             bh_quad(vl, u0, u1, v0, v1, 240 - w * sx / 2, 240 + w * sx / 2, vy - h * sy / 2, vy + h * sy / 2, sm_a(va));
         }
     }
-    if (::sn.on && !mp.xk) sn_clock(1);
+    if (::sn.on && !mp.xk) sn_clock_bt3(416, 8, 1);
     bh_end();
     mp_replay = true;   // the title over everything but the button bar
     for (uint32_t t : mp.title) { Ctx c2 = c; c2.r[4] = t; c2.r[31] = 0; psp_call(c2, 0x089D1B94u); }
@@ -2325,6 +2364,48 @@ static int mc_menu(const SmSide& d) {   // the fighter a slot shows: Random -1
     const RosterCell& cl = sm_cell(d.pos);
     return cl.ids[d.form < cl.n ? d.form : 0];
 }
+static void sn_clock_bt3(float x0, float y0, float a) {   // net, BT3 style: only the seconds in the name font
+    uint32_t tm = sn.w + 0x31C, ty = sm_gp(sn.w) ? psp_l32(tm) : 0;
+    if ((ty != 2 && ty != 3) || psp_l8(tm + 8)) return;
+    int fr = std::max(0, (int)psp_l32(tm + 4)), s = (fr + 59) / 60;
+    bool lo = s <= 10;
+    float p = lo && (fr % 60) >= 30 ? 0.55f : 1;   // the last 10 s: red, blinking
+    sm_text_at(sm_text(std::to_string(s), 0, 52, 18, 2), x0 + 2, y0 + 1, 52, 18, sm_a(a * p, lo ? 0x3C3CFFu : 0xFFFFFFu));
+}
+static void sn_wait_bt3(float x0, float y0, float a) {
+    uint32_t P = sm_a(a * (0.75f + 0.25f * sinf(sm_now / 30 * 3.1416f)));
+    sm_at(sm_piece("color_row"), x0, y0, 160, 20, P);
+    sm_text_at(sm_text(sn_wait_txt(sm_lang()), 3, 150, 14, 1), x0 + 5, y0 + 3, 150, 14, P);
+}
+static void sn_ex_draw(bool bt3) {   // net: the exit question over the local menu (text 206 of the original, the port's look)
+    if (!sn.ex) return;
+    int l = sm_lang();
+    float a = sm_cl((sm_now - sn.ext) / 8), TAU = 6.2832f;
+    if (const BhTex* wt = sm_white()) bh_quad(wt, 0, 8, 0, 8, 0, 480, 0, 272, sm_a(a * 0.55f, 0));
+    const char* q = l ? "¿Salir de la sala?" : "Leave the room?";
+    const char* yn[2] = {l ? "Sí" : "Yes", "No"};
+    if (bt3) {
+        sm_at(sm_piece("color_box"), 150, 104, 180, 64, sm_a(a * 0xD8 / 255.0f));
+        sm_text_at(sm_text(q, 3, 160, 16, 1), 160, 112, 160, 16, sm_a(a, 0x00F0FFu));
+        for (int i = 0; i < 2; i++) {
+            bool on = sn.exy == i;
+            float x = 160 + 82 * i;
+            sm_at(sm_piece(on ? "color_row_on" : "color_row"), x, 138, 78, 20, sm_a(a));
+            sm_text_at(sm_text(yn[i], 3, 70, 14, 1), x + 4, 141, 70, 14, sm_a(a));
+        }
+    } else {
+        uint32_t W = sm_a(a);
+        mc_nine(mz_piece("window"), 160, 108, 320, 160, 6, W);
+        mz_txt(q, 3, 168, 113, 144, 8, 1, sm_a(a, 0xFFD27A));
+        for (int i = 0; i < 2; i++) {
+            bool on = sn.exy == i;
+            float x = 167 + 75 * i;
+            sm_at(mz_piece("row"), x, 135, 71, 11, W);
+            if (on) sm_at(mz_piece("row_on"), x, 135, 71, 11, sm_a(a * (0.88f + 0.12f * sinf(sm_now / 20 * TAU / 2))));
+            mz_txt(yn[i], 3, x + 4, 136.5f, 63, 8, 1, W);
+        }
+    }
+}
 static void mc_draw(const Ctx& c, float xa = -1) {   // xa >= 0: the battle starts, only the menu fading over the hold's 3D
     static const float GX = 16.5f, GY = 72, PX = 35, PY = 25.5f, CW = 32, CH = 22.5f;
     static const uint32_t TC[2] = {0x9FD4FF, 0xFFB08A};
@@ -2452,13 +2533,14 @@ static void mc_draw(const Ctx& c, float xa = -1) {   // xa >= 0: the battle star
         mz_txt(l ? "Comenzar batalla" : "Start battle", 3, x0 + 20, y0 + 4, 94, 8, 1, P);
     }
     if (sn.on && !ex) {   // net: the game's time limit, and the wait once the choice is sent
-        sn_clock(a);
+        sn_clock(a, 214, 30);
         if (sn.sent) {
             std::string wt = sn_wait_txt(l);
             uint32_t P = sm_a(a * (0.75f + 0.25f * sinf(t / 30 * TAU / 2)));
             sm_at(mz_piece("start_pill"), 180, 228, 120, 16, P);
             mz_txt(wt, 3, 186, 232, 108, 8, 1, P);
         }
+        sn_ex_draw(false);
     }
     if (mc.glow && !ex) {   // the glow of the map's zoom opens the select
         float g = 1 - sm_cl((t - mc.t0) / 44);
@@ -2526,13 +2608,11 @@ static bool sm_draw(const Ctx& c) {
     if (const BhTex* wt = d3 ? nullptr : sm_white()) bh_quad(wt, 0, 8, 0, 8, 239, 241, 0, SM_BAR, 0xFF000000u);   // dividing line between the sides
     for (int sd = 0; sd < 2; sd++) if (!sn_hid(sd)) sm_side_draw(c, sm.vis[sd]);
     if (sn.on && sn.me >= 0) {   // net: the rival's half holds the game's time limit and the wait
-        float hx = sn_team() == 0 ? 360.0f : 120.0f, TAU = 6.2832f;
-        sn_clock(1, hx, 96);
-        if (sn.sent) {
-            uint32_t P = sm_a(0.75f + 0.25f * sinf(sm_now / 30 * TAU / 2));
-            sm_at(mz_piece("start_pill"), hx - 60, 116, 120, 16, P);
-            mz_txt(sn_wait_txt(sm_lang()), 3, hx - 54, 120, 108, 8, 1, P);
-        }
+        bool t0 = sn_team() == 0;   // the corner of the rival's empty reel: bottom right for team A, top left for team B
+        float cy = t0 ? SM_BAR - 25 : 6;
+        sn_clock_bt3(t0 ? 416 : 6, cy, 1);
+        if (sn.sent) sn_wait_bt3(t0 ? 252 : 68, cy, 1);
+        sn_ex_draw(true);
     }
     bh_end();
     return true;

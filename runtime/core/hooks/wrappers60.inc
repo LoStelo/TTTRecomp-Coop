@@ -516,7 +516,7 @@ static bool pl_net() { return ld_on; }
 // item 81 step 10: port commands inside the lockstep input. Bits 26..31 of the buttons are no PSP button: each own entry carries one
 // nibble (bit 31 first nibble of a message, bit 30 valid, 26..29 data); they are taken out of raw pad k before 0x08819FA0 converts
 // it, the same lockstep frame on every machine, so the commands are applied in step everywhere
-static const int NC_LEN[16] = {0, 4, 1, 7, 7};   // data nibbles after the type nibble (1 test counter, 2 select style, 3 select choice, 4 select map)
+static const int NC_LEN[16] = {0, 4, 1, 7, 7, 1};   // data nibbles after the type nibble (1 test counter, 2 select style, 3 select choice, 4 select map, 5 select exit)
 static std::deque<uint8_t> nc_out;   // 0x10 = first nibble
 static uint8_t nc_msg[4][24];
 static int nc_n[4] = {-1, -1, -1, -1};
@@ -559,7 +559,7 @@ static void nc_test_tick() {   // TTT_NET_CMD_TEST=1: a numbered test message ev
 static void nc_apply(int k, int type, const uint8_t* d) {
     static int logs = 0;
     if (type == 1 && logs++ < 60) printf("net: comando de prueba %d del jugador %d aplicado en el cuadro %u\n", d[0] << 12 | d[1] << 8 | d[2] << 4 | d[3], k + 1, ld_cur);
-    if (type >= 2 && type <= 4) sm_net_cmd(k, type, d, ld_cur);
+    if (type >= 2 && type <= 5) sm_net_cmd(k, type, d, ld_cur);
 }
 // 52b: a blast node lives its blast_params time after its hits and the attacker stays in the launch loop until the node's
 // destructor calls 0x08894ACC. Hits are counted on the victim side (0x0892424C, hit info +0x70 node, +0x74 attack); when
