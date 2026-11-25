@@ -249,6 +249,7 @@ static void sc_tick(const Ctx& c) {
     else if (s3d_enabled() && sc_ph != 2) {
         mem[0] = sm.vis[0]; mem[1] = sm.vis[1];
         if (sc_ph == 1 && mp.xk != MP_X_BACK) for (int tm = 0; tm < 2; tm++) { int ks[2]; if (sc_team(tm, ks) == 2) mem[2 + tm] = ks[0] == sm.vis[tm] ? ks[1] : ks[0]; }
+        for (int tm = 0; tm < 2; tm++) if (sn_hid(tm)) mem[tm] = mem[2 + tm] = -1;   // net: no rival models
     }
     for (int sd = 0; sd < SC_N; sd++) {
         ScSide& s = sc_s[sd];
