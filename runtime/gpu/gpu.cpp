@@ -49,7 +49,7 @@ static uint64_t frames_drawn = 0;
 static int ef_now = 0;   // inside the bars-behind packet (marker 0xEF)
 
 void psp_gpu_flush();
-void psp_gpu_flush_by(int reason);
+void psp_gpu_flush_by(int reason, int site = 0);
 void psp_window_texture(unsigned t, int tw, int th, int uw, int uh, void* fence);
 void psp_window_texture_mid(unsigned t, int mode);
 void psp_window_mid_stats(int* n, double* avg, double* mx);
@@ -2549,7 +2549,15 @@ static bool use_strips() {
 // real range written by the queued work, not the whole buffer
 static uint32_t sc_fb0 = 0xFFFFFFFFu, sc_fb1 = 0, sc_z0 = 0xFFFFFFFFu, sc_z1 = 0;
 
+// flushes by call site (TTT_BENCHMARK=2 or TTT_FLUSH_SITES=1): count, jobs, cycles; target changes: next draw on the same target, flushed target read later
+struct FsSite { int site; uint64_t n, jobs, cyc, back, rd; };
+static FsSite fs_tab[96]; static int fs_nt = 0, fs_pend = -1, fs_rdi = -1, fs_lines = 0; static uint32_t fs_last[3], fs_tgt[3], fs_r0, fs_r1; static uint64_t fs_fr = ~0ull, fs_nf = 0;
+static bool fs_on() { static int v = -1; if (v < 0) { const char* e = getenv("TTT_BENCHMARK"); const char* f = getenv("TTT_FLUSH_SITES"); v = (e && *e == '2') || (f && *f == '1'); } return v > 0; }
 static void note_target(const TexState& e, int y0, int y1) {
+    if (fs_on()) {
+        if (fs_pend >= 0) { if (e.f.dir == fs_tgt[0] && e.f.width == fs_tgt[1] && e.f.fmt == fs_tgt[2]) fs_tab[fs_pend].back++; fs_pend = -1; }
+        fs_last[0] = e.f.dir; fs_last[1] = e.f.width; fs_last[2] = e.f.fmt;
+    }
     if (is_twin(e.f.dir)) return;
     uint32_t bpp = e.f.fmt == 3 ? 4 : 2;
     uint32_t a = e.f.dir + (uint32_t)y0 * e.f.width * bpp;
@@ -2565,6 +2573,7 @@ static void note_target(const TexState& e, int y0, int y1) {
 }
 
 static bool hits_target(const Tex& t) {
+    if (fs_rdi >= 0) { if (sc_frame != fs_fr) fs_rdi = -1; else if (t.dir < fs_r1 && t.dir + (uint32_t)t.stride * t.h * bpp_tex(t.fmt) / 8 > fs_r0) { fs_tab[fs_rdi].rd++; fs_rdi = -1; } }
     if (!use_overlap()) return true;
     if (queue.empty()) return false;
     uint32_t tb = t.dir, tf_ = t.dir + (uint32_t)t.stride * t.h * bpp_tex(t.fmt) / 8;
@@ -2670,11 +2679,45 @@ static uint64_t gv_t[8];   // cycles: skinned 3D prims, other 3D prims, cel scen
 struct GvTime { uint64_t t0; int k; GvTime(int i) : t0(perf_clock()), k(i) {} ~GvTime() { if (k >= 0) gv_t[k] += perf_clock() - t0; } };
 #include "gpu/gpu_gl.h"
 
+static void fs_report() {
+    if (++fs_nf < 600) return;
+    if (fs_lines < 40 && fs_nt) {
+        fs_lines++;
+        int o[96]; for (int i = 0; i < fs_nt; i++) o[i] = i;
+        std::sort(o, o + fs_nt, [](int a, int b) { return fs_tab[a].n > fs_tab[b].n; });
+        std::string l; char b[160];
+        for (int k = 0; k < fs_nt && k < 12; k++) {
+            const FsSite& f = fs_tab[o[k]]; if (!f.n) break;
+            int s = f.site;
+            if (s >= 0x20000) snprintf(b, sizeof b, "motivo %d", s - 0x20001); else if (s >= 0x10000) snprintf(b, sizeof b, "reg 0x%02X", s & 0xFF); else snprintf(b, sizeof b, "linea %d", s);
+            l += b; snprintf(b, sizeof b, " %.2f/cuadro, %.0f trabajos, %.3f M ciclos", f.n / 600.0, (double)f.jobs / f.n, f.cyc / 600.0 / 1e6); l += b;
+            if (s >= 0x10000 && s < 0x20000) { snprintf(b, sizeof b, ", mismo destino despues %.0f%%, leido despues %.0f%%", 100.0 * f.back / f.n, 100.0 * f.rd / f.n); l += b; }
+            l += "; ";
+        }
+        printf("vaciados por sitio (600 cuadros): %s\n", l.c_str()); fflush(stdout);
+    }
+    for (int i = 0; i < fs_nt; i++) { int s = fs_tab[i].site; fs_tab[i] = FsSite{s, 0, 0, 0, 0, 0}; }
+    fs_nf = 0;
+}
+struct FsT {
+    int i = -1; uint64_t t0 = 0;
+    FsT(int site) {
+        if (!fs_on()) return;
+        if (sc_frame != fs_fr) { if (fs_fr != ~0ull) fs_report(); fs_fr = sc_frame; fs_pend = -1; fs_rdi = -1; }
+        for (int k = 0; k < fs_nt; k++) if (fs_tab[k].site == site) { i = k; break; }
+        if (i < 0) { if (fs_nt >= 96) return; i = fs_nt++; fs_tab[i] = FsSite{site, 0, 0, 0, 0, 0}; }
+        FsSite& f = fs_tab[i]; f.n++; f.jobs += queue.size();
+        if (site >= 0x10000 && site < 0x20000 && site != 0x100EA) { memcpy(fs_tgt, fs_last, sizeof fs_tgt); fs_pend = i; fs_rdi = i; fs_r0 = sc_fb0; fs_r1 = sc_fb1; }
+        t0 = perf_clock();
+    }
+    ~FsT() { if (i >= 0) fs_tab[i].cyc += perf_clock() - t0; }
+};
 static void gv_defer_run();
-void psp_gpu_flush_by(int reason) {
+void psp_gpu_flush_by(int reason, int site) {
     gv_defer_run();
     SProf sp_(3);
     if (queue.empty()) { states.clear(); st_copy.clear(); return; }
+    FsT fs_(site ? site : 0x20001 + reason);
     {   // frames with a burst of flushes: by what (destination, palette, texture, VRAM, vblank, other)
         static uint64_t ff = 0; static uint32_t fc[6]; static int fl = 0; static uint64_t ft[6], fnf = 0; static int fpl = 0;
         if (sc_frame != ff) {
@@ -5952,7 +5995,7 @@ static void scroll_draw(const LyBlk& b, uint32_t scr) {
         if (q.y > sz) q.y -= sz; else if (q.y < -sz) q.y += sz;
     }
     q.t = now; q.live = true;
-    psp_gpu_flush_by(PC_VDEST);
+    psp_gpu_flush_by(PC_VDEST, __LINE__);
     static GeKeep keep;
     keep.save();
     ly_state();
@@ -5969,7 +6012,7 @@ static void scroll_draw(const LyBlk& b, uint32_t scr) {
         vat += (24 * n + 63) & ~63u;
         tris += (int)n / 3;
     }
-    psp_gpu_flush_by(PC_VDEST);
+    psp_gpu_flush_by(PC_VDEST, __LINE__);
     keep.load();
     static int logs = 0;
     if (logs < 3) { logs++; printf("nubes: lamina BT3 dibujada, %d triangulos, desplazamiento (%.4f, %.4f)\n", tris, q.x, q.y); }
@@ -6143,7 +6186,7 @@ static void obj_draw(const char* where) {
     uint32_t ntex = b.u(12), tt = b.u(24), base = scr + LY_OBJ, vat = base + LY_TEXN, vend = scr + n;
     if (ntex > 32 || !b.ok(tt, 8 * (size_t)ntex)) return;
     int64_t now = (int64_t)(std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count() * 30.0);
-    psp_gpu_flush_by(PC_VDEST);
+    psp_gpu_flush_by(PC_VDEST, __LINE__);
     static GeKeep keep;
     keep.save();
     ly_map.load();
@@ -6172,7 +6215,7 @@ static void obj_draw(const char* where) {
         vat += (sz + 63) & ~63u;
         batches++;
     });
-    psp_gpu_flush_by(PC_VDEST);
+    psp_gpu_flush_by(PC_VDEST, __LINE__);
     keep.load();
     static int logs = 0;
     if (logs < 3) { logs++; printf("objetos: objetos animados BT3 dibujados %s, %d vertices en %d lotes\n", where, nv, batches); }
@@ -6377,7 +6420,7 @@ static void surf_draw(const LyBlk& b, uint32_t scr, uint32_t scr_end) {
         memcpy(psp_p(o), tmp, 72);
         at[r] = o;
     }
-    psp_gpu_flush_by(PC_VDEST);
+    psp_gpu_flush_by(PC_VDEST, __LINE__);
     static GeKeep keep;
     keep.save();
     ly_map.load();
@@ -6408,7 +6451,7 @@ static void surf_draw(const LyBlk& b, uint32_t scr, uint32_t scr_end) {
     }
     flush_run();
     ptcl_upto(0x7FFFFFFF);
-    psp_gpu_flush_by(PC_VDEST);
+    psp_gpu_flush_by(PC_VDEST, __LINE__);
     keep.load();
     static int logs = 0;
     if (logs < 3) { logs++; printf("agua: superficies BT3 dibujadas, %d triangulos de %u, camara (%.0f, %.0f, %.0f)\n", drawn, total, cam[0], cam[1], cam[2]); }
@@ -7066,13 +7109,13 @@ static void layer_after_objects() {   // F5: after the fighters (BT3: BtlObjDraw
     if (b.p && surf_on()) surf_draw(b, scr + LY_SURF, scr + LY_OBJ);
     ft(2);
     if (ly_pq_i < ly_pq.size()) {   // particles left (no surfaces, or surfaces not drawn)
-        psp_gpu_flush_by(PC_VDEST);
+        psp_gpu_flush_by(PC_VDEST, __LINE__);
         static GeKeep keep;
         keep.save();
         ly_map.load();
         ly_state();
         ptcl_upto(0x7FFFFFFF);
-        psp_gpu_flush_by(PC_VDEST);
+        psp_gpu_flush_by(PC_VDEST, __LINE__);
         keep.load();
     }
     ly_pq.clear(); ly_pq_i = 0;
@@ -7100,7 +7143,7 @@ static void psp_gpu_cmd_(int c, uint32_t arg) {
     switch (c) {
     case 0x9C: case 0x9D: case 0x9E: case 0x9F: case 0xD2:   // target change
     case 0xEA:                                               // block transfer
-        if (R[c] != arg) psp_gpu_flush_by(PC_VDEST);
+        if (R[c] != arg) psp_gpu_flush_by(PC_VDEST, 0x10000 | c);
         if (c == 0xEA) tsm_epoch++;
         R[c] = arg; return;
     case 0x00: {   // port markers around each fighter draw (cel_wrap): aura colour, intensity, fighter
@@ -7130,10 +7173,10 @@ static void psp_gpu_cmd_(int c, uint32_t arg) {
             memcpy(pnl_R, R, sizeof R);
             static int logs = 0;
             if (logs++ < 2) printf("gpu: panel 3D (%d, %d)-(%d, %d), escala %.3f\n", pnl_x0, pnl_y0, pnl_x1, pnl_y1, pnl_s);
-            if (m3_mode) { psp_gpu_flush_by(PC_VDEST); int ke = scale_int(); m3_r[0] = pnl_x0; m3_r[1] = pnl_y0; m3_r[2] = pnl_x1; m3_r[3] = pnl_y1; m3_e[0] = std::max(0, pnl_x0 - 8); m3_e[1] = std::max(0, pnl_y0 - 8); m3_e[2] = std::min(480, pnl_x1 + 8); m3_e[3] = std::min(272, pnl_y1 + 8); glr_m3d_pin(); glr_m3d_copy(0, m3_e[0] * ke, m3_e[1] * ke, m3_e[2] * ke, m3_e[3] * ke, false); m3_zclr = true; }
+            if (m3_mode) { psp_gpu_flush_by(PC_VDEST, __LINE__); int ke = scale_int(); m3_r[0] = pnl_x0; m3_r[1] = pnl_y0; m3_r[2] = pnl_x1; m3_r[3] = pnl_y1; m3_e[0] = std::max(0, pnl_x0 - 8); m3_e[1] = std::max(0, pnl_y0 - 8); m3_e[2] = std::min(480, pnl_x1 + 8); m3_e[3] = std::min(272, pnl_y1 + 8); glr_m3d_pin(); glr_m3d_copy(0, m3_e[0] * ke, m3_e[1] * ke, m3_e[2] * ke, m3_e[3] * ke, false); m3_zclr = true; }
         }
         else if (tag == 0xEE) {   // game room: model k into its row's render (clipped to the drawn part), hidden when that render was not drawn this frame
-            psp_gpu_flush_by(PC_VDEST);
+            psp_gpu_flush_by(PC_VDEST, __LINE__);
             int k = (int)(arg & 3);
             bool hid = (arg & 0x10) != 0;
             std::lock_guard<std::mutex> g(rm_mx);
@@ -7153,7 +7196,7 @@ static void psp_gpu_cmd_(int c, uint32_t arg) {
             }
         }
         else if (tag == 0xE9) {
-            rm_fit = false; rm_zoom = false; rm_show = false; pnl_face_age++; if (pnl_on && pnl_face[2] - pnl_face[0] >= 8.0f && pnl_face[3] - pnl_face[1] >= 8.0f) { memcpy(pnl_face_last, pnl_face, sizeof pnl_face); pnl_face_age = 0; } if (pnl_on) { psp_gpu_flush_by(PC_VDEST); memcpy(R, pnl_R, sizeof R); }
+            rm_fit = false; rm_zoom = false; rm_show = false; pnl_face_age++; if (pnl_on && pnl_face[2] - pnl_face[0] >= 8.0f && pnl_face[3] - pnl_face[1] >= 8.0f) { memcpy(pnl_face_last, pnl_face, sizeof pnl_face); pnl_face_age = 0; } if (pnl_on) { psp_gpu_flush_by(PC_VDEST, __LINE__); memcpy(R, pnl_R, sizeof R); }
             if (pnl_on && m3_mode) {
                 static int lg = 0;
                 if (pnl_np_last > 40 && pnl_np * 2 < pnl_np_last && lg++ < 40) printf("gpu: panel 3D casi vacio: %d primitivas (antes %d)\n", pnl_np, pnl_np_last);
@@ -7168,11 +7211,11 @@ static void psp_gpu_cmd_(int c, uint32_t arg) {
             }
             m3_mode = false; m3_zclr = false;
             pnl_on = false; pnl_hide = false; }
-        else if (tag == 0xEA) { psp_gpu_flush_by(PC_VDEST); pnl_hide = (arg & 1) != 0; }
+        else if (tag == 0xEA) { psp_gpu_flush_by(PC_VDEST, __LINE__); pnl_hide = (arg & 1) != 0; }
         else if (tag == 0xE0) m3_zoom = arg & 0xFFFF;
         else if (tag == 0xF4) { m3_mode = (arg & 1) != 0; if (!(arg & 1)) m3_have = false; }
         else if (tag == 0xF3) {   // the page: last frame's 3D where the map's render goes
-            psp_gpu_flush_by(PC_VDEST);
+            psp_gpu_flush_by(PC_VDEST, __LINE__);
             int ke = scale_int();
             static int logs = 0;
             int yl = m3_r[3] * ke;
@@ -7201,7 +7244,7 @@ static void psp_gpu_cmd_(int c, uint32_t arg) {
             if (!ok && lf++ < 40) printf("gpu: 3D no pegado: copia %s, destino %dx%d\n", m3_have ? "si" : "no", glr_current ? glr_current->w : 0, glr_current ? glr_current->h : 0);
         }
         else if (tag == 0xFC) {   // BT3 map phase (scene3d.inc): arg 0 the page's 2D map image is copied, arg 1 it goes under the panel's models
-            psp_gpu_flush_by(PC_VDEST);
+            psp_gpu_flush_by(PC_VDEST, __LINE__);
             int ke = scale_int();
             static int logs = 0;
             bool ok = true;
@@ -7218,7 +7261,7 @@ static void psp_gpu_cmd_(int c, uint32_t arg) {
         }
         else if (tag == 0xFD) {   // Sparking select: arg 1 keeps the page's scissor (the port's art goes to the bar), arg 0 gives it back
             static uint32_t s4 = 0, s5 = 0;
-            psp_gpu_flush_by(PC_VDEST);
+            psp_gpu_flush_by(PC_VDEST, __LINE__);
             if (arg & 1) { s4 = R[0xD4]; s5 = R[0xD5]; } else { R[0xD4] = s4; R[0xD5] = s5; }
         }
         else if (tag == 0xF9) sz_dbg = (int)(arg & 0xFF);
@@ -7226,14 +7269,15 @@ static void psp_gpu_cmd_(int c, uint32_t arg) {
         else if (tag == 0xFA) bf_side = (arg & 1) ? (int)((arg >> 1) & 3) : -1;   // BT3 face (bt3_hud.inc): the game's portrait of bar N is captured, not drawn
         else if (tag == 0xF8) {   // port-drawn BT3 HUD (bt3_hud.inc): GE state kept before its sprites (arg 1) and given back after them (arg 0)
             static uint32_t hR[256], hv[4]; static bool hset = false;
-            psp_gpu_flush_by(PC_VDEST);
+            static int join = -1; if (join < 0) { const char* e = getenv("TTT_HUD_JOIN"); join = e && *e ? atoi(e) : 1; }
+            if (!join || !glr_enabled()) psp_gpu_flush_by(PC_VDEST, __LINE__);   // jobs keep their own state: the GL queue needs no flush here
             port_hud = (arg & 1) != 0; port_both = (arg & 2) != 0;
             if (arg & 1) { memcpy(hR, R, sizeof R); hv[0] = v_addr; hv[1] = i_addr; hv[2] = base; hv[3] = offset_addr; hset = true; }
             else if (hset) { memcpy(R, hR, sizeof R); tc_rgen++; v_addr = hv[0]; i_addr = hv[1]; base = hv[2]; offset_addr = hv[3]; load_clut(); hset = false; }
         }
         else if (tag == 0xEF) {   // bars behind fighters: GE state kept before the bars' packet (arg 1) and given back after it (arg 0)
             static uint32_t kR[256], kv[5]; static float kw[12], kvw[12], kp[16], kt[12], kd[20], kc[2]; static int ki[4]; static bool kset = false;
-            psp_gpu_flush_by(PC_VDEST);
+            psp_gpu_flush_by(PC_VDEST, __LINE__);
             ef_now = arg & 1;
             glr_bars_back((arg & 1) != 0);
             glr_alpha_keep((arg & 1) != 0);   // the bars use the alpha as their fill mask; the outline pass reads it after them
@@ -7255,13 +7299,13 @@ static void psp_gpu_cmd_(int c, uint32_t arg) {
             toon_forget(); toon_hn = 0;
         }
         else if (tag == 0xEB) {
-            psp_gpu_flush_by(PC_VDEST); cap_dir = fb().dir; cap_on = glr_enabled(); cap_fresh = true; cap_zdone = false; cap_pt_done = false; cap_zoom = false;
+            psp_gpu_flush_by(PC_VDEST, __LINE__); cap_dir = fb().dir; cap_on = glr_enabled(); cap_fresh = true; cap_zdone = false; cap_pt_done = false; cap_zoom = false;
             cap_map = (arg & 1) != 0;
             if (cap_dg) { cap_dg_n = 0; cap_dg_post = -1; printf("render: diag inicio de la captura, pantalla %08X, GPU %d\n", cap_dir, (int)cap_on); }
             else cap_dg_post = -1;
             if (cap_map) { float sh = 480.0f * 152.0f / 300.0f; cap_sx0 = 0; cap_sx1 = 480; cap_sy0 = (272.0f - sh) * 0.5f; cap_sy1 = cap_sy0 + sh; }
         }
-        else if (tag == 0xEC) { if (cap_dg) { printf("render: diag fin de la captura (%d primitivas registradas)\n", cap_dg_n); fflush(stdout); cap_dg_post = 0; } if (cap_on) { psp_gpu_flush_by(PC_VDEST); float ke = (float)scale_int(); bool fok = cap_face[2] - cap_face[0] >= 8.0f && cap_face[3] - cap_face[1] >= 8.0f; if (!fok && pnl_face_age <= 3 && pnl_face_last[2] - pnl_face_last[0] >= 8.0f) { memcpy(cap_face, pnl_face_last, sizeof cap_face); fok = true; } for (int k = 0; k < 4; k++) cap_out_face[k] = fok ? ((k & 1 ? cap_face[k] - cap_ry : cap_face[k] - cap_rx) * cap_kz * ke) : -1.0f; glr_cap_read(); cap_zoom = false; } else { std::lock_guard<std::mutex> g(cap_mx); cap_out.clear(); cap_done_tag = cap_tag; cap_ready = true; } cap_on = false; cap_map = false; }
+        else if (tag == 0xEC) { if (cap_dg) { printf("render: diag fin de la captura (%d primitivas registradas)\n", cap_dg_n); fflush(stdout); cap_dg_post = 0; } if (cap_on) { psp_gpu_flush_by(PC_VDEST, __LINE__); float ke = (float)scale_int(); bool fok = cap_face[2] - cap_face[0] >= 8.0f && cap_face[3] - cap_face[1] >= 8.0f; if (!fok && pnl_face_age <= 3 && pnl_face_last[2] - pnl_face_last[0] >= 8.0f) { memcpy(cap_face, pnl_face_last, sizeof cap_face); fok = true; } for (int k = 0; k < 4; k++) cap_out_face[k] = fok ? ((k & 1 ? cap_face[k] - cap_ry : cap_face[k] - cap_rx) * cap_kz * ke) : -1.0f; glr_cap_read(); cap_zoom = false; } else { std::lock_guard<std::mutex> g(cap_mx); cap_out.clear(); cap_done_tag = cap_tag; cap_ready = true; } cap_on = false; cap_map = false; }
         else if (tag == 0xE4) { toon_tint = 0; toon_who = 0; toon_aura = 0; toon_dmg1 = false; toon_eyes = false; toon_only_nrm = false; toon_none = false; toon_force = false; }
         else if (tag == 0xE5 || tag == 0xE6) { toon_aura = tag == 0xE5; static int al = 0; if (al < 2 && toon_aura) { al++; printf("cel: marca de aura en la lista\n"); } }   // a fighter's aura (wrapper on 0x088B5CD0): no effects light
         return;
