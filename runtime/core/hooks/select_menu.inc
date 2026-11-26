@@ -776,31 +776,36 @@ static const float MZ_XN = 40.0f, MZ_PX = 160.0f + 320.0f * 10.0f / 15.0f, MZ_PY
 static bool mz_zoom_on() { static int k = -1; if (k < 0) { const char* e = getenv("TTT_MZ_ZOOM"); k = e && *e == '0' ? 0 : 1; } return k != 0; }
 static uint32_t mz_hl = 0, mz_hpg = 0, mz_hbar = 0;
 static int mz_hst = -1;
-static bool mz_help_want() { return (sm_style() == 2 && sm.on && mz.on) || (sn.mph && mp.on && !mp.xk); }
-static void mz_help_set(const Ctx& c, uint32_t bar) {   // the map select's own bar: Confirm and Back
-    if (!mz_hl) {   // Sparking: Confirm, Back; BT3 host in net: Confirm, Random, Square "Time and senzu" (no Back)
-        mz_hl = psp_reserve(60);
-        static const uint32_t L[5][2] = {{6, 1}, {5, 0}, {6, 1}, {4, 7}, {7, 10}};
-        for (int i = 0; i < 5; i++) { psp_s32(mz_hl + 12 * i, L[i][0]); psp_s32(mz_hl + 12 * i + 4, L[i][1]); psp_s32(mz_hl + 12 * i + 8, 0x3F800000u); }
+static int mz_help_want() {   // 1 map select (Sparking, or the BT3 host in net), 2 the port's character select (no Random on R)
+    if ((sm_style() == 2 && sm.on && mz.on) || (sn.mph && mp.on && !mp.xk)) return 1;
+    return sm.on && sm_new() && (sm_style() == 1 || sm_style() == 2) ? 2 : 0;
+}
+static void mz_help_set(const Ctx& c, uint32_t bar, int mode) {
+    if (!mz_hl) {   // Sparking map: Confirm, Back; BT3 host map in net: Confirm, Random, Square "Time and senzu"; characters: Confirm, Back, Start "Skip"
+        mz_hl = psp_reserve(96);
+        static const uint32_t L[8][2] = {{6, 1}, {5, 0}, {6, 1}, {4, 7}, {7, 10}, {6, 1}, {5, 0}, {14, 21}};
+        for (int i = 0; i < 8; i++) { psp_s32(mz_hl + 12 * i, L[i][0]); psp_s32(mz_hl + 12 * i + 4, L[i][1]); psp_s32(mz_hl + 12 * i + 8, 0x3F800000u); }
     }
-    if (sn.mph) mpm_call(c, 0x08A11398u, bar, 3, mz_hl + 24, 0);
+    if (mode == 2) mpm_call(c, 0x08A11398u, bar, 3, mz_hl + 60, 0);
+    else if (sn.mph) mpm_call(c, 0x08A11398u, bar, 3, mz_hl + 24, 0);
     else mpm_call(c, 0x08A11398u, bar, 2, mz_hl, 0);
 }
 static bool mz_help(const Ctx& c) {   // grid page help entry 0x089FA64C (page, bar)
     mz_hpg = c.r[4]; mz_hbar = c.r[5];
-    bool on = mz_help_want();
+    int on = mz_help_want();
     static int logs = 0;
-    if ((int)on != mz_hst && logs++ < 8) printf("sel81: menu moderno: barra de botones %s\n", on ? "del selector de mapas (Confirmar, Atras)" : "de la pagina");
+    static const char* NM[3] = {"de la pagina", "del selector de mapas", "de personajes sin Aleatorio"};
+    if (on != mz_hst && logs++ < 12) printf("sel81: menu moderno: barra de botones %s\n", NM[on]);
     mz_hst = on;
     if (!on) return false;
-    mz_help_set(c, c.r[5]);
+    mz_help_set(c, c.r[5], on);
     return true;
 }
-static void mz_help_sync(const Ctx& c) {   // the entry runs when the page asks: the bar follows the map select at once
-    bool on = mz_help_want();
-    if ((int)on == mz_hst || !sm_gp(mz_hbar) || !sm_gp(mz_hpg)) return;
+static void mz_help_sync(const Ctx& c) {   // the entry runs when the page asks: the bar follows the menu at once
+    int on = mz_help_want();
+    if (on == mz_hst || !sm_gp(mz_hbar) || !sm_gp(mz_hpg)) return;
     mpm_call(c, 0x089FA64Cu, mz_hpg, mz_hbar);
-    if (mz_hst != (int)on) { mz_hst = on; if (on) mz_help_set(c, mz_hbar); }
+    if (mz_hst != on) { mz_hst = on; if (on) mz_help_set(c, mz_hbar, on); }
 }
 static int mz_count(int t) { return t == 0 ? (int)mz.rules.size() : t == 1 ? (int)mz.cells.size() : 9; }
 static bool mz_pick(int t, int k) { return t != 0 || mz.rules[(size_t)k].kind != 2; }   // team headers are not rows to stand on
