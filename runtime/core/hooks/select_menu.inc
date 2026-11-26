@@ -310,6 +310,20 @@ static void sm_back_out(Ctx& c) {
     if (vt) mpm_call(c, psp_l32(vt + 0xCC), pg + (uint32_t)(int16_t)psp_l16(vt + 0xC8), 1, o);
 }
 static bool sm_forms(const SmSide& d) { const RosterCell& cl = sm_cell(d.pos); return d.st >= SM_FORM && cl.n > 1 && !sm_random(d.pos); }
+static void sm_sel_voice(int k, int ost) {   // item 79: the character's voice when his colour opens, as the original
+    const SmSide& d = sm.s[k];
+    if (d.st != SM_COLOR || ost >= SM_COLOR) return;
+    const RosterCell& cl = sm_cell(d.pos);
+    int sy = s3d_sys_of_menu(cl.ids[d.form < cl.n ? d.form : 0]);
+    if (sy >= 0) { sv_req = sy; sm_voice_k = k; }
+}
+static void mc_input(Ctx& c);
+static void mc_input_v(Ctx& c) {   // Sparking: its input skips sm_ev, the voice rule runs here
+    int st[4];
+    for (int k = 0; k < sm.n; k++) st[k] = sm.s[k].st;
+    mc_input(c);
+    for (int k = 0; k < sm.n; k++) sm_sel_voice(k, st[k]);
+}
 static void sm_ev(int k, const SmSide& o, bool up) {
     SmSide& d = sm.s[k];
     SmAnim& a = sm_an[k];
@@ -322,11 +336,7 @@ static void sm_ev(int k, const SmSide& o, bool up) {
         }
         return;
     }
-    if (d.st == SM_COLOR && o.st < SM_COLOR) {   // item 79: the character's voice when his colour opens, as the original
-        const RosterCell& cl = sm_cell(d.pos);
-        int sy = s3d_sys_of_menu(cl.ids[d.form < cl.n ? d.form : 0]);
-        if (sy >= 0) { sv_req = sy; sm_voice_k = k; }
-    }
+    sm_sel_voice(k, o.st);
     if (d.st == SM_DONE && o.st != SM_CUSTOM) {   // Start: straight to done
         if (o.st < SM_COLOR) a.ok = t;
         else box(SB_COL_OUT);
@@ -1238,7 +1248,7 @@ static void sn_frame(Ctx& c, uint32_t w, uint32_t drv) {   // once per lockstep 
         return;
     }
     if (sn.ex) { sn_ex_input(c, d); return; }
-    if (sm_style() == 2) mc_input(c);
+    if (sm_style() == 2) mc_input_v(c);
     else {
         uint32_t pad = 0x08B4E990u + 0x58u * (uint32_t)d.pad, km = psp_l32(0x08A793D4u) | psp_l32(0x08A793D0u);
         if (sn.lk && (--sn.lk > 0 || ((psp_l32(pad + 0x2C) | psp_l32(pad + 0x30)) & km))) sn.lk = std::max(sn.lk, 1);   // the key that ended the last step must be gone first
@@ -1247,8 +1257,24 @@ static void sn_frame(Ctx& c, uint32_t w, uint32_t drv) {   // once per lockstep 
     if (sm_cur() >= 0) return;
     sn_send_all(false);
 }
+static bool sn_all_out(uint32_t w) {   // every human row's cursor left for the battle (-1): a select without stage page (Survival)
+    int n = 0;
+    for (int r = 0; r < 4; r++) {
+        uint32_t q = sm_cu(w, r), row = sm_row(w, r);
+        if (!psp_l32(row + 0x44) || psp_l32(row + 0x4C)) continue;
+        if (!sm_gp(q) || (int)psp_l32(q + 0x78) != -1 || (int)psp_l32(q + 0x7C) != -1) return false;
+        n++;
+    }
+    return n > 0;
+}
 static void sn_cursor(Ctx& c, void (*orig)(Ctx&)) {
     uint32_t o = c.r[4], w = psp_l32(o + 0x12C);
+    if (sn.on && sn.w == w && !sn.mdone && !sn.gone && o == sm_cu(w, 0) && sn_all_out(w)) {   // the battle starts without a stage confirm: the pages stay hidden as after one
+        sn.mdone = true;
+        printf("sel81: red: todas las filas salen a la batalla sin escenario en el cuadro %u: paginas ocultas\n", sn.f);
+        if (sm.on && sm.w == w && sm_style() == 2) { mc.go = sm_now; mc.gv = psp_l32(0x08A78E14u); mc.d3 = sc_ready(); }
+        if (sm.on && sm.w == w) sm.on = false;
+    }
     if (!pl_net()) { if (sn.on && !sn.mdone) sn_end("sin el lockstep del port", w); orig(c); return; }   // after the stage confirm the lockstep ends while the battle loads: the pages stay hidden
     uint32_t drv = sm_cu(w, 0);
     if (o == drv) sn_frame(c, w, drv);
@@ -1279,7 +1305,7 @@ static void sm_cursor(Ctx& c, void (*orig)(Ctx&)) {
                 sm.hide--;
                 for (int i = 1; i < 6; i++) { uint32_t q = sm_page(sm.w, SP_GRID + i); if (sm_gp(q) && (int)psp_l32(q + 0x48) != -1 && (int)psp_l32(q + 0x48) != 2) mpm_call(c, 0x089D161Cu, q); }
             }
-            if (sm_style() == 2) { mc_input(c); if (sm_probe_on()) sm_probe(o); return; }
+            if (sm_style() == 2) { mc_input_v(c); if (sm_probe_on()) sm_probe(o); return; }
             int k0 = -1;
             bool turn[4];   // decided before any input: a confirm that ends J1's turn is not read again by the next slot
             for (int k = 0; k < sm.n; k++) turn[k] = sm_act(k);
