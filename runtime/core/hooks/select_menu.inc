@@ -188,8 +188,10 @@ static const std::vector<std::array<std::string, 2>>& sm_songs();
 static void mz_input(Ctx& c);
 static uint32_t sm_rng = 0x9E3779B9u;
 static int sm_rand(int n) { sm_rng ^= sm_rng << 13; sm_rng ^= sm_rng >> 17; sm_rng ^= sm_rng << 5; return n > 0 ? (int)(sm_rng % (uint32_t)n) : 0; }
-static bool sm_scene6() { uint32_t m = psp_l32(0x08A7EA50u); return sm_gp(m) && psp_l32(m + 0x10) == 6; }   // Free Battle scene (one player, local, COM VS COM); net selects are scene 8
-static bool sm_vt_ok(uint32_t w) { uint32_t vt = psp_l32(w + 0x40); return vt == 0x08A905F8u || (vt == 0x08A83C50u && (lmp_cfg_on || sm_scene6())); }
+static bool sm_scene(uint32_t n) { uint32_t m = psp_l32(0x08A7EA50u); return sm_gp(m) && psp_l32(m + 0x10) == n; }   // 6 Free Battle (one player, local), 7 Survival / Battle 100; net selects are scene 8
+static bool sm_surv_vt(uint32_t vt) { return vt == 0x08AA7B40u || vt == 0x08AA7140u; }   // overlay 32_20: Survival, Battle 100 (EBOOT_TTT 156.4)
+static bool sm_surv(uint32_t w) { return sm_gp(w) && sm_surv_vt(psp_l32(w + 0x40)); }
+static bool sm_vt_ok(uint32_t w) { uint32_t vt = psp_l32(w + 0x40); return vt == 0x08A905F8u || (vt == 0x08A83C50u && (lmp_cfg_on || sm_scene(6))) || (sm_surv_vt(vt) && sm_scene(7)); }
 static uint32_t sm_rec(int row) { return sm_dat(sm.w) + 0x1B4 + 0x18 * (uint32_t)row; }
 static int sm_cells() { return (int)ro_get().cells.size(); }
 static const RosterCell& sm_cell(int pos) { return ro_get().cells[pos]; }
@@ -280,7 +282,9 @@ static int sm_prev(int k) {
     for (int i = 1; i < sm.n; i++) if (sm.ord[i] == k) return sm.ord[i - 1];
     return -1;
 }
+static uint32_t sm_go_o = 0, sm_go_vb = 0;   // Survival / Battle 100: the cursor that started the battle (-1 then = battle, not the mission list)
 static void sm_finish(Ctx& c) {
+    if (sm_surv(sm.w)) { sm_go_o = sm.drv; sm_go_vb = psp_l32(0x08A78E14u); }
     uint32_t o = sm.drv, pg = psp_l32(o + 0x12C), vt = sm_gp(pg) ? psp_l32(pg + 0x40) : 0;
     sm.on = false;
     if (!vt) return;
@@ -295,7 +299,7 @@ static void sm_finish(Ctx& c) {
         if (sm_gp(q) && (int)psp_l32(q + 0x48) != -1) mpm_call(c, 0x089D161Cu, q);
     }
     psp_s32(o + 0x78, 5); psp_s32(o + 0x7C, 5); psp_s32(o + 0x8C + 4 * 5, 4);
-    printf("sel81: %d puestos listos: abre la seleccion de mapa\n", sm.n);
+    printf(sm_surv(sm.w) ? "sel81: %d puestos listos: empieza la batalla\n" : "sel81: %d puestos listos: abre la seleccion de mapa\n", sm.n);
     mpm_call(c, psp_l32(vt + 0xCC), pg + (uint32_t)(int16_t)psp_l16(vt + 0xC8), 0, o);
 }
 static void sm_back_out(Ctx& c) {
@@ -395,7 +399,7 @@ static void sm_input0(Ctx& c, int k) {
         else if (bk) {
             int j = sm_prev(k);
             if (j >= 0 && (sm.seq || d.pad == 0)) { mpm_sfx(c, 1, 0); sm.s[j].st = sm_back_st(sm.s[j]); sm_show(j); sm_write(c, j); sm_log(j, "vuelve"); }
-            else if (j < 0 && (sm.seq || k == 0 || d.pad == 0)) { mpm_sfx(c, 1, 0); if (sm_style() == 2) { mz.on = true; mz.lock = 3; mz.t0 = sm_now; } else sm_back_out(c); }   // modern: back to its map select
+            else if (j < 0 && (sm.seq || k == 0 || d.pad == 0)) { mpm_sfx(c, 1, 0); if (sm_style() == 2 && !sm_surv(sm.w)) { mz.on = true; mz.lock = 3; mz.t0 = sm_now; } else sm_back_out(c); }   // modern: back to its map select
         }
         break;
     case SM_FORM:
@@ -446,6 +450,10 @@ static void sm_input(Ctx& c, int k) {
 }
 static bool sm_rows(uint32_t w, int rows[2][2], int* cnt) {   // active rows per team; 1 or 2 each (1 vs 1 .. 2 vs 2)
     cnt[0] = cnt[1] = 0;
+    if (sm_surv(w)) {   // J1 and his COM partner (team A; BT3 draws the partner in the bottom half); Battle 100's team B = the mission's opponents, never chosen
+        for (int r = 0; r < 2; r++) if (psp_l32(sm_row(w, r) + 0x44) && !psp_l32(sm_row(w, r) + 0x40)) { int t = sm_style() == 1 && cnt[0] ? 1 : 0; rows[t][cnt[t]++] = r; }
+        return cnt[0] >= 1 && cnt[0] + cnt[1] <= 2;
+    }
     for (int r = 0; r < 4; r++) {
         uint32_t row = sm_row(w, r);
         if (!psp_l32(row + 0x44)) continue;
@@ -481,7 +489,7 @@ static void sm_mask(uint32_t w, bool on) {
         } else if (!on && sm_vto.count(vt)) psp_s32(q + 0x40, sm_vto[vt]);
     };
     for (int k : PG) {
-        if ((k == SP_TIME || k == SP_MUSIC || k == SP_SENZU) && !mp_enabled() && !sn.on) continue;   // net: the stage is confirmed by command, its pages stay unseen
+        if ((k == SP_TIME || k == SP_MUSIC || k == SP_SENZU) && ((!mp_enabled() && !sn.on) || sm_surv(w))) continue;   // net: the stage is confirmed by command, its pages stay unseen
         one(sm_page(w, k), sm_lay(w).pg[k]);
     }
     if (sm_net_w(w)) { one(psp_l32(w + 0x2D8), 0x2D8); one(psp_l32(w + 0x2E0), 0x2E0); }   // 56_38: title header (0x089FFDDC) and its clock (0x08A2D7B4)
@@ -498,7 +506,7 @@ static bool sm_begin(uint32_t w, uint32_t o) {
     for (int t = 0; t < 2; t++) for (int i = 0; i < cnt[t]; i++) {
         SmSide& d = sm.s[n];
         bool net = sn.on && sn.w == w;
-        int r = rows[t][i], pl = net ? (psp_l32(sm_row(w, r) + 0x4C) ? -1 : r) : lmp_cfg_on ? mpm_row_player(r) : (n == 0 ? 0 : -1);   // net: row r reads pad r
+        int r = rows[t][i], pl = net ? (psp_l32(sm_row(w, r) + 0x4C) ? -1 : r) : sm_surv(w) ? (r == 0 ? 0 : -1) : lmp_cfg_on ? mpm_row_player(r) : (n == 0 ? 0 : -1);   // net: row r reads pad r
         if (d.row != r || !sm.ret) d = SmSide();
         d.row = r; d.team = t; d.human = pl >= 0; d.pad = pl >= 0 ? pl : 0;
         if (net) {   // a COM row: the human of its team chooses for it, else the host (as J1 in local)
@@ -547,7 +555,9 @@ static bool sm_begin(uint32_t w, uint32_t o) {
     if (sm_rng == 0x9E3779B9u) sm_rng ^= (uint32_t)psp_time_us();
     char b[160]; int m = 0;
     for (int i = 0; i < n; i++) { const SmSide& d = sm.s[sm.ord[i]]; m += snprintf(b + m, sizeof b - m, " %s fila %d equipo %d (%s)", i ? "," : "", d.row, d.team, d.human ? "humano" : "COM"); }
-    printf("sel81: estilo BT3 activo en W 0x%08X, %d contra %d, orden:%s\n", w, cnt[0], cnt[1], b);
+    printf("sel81: estilo %s activo en W 0x%08X, %d contra %d, orden:%s", sm_style() == 2 ? "Sparking" : "BT3", w, cnt[0], cnt[1], b);
+    if (sm_surv(w)) printf(" (%s, bloque de mapa %d)", psp_l32(w + 0x40) == 0x08AA7B40u ? "Supervivencia" : "Batalla 100", (int)psp_l32(sm_dat(w) + 0x214));
+    printf("\n");
     return true;
 }
 // seq: the next slot takes over; on the same side the reel stays (it passes to him), on a side whose reel left it comes in again
@@ -978,6 +988,7 @@ static void mc_input(Ctx& c) {
             if (d.st == SM_COLOR) sm_col_enter(c, d);
             mpm_sfx(c, 1, 6); sm_write(c, mc.k); sm_log(mc.k, "confirma");
         } else if (bk && sn.on) { int j = sm_prev(mc.k); mpm_sfx(c, 1, 0); if (j >= 0 && sn_mine(j)) { sm.s[j].st = sm_back_st(sm.s[j]); sm_log(j, "vuelve"); } else { sn.ex = true; sn.exy = 1; sn.ext = sm_now; } }
+        else if (bk && !(d.human && d.pad != 0) && sm_surv(sm.w)) { mpm_sfx(c, 1, 0); sm_back_out(c); }   // no map select in Survival / Battle 100
         else if (bk && !(d.human && d.pad != 0)) { mpm_sfx(c, 1, 0); mz.on = true; mz.lock = 3; mz.t0 = sm_now; printf("sel81: sparking: atras, vuelve a la seleccion de mapas\n"); }
         return;
     }
@@ -991,6 +1002,7 @@ static bool sm_menu_live() { return (sm.on && mc.go < 0) || (mz.on && mz.xt < 0)
 static int sn_side(int row) { for (int k = 0; k < sm.n; k++) if (sm.s[k].row == row) return k; return -1; }
 static int sn_team() { int k = sn_side(sn.me); return k >= 0 ? sm.s[k].team : -1; }
 static bool sn_hid(int tm) {   // net: a team with none of my sides is never shown before the battle
+    if (tm < 0 || tm > 1 || sm.vis[tm] < 0) return true;   // a team with no side (Survival without partner)
     if (!(sn.on && sm.w == sn.w && sn.me >= 0)) return false;
     for (int k = 0; k < sm.n; k++) if (sm.s[k].team == tm && sm.s[k].drv == sn.me) return false;
     return true;
@@ -1034,7 +1046,7 @@ static void sn_begin(Ctx& c, uint32_t w, uint32_t drv) {
     int ls = sm_new() && fit && sn.me >= 0 ? sm_style() : 0;
     if (!fit) for (int r = 0; r < 4; r++) sn.sty[r] = 0;   // the same rows on every machine: all keep the original menu
     else { uint8_t d[1] = {(uint8_t)ls}; nc_send(2, d); }
-    printf("sel81: red: seleccion de personajes, fila local %d, filas 0x%X, personalizar %s, menu local %s%s\n", sn.me, act, sn.cus ? "si" : "no", ls == 2 ? "Sparking" : ls == 1 ? "BT3" : "original", sn.com && fit ? " (filas COM: las deja el juego)" : !fit ? " (equipos no soportados: original)" : "");
+    printf("sel81: red: seleccion de personajes, fila local %d, filas 0x%X, personalizar %s, menu local %s%s\n", sn.me, act, sn.cus ? "si" : "no", ls == 2 ? "Sparking" : ls == 1 ? "BT3" : "original", sn.com && fit ? " (filas COM: las eligen los humanos)" : !fit ? " (equipos no soportados: original)" : "");
     if (!ls) return;
     sm.ret = false;
     if (!sm_begin(w, drv)) return;
@@ -1285,7 +1297,14 @@ static void sm_cursor(Ctx& c, void (*orig)(Ctx&)) {
     if (sm_probe_on()) sm_probe(o);
     if (sm_gp(w) && !sm.on && o == sm_cu(w, 0)) {
         int rows[2][2], cnt[2];
-        sm_mask(w, sm_new() && sm_vt_ok(w) && sm_rows(w, rows, cnt));
+        int s0 = (int)psp_l32(o + 0x78);
+        uint32_t vb = psp_l32(0x08A78E14u);
+        if (sm_go_o && (o != sm_go_o || s0 >= 0 || vb - sm_go_vb > 30)) sm_go_o = 0;
+        if (sm_go_o) sm_go_vb = vb;
+        bool list = sm_surv(w) && s0 < 0 && !sm_go_o;   // Battle 100's mission list (cursor -1) stays the game's; after the start the pages stay masked
+        static bool ll = false;
+        if (sm_surv(w) && s0 < 0 && list != ll) { ll = list; printf("sel81: cursor -1: %s\n", list ? "lista de batallas, paginas originales visibles" : "empieza la batalla, paginas ocultas"); }
+        sm_mask(w, sm_new() && sm_vt_ok(w) && sm_rows(w, rows, cnt) && !list);
     }
     if (!sm_gp(w) || sm.on || !sm_new() || !sm_vt_ok(w)) return;
     if (sm.w != w) { sm.w = w; sm.drv = 0; sm.last = -1; sm.ret = false; }
@@ -1306,7 +1325,7 @@ static void sm_cursor(Ctx& c, void (*orig)(Ctx&)) {
             return;
         }
     }
-    if (now == 1 && sm_begin(w, o)) { ::mc.go = -1; for (int k = 0; k < sm.n; k++) sm_write(c, k); sm_show(0); mz.on = mz.done = false; if (sm_style() == 2) mz_open(c); }
+    if (now == 1 && sm_begin(w, o)) { ::mc.go = -1; for (int k = 0; k < sm.n; k++) sm_write(c, k); sm_show(0); mz.on = mz.done = false; if (sm_style() == 2) { if (sm_surv(w)) { ::mc = McState(); ::mc.t0 = sm_now; ::mc.lock = 3; } else mz_open(c); } }
 }
 
 // ---- drawing (GE sprites in the menu's 2D list, in place of the grid page's draw 0x089F9F34): pieces games/ttt/select_bt3, renders, texts
@@ -2393,7 +2412,7 @@ static void mz_draw(const Ctx& c) {
 bool psp_sel_mid(int menu, std::vector<uint32_t>& px, int* w, int* h);
 static const BhTex* mc_mid(int menu) {
     if (menu < 0) return nullptr;
-    return sm_get("m:" + std::to_string(menu), [menu](std::vector<uint32_t>& px, int* w, int* h) { return psp_sel_mid(menu, px, w, h); });
+    return sm_get("md:" + std::to_string(menu), [menu](std::vector<uint32_t>& px, int* w, int* h) { return psp_sel_mid(menu, px, w, h); });
 }
 static void mc_nine(const BhTex* t, float x0, float y0, float x1, float y1, float b, uint32_t col) {   // 9-slice: 24 px corners of the 4x piece, b units on screen
     if (!t) return;
