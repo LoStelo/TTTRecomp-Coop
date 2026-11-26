@@ -173,7 +173,10 @@ static void sm_probe_inst(const Ctx& c) {
     if (!seen.count(key) && lines < 160) { seen.insert(key); lines++; printf("sel81: instancia %s llamada desde 0x%08X\n", b, c.r[31] - 8); }
 }
 
-static int sm_style() { const char* e = getenv("TTT_SEL_STYLE"); return e && *e ? atoi(e) : 0; }
+static bool bm_style_on();
+static void bm_pick(Ctx& c);
+static bool bm_map(Ctx& c);
+static int sm_style() { if (bm_style_on()) return 1; const char* e = getenv("TTT_SEL_STYLE"); return e && *e ? atoi(e) : 0; }
 static bool sm_new() { int s = sm_style(); return s == 1 || s == 2; }   // 1 BT3, 2 modern (its map select first, then the characters)
 struct MzRow { int kind, idx; };   // rules tab: 0 time, 1 senzu (team), 2 team header, 3 CPU level (index)
 struct MzState { bool on = false, done = false, train = false; int tab = 1, cur[3] = {}, top[3] = {}, song = 0, tsel = 0, sz[2] = {}, ncpu = 0, crow[4] = {}, cteam[4] = {}, cnum[4] = {}, lv[4] = {}, lock = 0, pm = -1, tdir = 0, adir = 0; float t0 = 0, mt = -99, tt = -99, at = -99, nt = -99, xt = -1, ftop[3] = {}; std::vector<int> cells; std::vector<std::vector<int>> vars; std::vector<int> vsel; std::vector<MzRow> rules; };
@@ -191,7 +194,7 @@ static int sm_rand(int n) { sm_rng ^= sm_rng << 13; sm_rng ^= sm_rng >> 17; sm_r
 static bool sm_scene(uint32_t n) { uint32_t m = psp_l32(0x08A7EA50u); return sm_gp(m) && psp_l32(m + 0x10) == n; }   // 6 Free Battle (one player, local), 7 Survival / Battle 100; net selects are scene 8
 static bool sm_surv_vt(uint32_t vt) { return vt == 0x08AA7B40u || vt == 0x08AA7140u; }   // overlay 32_20: Survival, Battle 100 (EBOOT_TTT 156.4)
 static bool sm_surv(uint32_t w) { return sm_gp(w) && sm_surv_vt(psp_l32(w + 0x40)); }
-static bool sm_vt_ok(uint32_t w) { uint32_t vt = psp_l32(w + 0x40); return vt == 0x08A905F8u || (vt == 0x08A83C50u && (lmp_cfg_on || sm_scene(6))) || (sm_surv_vt(vt) && sm_scene(7)); }
+static bool sm_vt_ok(uint32_t w) { uint32_t vt = psp_l32(w + 0x40); return vt == 0x08A905F8u || (vt == 0x08A83C50u && (lmp_cfg_on || sm_scene(6) || bm_style_on())) || (sm_surv_vt(vt) && sm_scene(7)); }
 static uint32_t sm_rec(int row) { return sm_dat(sm.w) + 0x1B4 + 0x18 * (uint32_t)row; }
 static int sm_cells() { return (int)ro_get().cells.size(); }
 static const RosterCell& sm_cell(int pos) { return ro_get().cells[pos]; }
@@ -765,6 +768,7 @@ static bool mp_cursor(Ctx& c) {
     if (!mp_enabled() || mp.leave || !sm_masked || !sm_gp(w) || w != sm.w || !sm_new() || !sm_vt_ok(w) || st != nx) return false;
     if (!mp.on) mp_open(c, o);
     sm.last = st;
+    if (!mp.xk && bm_map(c)) return true;
     if (mz.done && !mp.xk) {   // modern style: the map was chosen first; the game's stage page is confirmed at once with it
         mz.done = false; mp.vis = false;
         mp.song = mz.song; mp.tsel = mz.tsel; mp.sz[0] = mz.sz[0]; mp.sz[1] = mz.sz[1];
@@ -1351,7 +1355,7 @@ static void sm_cursor(Ctx& c, void (*orig)(Ctx&)) {
             return;
         }
     }
-    if (now == 1 && sm_begin(w, o)) { ::mc.go = -1; for (int k = 0; k < sm.n; k++) sm_write(c, k); sm_show(0); mz.on = mz.done = false; if (sm_style() == 2) { if (sm_surv(w)) { ::mc = McState(); ::mc.t0 = sm_now; ::mc.lock = 3; } else mz_open(c); } }
+    if (now == 1 && sm_begin(w, o)) { ::mc.go = -1; bm_pick(c); for (int k = 0; k < sm.n; k++) sm_write(c, k); sm_show(0); mz.on = mz.done = false; if (sm_style() == 2) { if (sm_surv(w)) { ::mc = McState(); ::mc.t0 = sm_now; ::mc.lock = 3; } else mz_open(c); } }
 }
 
 // ---- drawing (GE sprites in the menu's 2D list, in place of the grid page's draw 0x089F9F34): pieces games/ttt/select_bt3, renders, texts
@@ -2738,3 +2742,5 @@ static bool mp_stage_draw(const Ctx& c) {
     if (mp.vis) mp_draw(c);
     return true;
 }
+
+#include "core/hooks/benchmark.inc"

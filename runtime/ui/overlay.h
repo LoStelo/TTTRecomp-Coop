@@ -418,6 +418,7 @@ static OvRow ov_bindrow(int a) {
 static OvRow ov_exp(OvRow r) { r.tag2 = 1; return r; }
 static OvRow ov_norec(OvRow r) { r.tag2 = 2; return r; }
 static OvRow ov_destr(OvRow r) { r.tag2 = 3; return r; }
+static void ov_restart();
 static OvRow ov_act(const char* en, const char* es, std::string tag, std::function<void()> act, bool on = true) {
     OvRow r; r.kind = RK_ACTION; r.en = en; r.es = es; r.tag = std::move(tag); r.act = act; r.on = on;
     return r;
@@ -727,6 +728,7 @@ static std::vector<OvRow> ov_page() {
         r.push_back(ov_gw("Frame rate", "Cuadros por segundo", &g.fps, lv({{"30 (original)", "30 (original)"}, {"60 (experimental)", "60 (experimental)"}}), true));
         r.push_back(ov_gw("Smooth motion", "Movimiento suave", &g.smotion, lv({{"Off", "No"}, {"On", "Sí"}, {"On (low latency)", "Sí (baja latencia)"}})));
         r.push_back(ov_gw("FPS counter", "Contador de FPS", &g.fpsc, lv({{"Off", "No"}, {"Top left", "Arriba izquierda"}, {"Top right", "Arriba derecha"}, {"Bottom left", "Abajo izquierda"}, {"Bottom right", "Abajo derecha"}})));
+        r.push_back(ov_act("Benchmark", "Prueba de rendimiento", ov_s("Start", "Iniciar"), [] { SetEnvironmentVariableA("TTT_BENCHMARK", "1"); _putenv_s("TTT_BENCHMARK", "1"); ov_restart(); }, !ov_net));
     }
     return r;
 }
@@ -797,6 +799,7 @@ static const OvDesc OV_DESC[] = {
     {"GPU rendering", "Draws the game with the graphics card. Needed by most effects.", "Dibuja el juego con la tarjeta gráfica. La necesitan la mayoría de los efectos."},
     {"Vertical sync", "Syncs the image with the monitor to avoid tearing. Not recommended: it still shows problems.", "Sincroniza la imagen con el monitor para evitar cortes. No recomendado: aún presenta problemas."},
     {"FPS counter", "Shows the frames per second in a corner of the screen.", "Muestra los cuadros por segundo en una esquina de la pantalla."},
+    {"Benchmark", "Restarts the game and plays a fixed 2 vs 2 battle for 60 s with your settings. The results open in benchmark.txt.", "Reinicia el juego y juega un combate fijo de 2 contra 2 durante 60 s con tus ajustes. Los resultados se abren en benchmark.txt."},
     {"Frame rate", "60 makes the game smoother. Experimental: some actions may still behave differently.", "60 hace el juego más fluido. Experimental: algunas acciones aún pueden comportarse distinto."},
     {"Smooth motion", "Interpolates the movement between frames. Low latency answers faster.", "Interpola el movimiento entre cuadros. Baja latencia responde más rápido."},
     {"Sound", "Original stereo or 3D stereo that places the sounds around you.", "Estéreo original o estéreo 3D que ubica los sonidos a tu alrededor."},

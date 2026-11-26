@@ -1238,6 +1238,9 @@ bool psp_window_rate_requested() { bool p = ritmo_pedido; ritmo_pedido = false; 
 bool psp_window_pos_requested() { bool p = pos_pedida; pos_pedida = false; return p; }
 
 void psp_window_sleep(int ms) { if (ms > 0) Sleep(ms); }
+// benchmark end: its report opens in the default text viewer and the game closes
+void psp_window_bm_end(const char* path) { if (path && *path) ShellExecuteA(nullptr, "open", path, nullptr, nullptr, SW_SHOWNORMAL); abierta = false; }
+uint32_t psp_window_ram_mb() { MEMORYSTATUSEX m; m.dwLength = sizeof m; return GlobalMemoryStatusEx(&m) ? (uint32_t)(m.ullTotalPhys >> 20) : 0; }
 
 unsigned psp_window_ms() { return (unsigned)GetTickCount(); }
 
@@ -1289,6 +1292,8 @@ bool psp_window_clock_requested() { return false; }
 bool psp_window_rate_requested() { return false; }
 bool psp_window_pos_requested() { return false; }
 void psp_window_sleep(int ms) { (void)ms; }
+void psp_window_bm_end(const char*) { abierta = false; }
+uint32_t psp_window_ram_mb() { return 0; }
 unsigned psp_window_ms() { return 0; }
 double psp_window_clock() {
     return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();

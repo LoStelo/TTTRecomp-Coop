@@ -5162,8 +5162,21 @@ static void glr_prewarm() {
     printf("gl: programas de los pases compilados por adelantado en %.0f ms\n", std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
 }
 
+// benchmark totals (psp_gpu_bm): GPU ms of the sampled frames by zone, kept apart from the 300-frame log windows
+static double bm_gq_ms[GQ_N], bm_gq_worst = 0; static long bm_gq_n = 0; static char bm_gl_name[256];
+std::string psp_gpu_bm(bool reset) {
+    if (reset) { for (auto& x : bm_gq_ms) x = 0; bm_gq_worst = 0; bm_gq_n = 0; return ""; }
+    std::string o = std::string("gl=") + (bm_gl_name[0] ? bm_gl_name : "?") + "\n";
+    if (!bm_gq_n) return o + "gpu_n=0\n";
+    char b[160]; double t = 0;
+    for (double x : bm_gq_ms) t += x;
+    snprintf(b, sizeof b, "gpu_n=%ld\ngpu_ms=%.2f\ngpu_worst=%.1f\n", bm_gq_n, t / bm_gq_n, bm_gq_worst); o += b;
+    for (int z = 0; z < GQ_N; z++) if (bm_gq_ms[z] > 0) { snprintf(b, sizeof b, "gpu_z=%s|%.2f\n", GQ_NOM[z], bm_gq_ms[z] / bm_gq_n); o += b; }
+    return o;
+}
 static void gq_frame() {
     if (!gq_tid_set) { gq_tid = std::this_thread::get_id(); gq_tid_set = true; return; }
+    if (!bm_gl_name[0]) { const char* r = (const char*)glGetString(GL_RENDERER), *v = (const char*)glGetString(GL_VERSION), *ve = (const char*)glGetString(GL_VENDOR); snprintf(bm_gl_name, sizeof bm_gl_name, "%s | %s | %s", ve ? ve : "?", r ? r : "?", v ? v : "?"); }
     if (gq_ok <= 0 || gq_active >= 0) return;
     gq_slot = (gq_slot + 1) & 15;
     int s = gq_slot;   // the oldest slot: 15 frames ago (the driver keeps several frames queued behind the window's present)
@@ -5173,9 +5186,10 @@ static void gq_frame() {
         else {
             double t = 0;
             double ta = 0;
-            for (int i = 0; i < gq_n[s]; i++) { unsigned long long ns = 0; gq_get64(gq_ids[s][i], 0x8866, &ns); gq_ms[gq_z[s][i]] += ns / 1e6; t += ns / 1e6; if (gq_z[s][i] == GQ_ATM) ta += ns / 1e6; }
+            for (int i = 0; i < gq_n[s]; i++) { unsigned long long ns = 0; gq_get64(gq_ids[s][i], 0x8866, &ns); gq_ms[gq_z[s][i]] += ns / 1e6; bm_gq_ms[gq_z[s][i]] += ns / 1e6; t += ns / 1e6; if (gq_z[s][i] == GQ_ATM) ta += ns / 1e6; }
             if (ta > 0) { atab_ms[gq_ab[s]] += ta; atab_n[gq_ab[s]]++; }
             gq_max = std::max(gq_max, t); gq_frames++;
+            bm_gq_worst = std::max(bm_gq_worst, t); bm_gq_n++;
         }
     }
     gq_n[s] = 0; gq_ab[s] = (uint8_t)atab_cur;

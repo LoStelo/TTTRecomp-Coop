@@ -36,6 +36,7 @@ inline uint64_t perf_frames = 0;
 inline uint64_t perf_frames_base = 0;
 inline double perf_t0 = 0;
 inline int perf_period = 0;
+inline void (*perf_frame_hook)() = nullptr;   // benchmark: called once per presented frame, zones up to date
 inline uint64_t perf_every = 0;
 
 // peak detection: the 6 slowest frames of each window are kept with
@@ -204,6 +205,7 @@ inline void perf_frame() {
     if (!perf_every) { const char* e = getenv("TTT_PERF_N"); perf_every = e ? (uint64_t)atoll(e) : 300; }
     if (!perf_t0) { perf_reset(); return; }
     perf_note_peak();
+    if (perf_frame_hook) perf_frame_hook();
     if (perf_frames - perf_frames_base < perf_every) return;
     char et[16];
     snprintf(et, sizeof(et), "%d", ++perf_period);
@@ -216,6 +218,7 @@ inline void perf_frame() {
 
 #else
 inline void (*perf_block_hook)(const char*) = nullptr;
+inline void (*perf_frame_hook)() = nullptr;
 
 struct PerfZone { explicit PerfZone(int) {} };
 #define PERF_SUB(name) ((void)0)
