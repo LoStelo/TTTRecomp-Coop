@@ -1061,6 +1061,22 @@ static void gv_tn_fit() {
     gv_tn = n; gv_tn_cap = need;
 }
 struct GvX { uint32_t key, fn; };   // cel: vertex identity hash and the model normal (BT3), per gv vertex
+// GPU resident skinned draws (TTT_GPU_RES): decoded vertices stay on the GPU; at the flush one transform feedback pass writes their
+// VtxGL after the CPU vertices; their indices are local until then (gr_jobs)
+static const int GR_PT = 48, GR_CT = 36, GR_MT = 5;
+struct GrUp { uint32_t slot, n, off; };
+static std::vector<float> gr_pt, gr_ct, gr_mstage;
+static std::vector<GrUp> gr_up;
+static std::vector<uint32_t> gr_in;
+static std::vector<int> gr_jobs;
+static std::vector<VtxGL> gr_ref;
+static uint32_t gr_nv = 0, gr_np = 0, gr_nc = 0, gr_mcap = 0, gr_pcap = 0;
+static uint64_t gr_cgen = 0;
+static bool gr_reset = false, gr_cnow = false, gr_refok = false;
+static int gr_ok = -1;
+static uint32_t gr_cn = 0; static uint64_t gr_cnext = 0;
+static void gr_clear_draws();
+static void gr_job_k(int pi, float tf, float pf, float wet) { float* P = gr_pt.data() + (size_t)pi * GR_PT * 4; P[42 * 4 + 3] = tf; P[43 * 4 + 3] = pf; P[44 * 4] = wet; }
 static std::vector<GvX, GvAlloc<GvX>> gv_x;
 static GLuint gv_vao = 0, gv_vbo = 0, gv_ibo = 0;
 static uint64_t gv_draws = 0;
@@ -3377,7 +3393,7 @@ static void toon_scene() {
     if (TOON_BOUNCE > 0.0f && toon_mode() != 2) for (const Job& t : queue) if (t.toon) { ground = true; break; }
     bool need_map = !scn_held || ground || toon_env("TTT_CEL_SCENE_ALL", 0) > 0.5f;
     for (const Job& t : queue) {
-        if (t.toon || !t.d3) continue;
+        if (t.toon || !t.d3 || t.gr >= 0) continue;
         const TexState& e = states[t.st_tex];
         if (!need_map) {   // only effects still matter: additive draws and alpha-blended ones without depth
             bool add = e.blend && ((e.bmode >> 4) & 15) == 10 && ((e.bmode >> 8) & 15) == 0 && ((e.fixed_b & 255) + ((e.fixed_b >> 8) & 255) + ((e.fixed_b >> 16) & 255)) > 384;
@@ -4046,10 +4062,226 @@ static void lj_cmp(uint32_t a, uint32_t b) {   // probe: what differs between co
     if (other) cp_lj[7]++; else if (g[7]) cp_lj[6]++; else cp_lj[5]++;
 }
 
+// GPU resident draws: TF vertex program (same math as gv_dproc: skin, world, light, view, projection, aspect, split, panel, texgen,
+// viewport) and its tables: meshes 5 texels per vertex, prims GR_PT texels, vertex constants GR_CT texels
+#ifndef GL_TEXTURE_BUFFER
+#define GL_TEXTURE_BUFFER 0x8C2A
+#endif
+#ifndef GL_MAX_TEXTURE_BUFFER_SIZE
+#define GL_MAX_TEXTURE_BUFFER_SIZE 0x8C2B
+#endif
+#ifndef GL_RGBA32F
+#define GL_RGBA32F 0x8814
+#endif
+#ifndef GL_RASTERIZER_DISCARD
+#define GL_RASTERIZER_DISCARD 0x8C89
+#endif
+#ifndef GL_TRANSFORM_FEEDBACK_BUFFER
+#define GL_TRANSFORM_FEEDBACK_BUFFER 0x8C8E
+#endif
+#ifndef GL_INTERLEAVED_ATTRIBS
+#define GL_INTERLEAVED_ATTRIBS 0x8C8C
+#endif
+#ifndef GL_ARRAY_BUFFER_BINDING
+#define GL_ARRAY_BUFFER_BINDING 0x8894
+#endif
+#ifndef GL_POINTS
+#define GL_POINTS 0x0000
+#endif
+static const char* GR_VS =
+    "#version 330 core\n"
+    "layout(location=0) in uvec2 gi;\n"
+    "uniform samplerBuffer gm; uniform samplerBuffer gp; uniform samplerBuffer gc; uniform int tmv;\n"
+    "out vec4 o_pos; out vec2 o_uv; flat out uint o_col; out float o_tl; out float o_tf; flat out uint o_tint; flat out uint o_ext; flat out uint o_tp;\n"
+    "out float o_wd; out float o_wc; out float o_wet; out float o_wpad; flat out uint o_nrm; flat out uint o_lgt; out vec4 o_p;\n"
+    "vec3 m43(vec4 a, vec4 b, vec4 c, vec3 p, float w){ return vec3(p.x*a.x + p.y*a.w + p.z*b.z + w*c.y, p.x*a.y + p.y*b.x + p.z*b.w + w*c.z, p.x*a.z + p.y*b.y + p.z*c.x + w*c.w); }\n"
+    "vec4 P(int i){ return texelFetch(gp, i); } vec4 C(int i){ return texelFetch(gc, i); }\n"
+    "uint pk(vec4 c){ uvec4 u = uvec4(c); return u.x | (u.y << 8) | (u.z << 16) | (u.w << 24); }\n"
+    "uint light(int cb, bool hc, vec4 vc, vec3 w, vec3 n){\n"
+    "  vec4 c0 = C(cb); int mu = int(c0.x);\n"
+    "  vec3 mamb = (hc && (mu & 1) != 0) ? vc.rgb : C(cb + 1).rgb; vec3 mdif = (hc && (mu & 2) != 0) ? vc.rgb : C(cb + 2).rgb;\n"
+    "  float al = (hc && (mu & 1) != 0) ? vc.a : c0.y;\n"
+    "  if (c0.z < 0.5) return hc ? pk(vc) : pk(vec4(mamb, al));\n"
+    "  float nl2 = dot(n, n); bool nn = nl2 < 1e-12; if (!nn) n *= 1.0 / sqrt(nl2); if (c0.w > 0.5) n = -n;\n"
+    "  vec3 ma = mamb * (1.0 / 255.0), md = mdif * (1.0 / 255.0); vec4 c3 = C(cb + 3);\n"
+    "  vec3 acc = c3.xyz * ma + C(cb + 4).xyz;\n"
+    "  for (int l = 0; l < 4; l++) {\n"
+    "    int b = cb + 9 + 6 * l; vec4 L0 = C(b); if (L0.x < 0.5) continue;\n"
+    "    vec4 L1 = C(b + 1); vec3 ld = L1.xyz; float ll = 1.0; int ty = int(L0.y);\n"
+    "    if (ty != 0) { ld -= w; float l2 = dot(ld, ld); if (l2 < 1e-12) continue; ll = sqrt(l2); ld *= 1.0 / ll; }\n"
+    "    float d = nn ? 1.0 : clamp(dot(n, ld), 0.0, 1.0); float sc = 1.0;\n"
+    "    if (ty != 0 && c3.w > 0.5) {\n"
+    "      vec4 L2 = C(b + 2); float den = L2.x + L2.y * ll + L2.z * ll * ll; sc = den > 0.0 ? 1.0 / den : 0.0; sc = sc > 0.0 ? min(sc, 1.0) : 0.0;\n"
+    "      if (ty == 2) { float sp = L1.w > 0.0 ? dot(C(b + 3).xyz, ld) / L1.w : 0.0; sc *= sp >= L0.w ? (L0.z > 0.0 ? pow(max(sp, 0.0), L0.z) : 1.0) : 0.0; }\n"
+    "    }\n"
+    "    acc += sc * (C(b + 4).xyz * ma + d * C(b + 5).xyz * md);\n"
+    "  }\n"
+    "  return pk(vec4(floor(clamp(acc, 0.0, 1.0) * 255.0), al));\n"
+    "}\n"
+    "void main(){\n"
+    "  int mv = int(gi.x) * 5, pb = int(gi.y) * 48;\n"
+    "  vec4 m0 = texelFetch(gm, mv), m1 = texelFetch(gm, mv + 1), w0 = texelFetch(gm, mv + 2), w1 = texelFetch(gm, mv + 3), mc = texelFetch(gm, mv + 4);\n"
+    "  vec3 p = m0.xyz, n = m1.xyz; vec2 tuv = vec2(m0.w, m1.w); bool hc = mc.x >= 0.0;\n"
+    "  vec4 k41 = P(pb + 41); int nw = int(k41.z), cb = int(k41.w) * 36;\n"
+    "  if (nw > 0) {\n"
+    "    float ws[8] = float[8](w0.x, w0.y, w0.z, w0.w, w1.x, w1.y, w1.z, w1.w); vec4 a = vec4(0.0), b = vec4(0.0), c = vec4(0.0);\n"
+    "    for (int i = 0; i < 8; i++) { if (i >= nw) break; float w = ws[i]; if (w == 0.0) continue; a += P(pb + 3 * i) * w; b += P(pb + 3 * i + 1) * w; c += P(pb + 3 * i + 2) * w; }\n"
+    "    p = m43(a, b, c, p, 1.0); n = m43(a, b, c, n, 0.0);\n"
+    "  }\n"
+    "  vec3 wp = m43(P(pb + 24), P(pb + 25), P(pb + 26), p, 1.0), wn = m43(P(pb + 24), P(pb + 25), P(pb + 26), n, 0.0);\n"
+    "  uint col = light(cb, hc, mc, wp, wn);\n"
+    "  vec3 vi = m43(P(pb + 27), P(pb + 28), P(pb + 29), wp, 1.0);\n"
+    "  vec4 o = P(pb + 30) * vi.x + P(pb + 31) * vi.y + P(pb + 32) * vi.z + P(pb + 33);\n"
+    "  vec4 k37 = P(pb + 37), k38 = P(pb + 38), k39 = P(pb + 39), k40 = P(pb + 40), k42 = P(pb + 42), k43 = P(pb + 43);\n"
+    "  o.x *= k37.x; o.y *= k37.y;\n"
+    "  if (k38.z > 0.5) { o.x = o.x * k37.z + k38.x * o.w; o.y = o.y * k37.w + k38.y * o.w; }\n"
+    "  if (k38.w > 0.5) { o.x = o.x * k39.x + k39.y * o.w; o.y = o.y * k39.x + k39.z * k39.w * o.w; }\n"
+    "  vec4 c4 = C(cb + 4), c5 = C(cb + 5), c6 = C(cb + 6), c7 = C(cb + 7), c8 = C(cb + 8);\n"
+    "  vec2 uv;\n"
+    "  if (int(c4.w) == 1) {\n"
+    "    int src = int(c7.w); vec3 q;\n"
+    "    if (src == 0) q = p; else if (src == 1) q = vec3(tuv, 0.0); else { q = n; if (src == 2) { float l = length(q); if (l > 1e-8) q /= l; } }\n"
+    "    vec3 g = m43(P(pb + 34), P(pb + 35), P(pb + 36), q, 1.0); float s = g.x, r = g.y;\n"
+    "    if (tmv != 1 && (g.z > 1e-8 || g.z < -1e-8)) { s /= g.z; r /= g.z; }\n"
+    "    if (tmv == 2) { s = tuv.x; r = tuv.y; }\n"
+    "    if (tmv == 3) { s = s * c8.x + c8.z; r = r * c8.y + c8.w; }\n"
+    "    uv = vec2(s * k41.x, r * k41.y);\n"
+    "  } else uv = vec2((tuv.x * c8.x + c8.z) * k41.x, (tuv.y * c8.y + c8.w) * k41.y);\n"
+    "  if (o.w > 1e-4) {\n"
+    "    float iw = 1.0 / o.w;\n"
+    "    float sx = (c6.x + c7.x * o.x * iw - c5.x) * c5.z, sy = (c6.y + c7.y * o.y * iw - c5.y) * c5.z, sz = c6.z + c7.z * o.z * iw;\n"
+    "    if (c5.w > 0.0) { int zf = int(c6.w); if (zf == 6 || zf == 7) sz += c5.w; else if (zf == 4 || zf == 5) sz -= c5.w; }\n"
+    "    float w = (iw > 1e-20 || iw < -1e-20) ? 1.0 / iw : 1.0;\n"
+    "    o_pos = vec4((2.0 * sx / k40.x - 1.0) * w, (2.0 * sy / k40.y - 1.0) * w, (2.0 * (sz / 65535.0) - 1.0) * w, w);\n"
+    "    o_uv = vec2((uv.x * iw * w) / k40.z, (uv.y * iw * w) / k40.w);\n"
+    "  } else {\n"
+    "    o_pos = vec4((2.0 * k43.x / k40.x - 1.0) * o.w + 2.0 * k42.x / k40.x * o.x, (2.0 * k43.y / k40.y - 1.0) * o.w + 2.0 * k42.y / k40.y * o.y,\n"
+    "                 (2.0 * k43.z / 65535.0 - 1.0) * o.w + 2.0 * k42.z / 65535.0 * o.z, o.w);\n"
+    "    o_uv = vec2(uv.x / k40.z, uv.y / k40.w);\n"
+    "  }\n"
+    "  o_col = col; o_tl = -9.0; o_tf = k42.w; o_tint = 0u; o_ext = 0u; o_tp = 0u; o_wd = -1e4; o_wc = 0.0; o_wet = P(pb + 44).x; o_wpad = 0.0; o_nrm = 0u; o_lgt = 0u;\n"
+    "  o_p = vec4(vi, k43.w);\n"
+    "}\n";
+static const char* GR_FS = "#version 330 core\nout vec4 c;\nvoid main(){ c = vec4(0.0); }\n";
+typedef void (__stdcall *T_grTfv)(GLuint, GLsizei, const GLchar* const*, GLenum);
+typedef void (__stdcall *T_grTfb)(GLenum);
+typedef void (__stdcall *T_grTfe)(void);
+typedef void (__stdcall *T_grBbr)(GLenum, GLuint, GLuint, GLintptr, GLsizeiptr);
+typedef void (__stdcall *T_grTexb)(GLenum, GLenum, GLuint);
+typedef void (__stdcall *T_grAip)(GLuint, GLint, GLenum, GLsizei, const void*);
+typedef void (__stdcall *T_grGbs)(GLenum, GLintptr, GLsizeiptr, void*);
+static T_grTfb gr_tfb = nullptr; static T_grTfe gr_tfe = nullptr; static T_grBbr gr_bbr = nullptr; static T_grGbs gr_gbs = nullptr;
+static GLuint gr_prog = 0, gr_vao = 0, gr_inb = 0, gr_mb = 0, gr_pb = 0, gr_cb = 0, gr_tx[3] = {0, 0, 0};
+static GLint gr_utmv = -1;
+static uint32_t gr_mtop = 0;
+static uint64_t gr_st[12];   // prims, vertices, new draws, decoded vertices, content changes, dynamic refusals, resets, hashed bytes, checks, prim cycles, flush cycles, full prims
+static GLuint gr_sh(GLenum ty, const char* src) {
+    GLuint s = glCreateShader(ty); glShaderSource(s, 1, &src, nullptr); glCompileShader(s);
+    GLint ok = 0; glGetShaderiv(s, GL_COMPILE_STATUS, &ok);
+    if (!ok) { char lg[1024]; glGetShaderInfoLog(s, sizeof(lg), nullptr, lg); printf("gpu_res: error compilando: %s\n", lg); glDeleteShader(s); return 0; }
+    return s;
+}
+static bool gr_gl() {
+    if (gr_ok >= 0) return gr_ok > 0;
+    gr_ok = 0;
+    T_grTfv tfv = (T_grTfv)gl_proc("glTransformFeedbackVaryings"); T_grTexb texb = (T_grTexb)gl_proc("glTexBuffer"); T_grAip aip = (T_grAip)gl_proc("glVertexAttribIPointer");
+    gr_tfb = (T_grTfb)gl_proc("glBeginTransformFeedback"); gr_tfe = (T_grTfe)gl_proc("glEndTransformFeedback"); gr_bbr = (T_grBbr)gl_proc("glBindBufferRange"); gr_gbs = (T_grGbs)gl_proc("glGetBufferSubData");
+    if (!tfv || !texb || !aip || !gr_tfb || !gr_tfe || !gr_bbr) { printf("gpu_res: faltan funciones GL, sigo por CPU\n"); return false; }
+    GLuint a = gr_sh(GL_VERTEX_SHADER, GR_VS), b = gr_sh(GL_FRAGMENT_SHADER, GR_FS);
+    if (!a || !b) return false;
+    GLuint p = glCreateProgram(); glAttachShader(p, a); glAttachShader(p, b);
+    static const GLchar* vr[] = {"o_pos", "o_uv", "o_col", "o_tl", "o_tf", "o_tint", "o_ext", "o_tp", "o_wd", "o_wc", "o_wet", "o_wpad", "o_nrm", "o_lgt", "o_p"};
+    tfv(p, 15, vr, GL_INTERLEAVED_ATTRIBS);
+    glLinkProgram(p); glDeleteShader(a); glDeleteShader(b);
+    GLint ok = 0; glGetProgramiv(p, GL_LINK_STATUS, &ok);
+    if (!ok) { char lg[1024]; glGetProgramInfoLog(p, sizeof(lg), nullptr, lg); printf("gpu_res: error enlazando: %s\n", lg); glDeleteProgram(p); return false; }
+    gr_prog = p;
+    GLint cur = 0; glGetIntegerv(GL_CURRENT_PROGRAM, &cur);
+    glUseProgram(p);
+    glUniform1i(glGetUniformLocation(p, "gm"), 20); glUniform1i(glGetUniformLocation(p, "gp"), 21); glUniform1i(glGetUniformLocation(p, "gc"), 22);
+    gr_utmv = glGetUniformLocation(p, "tmv");
+    glUseProgram((GLuint)cur);
+    GLint mx = 0; glGetIntegerv(GL_MAX_TEXTURE_BUFFER_SIZE, &mx);
+    if (mx < 65536) mx = 65536;
+    gr_mcap = (uint32_t)std::min<int64_t>(1 << 18, (int64_t)mx / GR_MT); gr_pcap = (uint32_t)std::min<int64_t>(4096, (int64_t)mx / GR_PT);
+    GLint vao = 0, ab = 0, at = 0; glGetIntegerv(GL_VERTEX_ARRAY_BINDING, &vao); glGetIntegerv(GL_ARRAY_BUFFER_BINDING, &ab); glGetIntegerv(GL_ACTIVE_TEXTURE, &at);
+    glGenVertexArrays(1, &gr_vao); glGenBuffers(1, &gr_inb); glGenBuffers(1, &gr_mb); glGenBuffers(1, &gr_pb); glGenBuffers(1, &gr_cb);
+    glBindVertexArray(gr_vao); glBindBuffer(GL_ARRAY_BUFFER, gr_inb); glBufferData(GL_ARRAY_BUFFER, 8, nullptr, GL_STREAM_DRAW);
+    glEnableVertexAttribArray(0); aip(0, 2, GL_UNSIGNED_INT, 8, nullptr);
+    glBindBuffer(GL_TEXTURE_BUFFER, gr_mb); glBufferData(GL_TEXTURE_BUFFER, (GLsizeiptr)gr_mcap * GR_MT * 16, nullptr, GL_DYNAMIC_DRAW);
+    glBindBuffer(GL_TEXTURE_BUFFER, gr_pb); glBufferData(GL_TEXTURE_BUFFER, 16 * GR_PT, nullptr, GL_STREAM_DRAW);
+    glBindBuffer(GL_TEXTURE_BUFFER, gr_cb); glBufferData(GL_TEXTURE_BUFFER, 16 * GR_CT, nullptr, GL_STREAM_DRAW);
+    glGenTextures(3, gr_tx);
+    GLuint bufs[3] = {gr_mb, gr_pb, gr_cb};
+    for (int i = 0; i < 3; i++) { glActiveTexture(GL_TEXTURE0 + 20 + i); glBindTexture(GL_TEXTURE_BUFFER, gr_tx[i]); texb(GL_TEXTURE_BUFFER, GL_RGBA32F, bufs[i]); }
+    glBindBuffer(GL_TEXTURE_BUFFER, 0);
+    glActiveTexture((GLenum)at); glBindVertexArray((GLuint)vao); glBindBuffer(GL_ARRAY_BUFFER, (GLuint)ab);
+    gr_ok = 1;
+    printf("gpu_res: listo (mallas hasta %u vertices, %u prims por vaciado, texel max %d)\n", gr_mcap, gr_pcap, mx);
+    fflush(stdout);
+    return true;
+}
+// at the flush, CPU vertices already in gv_vtx: indices and bases of the resident jobs move after them, then one TF pass fills the tail
+static void gr_run(size_t S) {
+    uint64_t t0 = perf_clock();
+    for (int qi : gr_jobs) {
+        Job& q = queue[(size_t)qi];
+        q.x0 += (int)S;
+        uint32_t* ix = gv_idx.data() + q.y0;
+        for (int k = 0; k < q.y1; k++) ix[k] += (uint32_t)S;
+    }
+    GLint cur = 0, at = 0; glGetIntegerv(GL_CURRENT_PROGRAM, &cur); glGetIntegerv(GL_ACTIVE_TEXTURE, &at);
+    if (!gr_up.empty()) {
+        glBindBuffer(GL_TEXTURE_BUFFER, gr_mb);
+        for (const GrUp& u : gr_up) glBufferSubData(GL_TEXTURE_BUFFER, (GLintptr)u.slot * GR_MT * 16, (GLsizeiptr)u.n * GR_MT * 16, gr_mstage.data() + u.off);
+    }
+    glBindBuffer(GL_TEXTURE_BUFFER, gr_pb); glBufferData(GL_TEXTURE_BUFFER, (GLsizeiptr)gr_np * GR_PT * 16, gr_pt.data(), GL_STREAM_DRAW);
+    glBindBuffer(GL_TEXTURE_BUFFER, gr_cb); glBufferData(GL_TEXTURE_BUFFER, (GLsizeiptr)gr_nc * GR_CT * 16, gr_ct.data(), GL_STREAM_DRAW);
+    glBindBuffer(GL_TEXTURE_BUFFER, 0);
+    for (int i = 0; i < 3; i++) { glActiveTexture(GL_TEXTURE0 + 20 + i); glBindTexture(GL_TEXTURE_BUFFER, gr_tx[i]); }
+    glActiveTexture((GLenum)at);
+    glBindVertexArray(gr_vao);
+    glBindBuffer(GL_ARRAY_BUFFER, gr_inb); glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)gr_in.size() * 4, gr_in.data(), GL_STREAM_DRAW);
+    glUseProgram(gr_prog); glUniform1i(gr_utmv, tmap_variant());
+    glEnable(GL_RASTERIZER_DISCARD);
+    gr_bbr(GL_TRANSFORM_FEEDBACK_BUFFER, 0, gv_vbo, (GLintptr)(S * sizeof(VtxGL)), (GLsizeiptr)(gr_nv * sizeof(VtxGL)));
+    gr_tfb(GL_POINTS); glDrawArrays(GL_POINTS, 0, (GLsizei)gr_nv); gr_tfe();
+    gr_bbr(GL_TRANSFORM_FEEDBACK_BUFFER, 0, 0, 0, 0);
+    glDisable(GL_RASTERIZER_DISCARD);
+    glUseProgram((GLuint)cur);
+    glBindBuffer(GL_ARRAY_BUFFER, gv_vbo);
+    if (gr_refok && gr_gbs && gr_ref.size() >= gr_nv) {
+        static std::vector<VtxGL> rb; rb.resize(gr_nv);
+        gr_gbs(GL_ARRAY_BUFFER, (GLintptr)(S * sizeof(VtxGL)), (GLsizeiptr)(gr_nv * sizeof(VtxGL)), rb.data());
+        double dp = 0, du = 0, dv = 0; int dc = 0; uint32_t nc = 0, nb = 0;
+        for (uint32_t j = 0; j < gr_nv; j++) {
+            const VtxGL &r = gr_ref[j], &g = rb[j];
+            if (!(r.w > 1e-4f) || !(g.w > 1e-4f)) { if ((r.w > 1e-4f) != (g.w > 1e-4f)) nb++; continue; }
+            dp = std::max(dp, (double)std::max(std::fabs(r.x / r.w - g.x / g.w), std::max(std::fabs(r.y / r.w - g.y / g.w), std::fabs(r.z / r.w - g.z / g.w))));
+            du = std::max(du, (double)std::max(std::fabs(r.u - g.u), std::fabs(r.v - g.v)));
+            float pl = std::fabs(r.px) + std::fabs(r.py) + std::fabs(r.pz) + 1.0f;
+            dv = std::max(dv, (double)((std::fabs(r.px - g.px) + std::fabs(r.py - g.py) + std::fabs(r.pz - g.pz)) / pl));
+            int mc = 0; for (int k = 0; k < 4; k++) mc = std::max(mc, std::abs((int)((r.col >> (8 * k)) & 255) - (int)((g.col >> (8 * k)) & 255)));
+            dc = std::max(dc, mc); if (mc > 1) nc++;
+        }
+        gr_st[8]++;
+        printf("gpu_res: verificacion %llu: %u vertices, posicion max %.6f, uv max %.6f, color max %d (%u con mas de 1), vista max %.6f, detras distinto %u\n",
+               (unsigned long long)gr_st[8], gr_nv, dp, du, dc, nc, dv, nb);
+        fflush(stdout);
+        gr_cn++; gr_cnext = sc_frame + 30;
+    }
+    gr_st[10] += perf_clock() - t0;
+}
+static void gr_end() {
+    gr_nv = gr_np = gr_nc = 0; gr_cgen = 0;
+    gr_pt.clear(); gr_ct.clear(); gr_mstage.clear(); gr_up.clear(); gr_in.clear(); gr_jobs.clear();
+    gr_refok = false; gr_ref.clear();
+    if (gr_reset) { gr_reset = false; gr_mtop = 0; gr_st[6]++; gr_clear_draws(); }
+}
 static void glr_flush_queue() {
     GvTime gvt_(4);
     PERF_SUB("vaciado GL");
-    if (!glr_init()) { glr_var = 0; gv_vtx.clear(); gv_idx.clear(); gv_x.clear(); gv_agv.clear(); printf("gl: no pude preparar el programa, sigo por software\n"); return; }
+    if (!glr_init()) { glr_var = 0; gv_vtx.clear(); gv_idx.clear(); gv_x.clear(); gv_agv.clear(); gr_end(); printf("gl: no pude preparar el programa, sigo por software\n"); return; }
     glr_tex_apply();
     static bool first_one = true;
     if (first_one) { first_one = false; printf("gl: primer vaciado por GPU, %d primitivas\n", (int)queue.size()); }
@@ -4214,7 +4446,7 @@ static void glr_flush_queue() {
     const bool mixw = wt_enh && patch_wet_mixed.val && (toon_raw() == 3 || toon_raw() == 4);
     auto wmx = [mixw](const Job& q) { return mixw && !q.toon && q.fig; };   // Mixed modes: TTT fighters (no cel) also get the wet model
     { static int lm = -1; if ((int)mixw != lm) { lm = (int)mixw; printf("mojado: luchadores sin cel %s (modo cel %d)\n", mixw ? "con el modelo mojado" : "sin modelo mojado", toon_raw()); } }
-    if (!gv_vtx.empty()) {   // GPU vertex path: per-draw flags as the Job loop sets them, then one upload per flush
+    if (!gv_vtx.empty() || gr_nv) {   // GPU vertex path: per-draw flags as the Job loop sets them, then one upload per flush
         bool gw_fs = wat_fseen, gw_ss = wat_surfseen;
         if (gw) gw_fl.assign(queue.size(), 0);
         static std::vector<float> gwd;
@@ -4249,6 +4481,13 @@ static void glr_flush_queue() {
                 }
             }
             if (t.cls != 2) continue;
+            if (t.gr >= 0) {
+                const TexState& e = states[t.st_tex];
+                float sc3 = (t.d3 && e.f.width >= 480 * scale_int()) ? 1.0f : 0.0f;
+                bool ad = e.blend && ((e.bmode >> 4) & 15) == 10;
+                gr_job_k(t.gr, sc3, sc3 > 0 && !ad ? (mon && t.vh == mvh ? 1.0f : 0.25f) : 0.0f, wmx(t) && wt_enh && rn_wet > 0.0f && t.d3 ? rn_wet : 0.0f);
+                continue;
+            }
             if (gw && t.d3 && t.x1 > 0 && states[t.st_tex].f.width >= mainw) {
                 const TexState& e = states[t.st_tex];
                 float wc = wat_mode != 2 && t.sv < 8 && wat_cam[t.sv] ? 1.0f : 0.0f;
@@ -4295,7 +4534,11 @@ static void glr_flush_queue() {
         }
         if (cpe) cp_gj[11] += perf_clock() - gvu0;
         glBindBuffer(GL_ARRAY_BUFFER, gv_vbo);
-        glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)(gv_vtx.size() * sizeof(VtxGL)), gv_vtx.data(), GL_STREAM_DRAW);
+        if (gr_nv) {
+            glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)((gv_vtx.size() + gr_nv) * sizeof(VtxGL)), nullptr, GL_STREAM_DRAW);
+            if (!gv_vtx.empty()) glBufferSubData(GL_ARRAY_BUFFER, 0, (GLsizeiptr)(gv_vtx.size() * sizeof(VtxGL)), gv_vtx.data());
+            gr_run(gv_vtx.size());
+        } else glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)(gv_vtx.size() * sizeof(VtxGL)), gv_vtx.data(), GL_STREAM_DRAW);
         glBindVertexArray(gv_vao);
         glBufferData(GL_ELEMENT_ARRAY_BUFFER, (GLsizeiptr)(gv_idx.size() * 4), gv_idx.data(), GL_STREAM_DRAW);
         glBindVertexArray(glr_vao);
@@ -4515,23 +4758,26 @@ static void glr_flush_queue() {
             glr_draw_batch();
             if (cpe) cg[2] = perf_clock();
             size_t ib = (size_t)t.y0, ni = (size_t)t.y1;
+            bool hgr = t.gr >= 0;
             while (i + 1 < queue.size() && i + 1 != cdk_at) {
                 const Job& q = queue[i + 1];
                 if (q.cls != 2 || q.st_tex != t.st_tex || q.sv != t.sv || (size_t)q.y0 != ib + ni) break;
+                hgr |= q.gr >= 0;
                 if (olb_merge()) olbj(q);
                 gst(q);
                 ni += (size_t)q.y1; i++;
                 if (cpe) cp_gj[8]++;
             }
             if (cpe) cg[3] = perf_clock();
-            glr_pend_copy(gv_vtx.data(), gv_idx.data() + ib, ni);
+            if (hgr) { if ((glr_pend_abs || glr_pend_self) && glr_current) glr_copy_box(glr_current, 0, 0, (float)glr_current->w, (float)glr_current->h); glr_pend_abs = glr_pend_self = false; }
+            else glr_pend_copy(gv_vtx.data(), gv_idx.data() + ib, ni);
             if (cpe) cg[4] = perf_clock();
             gq_cat = gq_next;
             GqZone gqz_(gq_cat);
-            bool lite = glr_st_lite && glr_lite_on() && glr_vtx_plain(gv_vtx.data() + t.x0, (size_t)(queue[i].x0 + queue[i].x1 - t.x0));
+            bool lite = glr_st_lite && glr_lite_on() && !hgr && glr_vtx_plain(gv_vtx.data() + t.x0, (size_t)(queue[i].x0 + queue[i].x1 - t.x0));
             if (cpe) cg[5] = perf_clock();
             glr_draw_n++; if (lite) { glr_lite_n++; glUseProgram(glr_lite); }
-            gq_area(gq_cat, gv_vtx.data(), gv_idx.data() + ib, ni);
+            if (!hgr) gq_area(gq_cat, gv_vtx.data(), gv_idx.data() + ib, ni);
             if (cpe) cg[6] = perf_clock();
             bool wmask = wat_enh && psp_map_wimm && t.wsf && !t.sv && t.d3 && e.f.width >= mainw;
             if (wmask) { gw_mask.push_back({ib, ni, (int)t.st_tex}); wsf_frame += (int)(ni / 3); }
@@ -4677,6 +4923,7 @@ static void glr_flush_queue() {
     if (wk_now && patch_water_mask_keep.val && glr_current && glr_current->width >= mainw) { wk_save(glr_current); glUseProgram(glr_prog); glBindVertexArray(glr_vao); }
     glr_wvtx.clear();
     gv_vtx.clear(); gv_idx.clear(); gv_x.clear(); gv_agv.clear();
+    gr_end();
     gv_tn_fit();
 }
 
