@@ -4232,7 +4232,7 @@ static void gr_run(size_t S) {
         uint32_t* ix = gv_idx.data() + q.y0;
         for (int k = 0; k < q.y1; k++) ix[k] += (uint32_t)S;
     }
-    GLint cur = 0, at = 0; glGetIntegerv(GL_CURRENT_PROGRAM, &cur); glGetIntegerv(GL_ACTIVE_TEXTURE, &at);
+    GLint cur = 0; glGetIntegerv(GL_CURRENT_PROGRAM, &cur);
     if (!gr_up.empty()) {
         glBindBuffer(GL_TEXTURE_BUFFER, gr_mb);
         for (const GrUp& u : gr_up) glBufferSubData(GL_TEXTURE_BUFFER, (GLintptr)u.slot * GR_MT * 16, (GLsizeiptr)u.n * GR_MT * 16, gr_mstage.data() + u.off);
@@ -4240,8 +4240,6 @@ static void gr_run(size_t S) {
     glBindBuffer(GL_TEXTURE_BUFFER, gr_pb); glBufferData(GL_TEXTURE_BUFFER, (GLsizeiptr)gr_np * GR_PT * 16, gr_pt.data(), GL_STREAM_DRAW);
     glBindBuffer(GL_TEXTURE_BUFFER, gr_cb); glBufferData(GL_TEXTURE_BUFFER, (GLsizeiptr)gr_nc * GR_CT * 16, gr_ct.data(), GL_STREAM_DRAW);
     glBindBuffer(GL_TEXTURE_BUFFER, 0);
-    for (int i = 0; i < 3; i++) { glActiveTexture(GL_TEXTURE0 + 20 + i); glBindTexture(GL_TEXTURE_BUFFER, gr_tx[i]); }
-    glActiveTexture((GLenum)at);
     glBindVertexArray(gr_vao);
     glBindBuffer(GL_ARRAY_BUFFER, gr_inb); glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)gr_in.size() * 4, gr_in.data(), GL_STREAM_DRAW);
     glUseProgram(gr_prog); glUniform1i(gr_utmv, tmap_variant());

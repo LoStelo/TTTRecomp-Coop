@@ -4602,7 +4602,7 @@ static int gr_var = -1, gr_chk_var = -1;
 static int gr_mode() { if (gr_var < 0) { const char* e = getenv("TTT_GPU_RES"); gr_var = e && *e ? atoi(e) : 0; const char* c = getenv("TTT_GPU_RES_CHECK"); gr_chk_var = c && *c == '1'; if (gr_var) { printf("gpu_res: modo %d%s\n", gr_var, gr_chk_var ? ", con verificacion" : ""); fflush(stdout); } } return gr_var; }
 struct GrDraw {
     uint32_t va, ia, vt, n, type; uint64_t h = 0; uint32_t slot = 0, nu = 0, last = 0, chg = 0, cf = 0, bad = 0, lo = 0, span = 0, isz = 0;
-    std::vector<uint32_t> adr, idx; std::vector<std::pair<uint32_t, float>> smp; float bb[8][6]; uint8_t bm = 0;
+    std::vector<uint32_t> adr, idx; float bb[8][6], bc[8]; uint8_t bm = 0;
 };
 static std::unordered_map<uint64_t, GrDraw> gr_draws;
 static void gr_clear_draws() { gr_draws.clear(); }
@@ -4620,7 +4620,7 @@ static bool gr_build(GrDraw& g, const Fmt& fm, int type, int n) {
     static std::vector<uint32_t> loc;
     if (++stamp == 0) { memset(st, 0, sizeof(st)); stamp = 1; }
     if ((int)loc.size() < n) loc.resize(n);
-    g.adr.clear(); g.idx.clear(); g.smp.clear();
+    g.adr.clear(); g.idx.clear();
     uint32_t lo = 0xFFFFFFFFu, hi = 0;
     if (!fm.idx) { for (int i = 0; i < n; i++) { g.adr.push_back(g.va + (uint32_t)i * fm.stride); loc[i] = (uint32_t)i; } lo = 0; hi = (uint32_t)n - 1; }
     else {
@@ -4640,7 +4640,7 @@ static bool gr_build(GrDraw& g, const Fmt& fm, int type, int n) {
     g.slot = gr_mtop; gr_mtop += g.nu;
     uint32_t off = (uint32_t)gr_mstage.size();
     gr_mstage.resize(off + (size_t)g.nu * GR_MT * 4);
-    for (int i = 0; i < 8; i++) { g.bb[i][0] = g.bb[i][1] = g.bb[i][2] = 1e30f; g.bb[i][3] = g.bb[i][4] = g.bb[i][5] = -1e30f; }
+    for (int i = 0; i < 8; i++) { g.bb[i][0] = g.bb[i][1] = g.bb[i][2] = 1e30f; g.bb[i][3] = g.bb[i][4] = g.bb[i][5] = -1e30f; g.bc[i] = 0; }
     g.bm = 0;
     int tp = fm.pos == 3 ? 4 : fm.pos, tn = fm.nrm == 3 ? 4 : fm.nrm, tw = fm.wt == 3 ? 4 : fm.wt;
     for (uint32_t j = 0; j < g.nu; j++) {
@@ -4658,7 +4658,7 @@ static bool gr_build(GrDraw& g, const Fmt& fm, int type, int n) {
             float w = i < fm.nw ? read_weight(d + fm.o_wt + i * tw, fm.wt) : 0.0f;
             o[8 + i] = w;
             if (w != 0.0f) {
-                float* b = g.bb[i]; g.bm |= (uint8_t)(1u << i);
+                float* b = g.bb[i]; g.bm |= (uint8_t)(1u << i); g.bc[i] += 1.0f;
                 b[0] = std::min(b[0], px); b[1] = std::min(b[1], py); b[2] = std::min(b[2], pz); b[3] = std::max(b[3], px); b[4] = std::max(b[4], py); b[5] = std::max(b[5], pz);
             }
         }
@@ -4666,11 +4666,8 @@ static bool gr_build(GrDraw& g, const Fmt& fm, int type, int n) {
         else { o[16] = -1.0f; o[17] = o[18] = o[19] = 0.0f; }
     }
     gr_up.push_back({g.slot, g.nu, off});
-    static std::vector<uint32_t> occ; occ.assign(g.nu, 0);
-    for (uint32_t k : g.idx) occ[k]++;
-    uint32_t step = std::max(1u, g.nu / 24); double ws = 0;
-    for (uint32_t j = 0; j < g.nu; j += step) if (occ[j]) { g.smp.push_back({j, (float)occ[j]}); ws += occ[j]; }
-    if (ws > 0) for (auto& q : g.smp) q.second = (float)(q.second * g.idx.size() / ws);
+    float bs = 0; for (int i = 0; i < 8; i++) bs += g.bc[i];
+    for (int i = 0; i < 8; i++) g.bc[i] = bs > 0 ? g.bc[i] * g.nu / bs : 0.0f;
     gr_st[2]++; gr_st[3] += g.nu;
     return true;
 }
@@ -4693,32 +4690,21 @@ static void gr_put_c(float* T, const VtxC& C) {
         for (int i = 0; i < 3; i++) { L[16 + i] = Q.lac[i]; L[20 + i] = Q.ldcm[i]; }
     }
 }
-// screen of a model-space point under bone b (box proxy for the outline and fighter sums)
-static bool gr_scr(const GvD& D, const VtxC& C, const float* m, float x, float y, float z, float* sx, float* sy, float* vz) {
-    float s[3], w[3], vi[3], o[4];
-    if (m) mat43(m, x, y, z, s, true); else { s[0] = x; s[1] = y; s[2] = z; }
-    mat43(D.X.W, s[0], s[1], s[2], w, true); mat43(D.X.V, w[0], w[1], w[2], vi, true); mat44(D.X.P, vi[0], vi[1], vi[2], o);
-    o[0] *= D.X.ax; o[1] *= D.X.ay;
-    if (D.X.split) { o[0] = o[0] * D.X.ssx + D.X.sox * o[3]; o[1] = o[1] * D.X.ssy + D.X.soy * o[3]; }
-    if (D.X.pnl) { o[0] = o[0] * D.X.ps + D.X.pox * o[3]; o[1] = o[1] * D.X.ps + D.X.pdy * D.X.pys * o[3]; }
-    *vz = std::fabs(vi[2]);
-    if (!(o[3] > 1e-4f)) return false;
-    const float u0[2] = {0, 0};
-    VP p = to_screen_c(C, o, 0, u0, true);
-    *sx = p.x; *sy = p.y;
-    return true;
+static void gr_cmp(const float* A, const float* B, float* o) {   // o = A after B (mat43 layout)
+    for (int c = 0; c < 3; c++) mat43(A, B[3 * c], B[3 * c + 1], B[3 * c + 2], o + 3 * c, false);
+    mat43(A, B[9], B[10], B[11], o + 9, true);
 }
-static uint64_t gr_rj[6];   // refused: surface, env map, format, GL, no room, mesh full
+static uint64_t gr_rj[6], gr_seg[4];   // refused: surface, env map, format, GL, no room, mesh full | cycles: lookup and signature, constants, indices, box
 static void gr_report() {
     if (sc_frame < gr_rep_f + 300) return;
     if (gr_rep_f) {
         double f = (double)(sc_frame - gr_rep_f);
-        printf("gpu_res: por cuadro %.0f prims, %.0f vertices, %.2f M ciclos en prims, %.2f M ciclos en vaciado, %.0f KB firmados | rechazos por cuadro: superficie %.0f, entorno %.0f, formato %.0f, GL %.0f, sin lugar %.0f, mallas llenas %.0f | total %llu dibujos nuevos (%llu vertices), %llu cambios, %llu rechazos dinamicos, %llu reinicios, mallas %u de %u vertices\n",
-               gr_st[0] / f, gr_st[1] / f, gr_st[9] / f / 1e6, gr_st[10] / f / 1e6, gr_st[7] / f / 1024.0, gr_rj[0] / f, gr_rj[1] / f, gr_rj[2] / f, gr_rj[3] / f, gr_rj[4] / f, gr_rj[5] / f,
+        printf("gpu_res: por cuadro %.0f prims, %.0f vertices, %.2f M ciclos en prims, %.2f M ciclos en vaciado, %.0f KB firmados | partes M ciclos: busqueda y firma %.2f, constantes %.2f, indices %.2f, caja %.2f | rechazos por cuadro: superficie %.0f, entorno %.0f, formato %.0f, GL %.0f, sin lugar %.0f, mallas llenas %.0f | total %llu dibujos nuevos (%llu vertices), %llu cambios, %llu rechazos dinamicos, %llu reinicios, mallas %u de %u vertices\n",
+               gr_st[0] / f, gr_st[1] / f, gr_st[9] / f / 1e6, gr_st[10] / f / 1e6, gr_st[7] / f / 1024.0, gr_seg[0] / f / 1e6, gr_seg[1] / f / 1e6, gr_seg[2] / f / 1e6, gr_seg[3] / f / 1e6, gr_rj[0] / f, gr_rj[1] / f, gr_rj[2] / f, gr_rj[3] / f, gr_rj[4] / f, gr_rj[5] / f,
                (unsigned long long)gr_st[2], (unsigned long long)gr_st[3], (unsigned long long)gr_st[4], (unsigned long long)gr_st[5], (unsigned long long)gr_st[6], gr_mtop, gr_mcap);
         fflush(stdout);
     }
-    gr_rep_f = sc_frame; gr_st[0] = gr_st[1] = gr_st[7] = gr_st[9] = gr_st[10] = 0; for (auto& x : gr_rj) x = 0;
+    gr_rep_f = sc_frame; gr_st[0] = gr_st[1] = gr_st[7] = gr_st[9] = gr_st[10] = 0; for (auto& x : gr_rj) x = 0; for (auto& x : gr_seg) x = 0;
 }
 static bool gr_try(const Fmt& fm, int type, int n, TexState& e, float sw, float sh, float tw, float th, bool tf_) {
     gr_report();
@@ -4751,6 +4737,7 @@ static bool gr_try(const Fmt& fm, int type, int n, TexState& e, float sw, float 
         }
         g->last = fr;
     }
+    uint64_t t1 = perf_clock(); gr_seg[0] += t1 - t0;
     size_t ni = g->idx.size();
     if (gv_idx.size() + ni > gv_idx.capacity()) { if (gv_dqn) gv_defer_run(); gv_idx.reserve(gv_idx.capacity() * 2 + ni); gv_tn_fit(); }
     if (!gr_np) gr_cnow = gr_chk_var > 0 && gr_cn < 6 && sc_frame >= gr_cnext;
@@ -4769,7 +4756,9 @@ static bool gr_try(const Fmt& fm, int type, int n, TexState& e, float sw, float 
     D.nu = g->nu; D.sw = sw; D.sh = sh; D.tw = tw; D.th = th;
     if (ge_fast2()) { tc_tex_upd(); D.itw = tc_tw; D.ith = tc_th; } else { Tex tx = tex(); D.itw = tx.w; D.ith = tx.h; }
     D.tt = false; D.tint = 0; D.tp = 0; D.epoch = toon_epoch; D.qi = -1; D.ag = false; D.tno = nullptr;
-    gv_consts(D.A, D.B, D.bx0, D.by0, D.bx1, D.by1, gc_mode());
+    static uint64_t cg = 0; static float cA[3], cB[3];
+    if (cg != C.gen || !cg) { gv_consts(D.A, D.B, D.bx0, D.by0, D.bx1, D.by1, gc_mode()); memcpy(cA, D.A, 12); memcpy(cB, D.B, 12); cg = C.gen; }
+    else { memcpy(D.A, cA, 12); memcpy(D.B, cB, 12); }
     uint32_t pi = gr_np++;
     gr_pt.resize((size_t)gr_np * GR_PT * 4);
     float* P = gr_pt.data() + (size_t)pi * GR_PT * 4;
@@ -4784,6 +4773,7 @@ static bool gr_try(const Fmt& fm, int type, int n, TexState& e, float sw, float 
     K[16] = (float)D.itw; K[17] = (float)D.ith; K[18] = (float)nw; K[19] = (float)(gr_nc - 1);
     K[20] = D.A[0]; K[21] = D.A[1]; K[22] = D.A[2];
     K[24] = D.B[0]; K[25] = D.B[1]; K[26] = D.B[2];
+    uint64_t t2 = perf_clock(); gr_seg[1] += t2 - t1;
     uint32_t base = gr_nv;
     size_t io = gr_in.size(); gr_in.resize(io + (size_t)g->nu * 2);
     for (uint32_t j = 0; j < g->nu; j++) { gr_in[io + 2 * j] = g->slot + j; gr_in[io + 2 * j + 1] = pi; }
@@ -4797,34 +4787,37 @@ static bool gr_try(const Fmt& fm, int type, int n, TexState& e, float sw, float 
     uint32_t ib = (uint32_t)gv_idx.size();
     gv_idx.resize(ib + ni);
     { uint32_t* o = gv_idx.data() + ib; const uint32_t* s = g->idx.data(); for (size_t k = 0; k < ni; k++) o[k] = s[k] + base; }
+    uint64_t t3 = perf_clock(); gr_seg[2] += t3 - t2;
     GvAg a; a.b[0] = a.b[1] = 1e30f; a.b[2] = a.b[3] = -1e30f; a.big = false; a.tn = false; a.z0 = 1e30f; a.z1 = 0; for (double& v : a.s) v = 0;
-    auto box = [&](float x, float y, float vz, bool ok) {
-        a.z0 = std::min(a.z0, vz); a.z1 = std::max(a.z1, vz);
-        if (!ok) { a.big = true; return; }
-        a.b[0] = std::min(a.b[0], x); a.b[1] = std::min(a.b[1], y); a.b[2] = std::max(a.b[2], x); a.b[3] = std::max(a.b[3], y);
-    };
-    for (int b = 0; b < 8; b++) {
+    gr_so.push_back((uint32_t)(gr_smp.size() / 4)); uint32_t ns = 0;
+    float VW[12]; gr_cmp(D.X.V, D.X.W, VW);
+    for (int b = 0; b < 8; b++) {   // bone boxes to the screen (box, depth range) and their centres in view space (water samples)
         if (!(g->bm >> b & 1)) continue;
+        float M[12]; if (nw) gr_cmp(VW, D.bn[b], M); else memcpy(M, VW, sizeof(M));
         const float* q = g->bb[b];
+        float cv[3]; mat43(M, (q[0] + q[3]) * 0.5f, (q[1] + q[4]) * 0.5f, (q[2] + q[5]) * 0.5f, cv, true);
+        gr_smp.push_back(cv[0]); gr_smp.push_back(cv[1]); gr_smp.push_back(cv[2]); gr_smp.push_back(g->bc[b]); ns++;
         for (int c = 0; c < 8; c++) {
-            float x, y, vz; bool ok = gr_scr(D, C, nw ? D.bn[b] : nullptr, q[c & 1 ? 3 : 0], q[c & 2 ? 4 : 1], q[c & 4 ? 5 : 2], &x, &y, &vz);
-            box(x, y, vz, ok);
+            float vi[3], o[4];
+            mat43(M, q[c & 1 ? 3 : 0], q[c & 2 ? 4 : 1], q[c & 4 ? 5 : 2], vi, true);
+            mat44(D.X.P, vi[0], vi[1], vi[2], o);
+            o[0] *= D.X.ax; o[1] *= D.X.ay;
+            if (D.X.split) { o[0] = o[0] * D.X.ssx + D.X.sox * o[3]; o[1] = o[1] * D.X.ssy + D.X.soy * o[3]; }
+            if (D.X.pnl) { o[0] = o[0] * D.X.ps + D.X.pox * o[3]; o[1] = o[1] * D.X.ps + D.X.pdy * D.X.pys * o[3]; }
+            float vz = std::fabs(vi[2]); a.z0 = std::min(a.z0, vz); a.z1 = std::max(a.z1, vz);
+            if (!(o[3] > 1e-4f)) { a.big = true; continue; }
+            float iw = 1.0f / o[3], x = (C.vx + C.sx * o[0] * iw - C.ox) * C.ke, y = (C.vy + C.sy * o[1] * iw - C.oy) * C.ke;
+            a.b[0] = std::min(a.b[0], x); a.b[1] = std::min(a.b[1], y); a.b[2] = std::max(a.b[2], x); a.b[3] = std::max(a.b[3], y);
         }
     }
+    gr_sn.push_back(ns);
     if (!g->bm) a.big = true;
-    if (a.b[0] <= a.b[2]) { float px = (a.b[2] - a.b[0]) * 0.01f + 1.0f, py = (a.b[3] - a.b[1]) * 0.01f + 1.0f; a.b[0] -= px; a.b[2] += px; a.b[1] -= py; a.b[3] += py; }
-    gr_so.push_back((uint32_t)(gr_smp.size() / 4)); gr_sn.push_back((uint32_t)g->smp.size());
-    float wv = g->smp.empty() ? 0.0f : (float)g->nu / (float)g->smp.size();
-    for (const auto& q : g->smp) {
-        float scr[7], c4[4], uv[2], vp[4]; uint32_t col, fn;
-        Vert v = read_vert(fm, g->adr[q.first], scr, D.bn, &D.amb);
-        to_clip_core(C, v, c4, &col, uv, vp, &fn, D.itw, D.ith, &D.X);
-        gr_smp.push_back(vp[0]); gr_smp.push_back(vp[1]); gr_smp.push_back(vp[2]); gr_smp.push_back(wv);
-        if (!(c4[3] > 1e-4f)) continue;
-        VP p = to_screen_c(C, c4, col, uv, true);
-        double w = q.second;
-        a.s[0] += w; a.s[1] += w * p.x; a.s[2] += w * p.y; a.s[3] += w * (double)p.x * p.x; a.s[4] += w * (double)p.y * p.y;
+    if (a.b[0] <= a.b[2]) {
+        float px = (a.b[2] - a.b[0]) * 0.01f + 1.0f, py = (a.b[3] - a.b[1]) * 0.01f + 1.0f; a.b[0] -= px; a.b[2] += px; a.b[1] -= py; a.b[3] += py;
+        double n = (double)ni, cx = 0.5 * (a.b[0] + a.b[2]), cy = 0.5 * (a.b[1] + a.b[3]), wx = a.b[2] - a.b[0], wy = a.b[3] - a.b[1];   // index sums of a box filled evenly
+        a.s[0] = n; a.s[1] = n * cx; a.s[2] = n * cy; a.s[3] = n * (cx * cx + wx * wx / 12.0); a.s[4] = n * (cy * cy + wy * wy / 12.0);
     }
+    gr_seg[3] += perf_clock() - t3;
     Job t;
     t.cls = 2; t.col_flat = 0; t.signature = 0;
     t.toon = 0; t.fig = tf_; t.glow = tf_ ? glow_now : 0;
