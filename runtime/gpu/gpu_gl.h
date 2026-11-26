@@ -4232,7 +4232,6 @@ static void gr_run(size_t S) {
         for (int k = 0; k < q.y1; k++) ix[k] += (uint32_t)S;
     }
     uint64_t t1 = perf_clock(); gr_fs[0] += t1 - t0;
-    GLint cur = 0; glGetIntegerv(GL_CURRENT_PROGRAM, &cur);
     if (!gr_up.empty()) {
         glBindBuffer(GL_TEXTURE_BUFFER, gr_mb);
         for (const GrUp& u : gr_up) glBufferSubData(GL_TEXTURE_BUFFER, (GLintptr)u.slot * GR_MT * 16, (GLsizeiptr)u.n * GR_MT * 16, gr_mstage.data() + u.off);
@@ -4249,7 +4248,7 @@ static void gr_run(size_t S) {
     gr_tfb(GL_POINTS); glDrawArrays(GL_POINTS, 0, (GLsizei)gr_nv); gr_tfe();
     gr_bbr(GL_TRANSFORM_FEEDBACK_BUFFER, 0, 0, 0, 0);
     glDisable(GL_RASTERIZER_DISCARD);
-    glUseProgram((GLuint)cur);
+    glUseProgram(glr_prog);   // the flush draws with glr_prog from its start (no glGet: a sync point with threaded drivers)
     glBindBuffer(GL_ARRAY_BUFFER, gv_vbo);
     uint64_t t3 = perf_clock(); gr_fs[2] += t3 - t2;
     if (gr_refok && gr_gbs && gr_ref.size() >= gr_nv) {

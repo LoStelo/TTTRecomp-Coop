@@ -4599,7 +4599,7 @@ static bool gq_chk() { static int v = -1; if (v < 0) { const char* e = getenv("T
 // GPU resident skinned draws (TTT_GPU_RES=1): each draw (vertex and index buffer, type, count) is decoded once and kept on the GPU;
 // per frame only its content signature, constants and local indices; TTT_GPU_RES_CHECK=1 compares 6 flushes with the CPU path
 static int gr_var = -1, gr_chk_var = -1;
-static int gr_mode() { if (gr_var < 0) { const char* e = getenv("TTT_GPU_RES"); gr_var = e && *e ? atoi(e) : 0; const char* c = getenv("TTT_GPU_RES_CHECK"); gr_chk_var = c && *c == '1'; if (gr_var) { printf("gpu_res: modo %d%s\n", gr_var, gr_chk_var ? ", con verificacion" : ""); fflush(stdout); } } return gr_var; }
+static int gr_mode() { if (gr_var < 0) { const char* e = getenv("TTT_GPU_RES"); gr_var = e && *e ? atoi(e) : 1; const char* c = getenv("TTT_GPU_RES_CHECK"); gr_chk_var = c && *c == '1'; if (gr_var) { printf("gpu_res: modo %d%s\n", gr_var, gr_chk_var ? ", con verificacion" : ""); fflush(stdout); } } return gr_var; }
 struct GrDraw {
     uint32_t va, ia, vt, n, type; uint64_t h = 0; uint32_t slot = 0, nu = 0, last = 0, chg = 0, cf = 0, bad = 0, lo = 0, span = 0, isz = 0;
     std::vector<uint32_t> adr, idx; float bb[8][6], bc[8]; uint8_t bm = 0;
