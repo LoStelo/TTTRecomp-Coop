@@ -2671,7 +2671,7 @@ static void check_signatures() {
     }
 }
 
-static uint64_t cp_box[3], cp_job[4][2], cp_op[256][2], cp_em[2][5], cp_st[4], cp_gj[12], cp_vq[12], cp_tj[8], cp_lj[12], cp_lg[8], cp_db[5], cp_at[4], cp_ap[9], cp_pr[9], cp_mk[256][2]; static int cp_var = -1;
+static uint64_t cp_2d[10]; static uint64_t cp_box[3], cp_job[4][2], cp_op[256][2], cp_em[2][5], cp_st[4], cp_gj[12], cp_vq[12], cp_tj[8], cp_lj[12], cp_lg[8], cp_db[5], cp_at[4], cp_ap[9], cp_pr[9], cp_mk[256][2]; static int cp_var = -1;
 static bool cp_on() { if (cp_var < 0) { const char* e = getenv("TTT_CPU_PROBE"); cp_var = e && *e ? atoi(e) : 0; } return cp_var > 0; }
 struct LjT { uint64_t t0, ex = 0; LjT(bool on) : t0(on ? perf_clock() : 0) {} ~LjT() { if (t0) { cp_lj[0] += perf_clock() - t0 - ex; cp_lj[1]++; } } };
 struct CpJob { uint64_t t0; int k; CpJob(int c) : t0(cp_on() ? perf_clock() : 0), k(c < 0 || c > 3 ? 3 : c) {} ~CpJob() { if (t0) { cp_job[k][0] += perf_clock() - t0; cp_job[k][1]++; } } };
@@ -2837,6 +2837,7 @@ static void clip_box(int& x0, int& y0, int& x1, int& y1) {
 static void rasterize(const VP& a0_, const VP& b0_, const VP& c0_, bool texture, bool cleared, bool gouraud, bool inv) {
     SProf sp_(2);
     gp_n[4]++;
+    struct C2 { uint64_t t0; C2(bool on) : t0(on ? perf_clock() : 0) { if (t0) cp_2d[1]++; } ~C2() { if (t0) cp_2d[0] += perf_clock() - t0; } } c2_(in_2d && cp_on());
     VP a0 = a0_, b0 = b0_, c0 = c0_;
     if (tint() && texture && !cleared && sc_act >= 0) {
         uint32_t t = TINTES[sc_act % 12];
@@ -2872,6 +2873,8 @@ static void rasterize(const VP& a0_, const VP& b0_, const VP& c0_, bool texture,
     bool reuse = patch_ge_fast.val && memo_serial == prim_serial && memo_flags == fl;
     TexState& e = reuse ? memo_e : e_own;
     bool in_vram = false;
+    uint64_t c2s = c2_.t0 ? perf_clock() : 0;
+    if (c2s) cp_2d[reuse ? 3 : 4]++;
     if (reuse) apply_sampling(e);
     else {
         prepare_tex_state(e, texture, cleared, gouraud);
@@ -2879,6 +2882,7 @@ static void rasterize(const VP& a0_, const VP& b0_, const VP& c0_, bool texture,
         if (texture && !in_vram && e.t.levels <= 1 && e.t.w >= 8 && e.t.h >= 8 && !(patch_ge_fast.val && e.chain)) e.chain = chain_of(e.t);
         if (patch_ge_fast.val && !in_vram) { memo_e = e; memo_serial = prim_serial; memo_flags = fl; }
     }
+    if (c2s) { cp_2d[2] += perf_clock() - c2s; if (in_vram) cp_2d[5]++; }
     split_tris[split_now]++;
     if (x0 < e.sx0) x0 = e.sx0;
     if (y0 < e.sy0) y0 = e.sy0;
@@ -3181,6 +3185,7 @@ static float outline_width() {
 void psp_window_target(int* w, int* h);
 
 static void sprite(const Vert& a, const Vert& b, bool texture, bool cleared) {
+    struct C2 { uint64_t t0; C2(bool on) : t0(on ? perf_clock() : 0) { if (t0) cp_2d[7]++; } ~C2() { if (t0) cp_2d[6] += perf_clock() - t0; } } c2_(cp_on());
     FB f = fb();
     Tex t = tex();
 #if TTT_DIAG
@@ -5479,6 +5484,9 @@ static void gv_report() {
                cp_gj[7] / d, cp_gj[8] / d, cp_gj[10] / d, cp_gj[9] / d / 1e6, cp_gj[0] / d / 1e6, cp_gj[1] / d / 1e6, cp_gj[6] / d / 1e6, cp_gj[2] / d / 1e6, cp_gj[3] / d / 1e6, cp_gj[4] / d / 1e6, cp_gj[5] / d / 1e6, cp_gj[11] / d / 1e6, gv_ag_on() ? ", sumas en hilos" : "");
         printf("cpu: prim fuera de gv_prim M ciclos por cuadro (%.0f prims, %.0f por GPU): cabecera %.2f, piel y puntos %.2f, partes del luchador %.2f, camara atm %.2f, sol cel %.2f, resto %.2f | gv_prim %.2f | comando 04 total %.2f\n",
                cp_pr[8] / d, cp_pr[7] / d, cp_pr[0] / d / 1e6, cp_pr[1] / d / 1e6, cp_pr[2] / d / 1e6, cp_pr[3] / d / 1e6, cp_pr[4] / d / 1e6, cp_pr[5] / d / 1e6, cp_pr[6] / d / 1e6, cp_op[4][0] / d / 1e6);
+        printf("cpu: 2D al encolar M ciclos por cuadro: triangulos %.2f (%.0f, estado %.2f: reusado %.0f, armado %.0f, de destino %.0f) | sprites %.2f (%.0f) | prims 2D %.0f\n",
+               cp_2d[0] / d / 1e6, cp_2d[1] / d, cp_2d[2] / d / 1e6, cp_2d[3] / d, cp_2d[4] / d, cp_2d[5] / d, cp_2d[6] / d / 1e6, cp_2d[7] / d, cp_2d[8] / d);
+        memset(cp_2d, 0, sizeof cp_2d);
         {
             int mt[8], mn = 0;
             for (int j = 0; j < 8; j++) { int b = -1; for (int i = 0; i < 256; i++) { bool u = false; for (int q = 0; q < mn; q++) u |= mt[q] == i; if (!u && cp_mk[i][0] && (b < 0 || cp_mk[i][0] > cp_mk[b][0])) b = i; } if (b < 0) break; mt[mn++] = b; }
@@ -5560,7 +5568,7 @@ static void primitive_one(uint32_t arg) {
     // with TMAP 1 or 2 the uv come from position or normal, the vertex does not need them
     bool texture = (R[0x1E] & 1) && (fm.tc || (R[0xC0] & 3)) && !cleared;
     bool d3 = !fm.through;
-    if (!d3) { if (cleared) pk_clr++; else if (texture) pk_tex++; else pk_flat++; }
+    if (!d3) { if (cleared) pk_clr++; else if (texture) pk_tex++; else pk_flat++; if (pq0) cp_2d[8]++; }
     if (rm_track && texture && !(d3 && fm.wt) && psp_tex_bigmenu && room_quad(fm, n, d3)) { if (!fm.idx) v_addr += n * fm.stride; return; }
     if (texture) list_trace(fm, n, d3);
     if (sz_dbg) {
