@@ -1070,6 +1070,8 @@ static std::vector<GrUp> gr_up;
 static std::vector<uint32_t> gr_in;
 static std::vector<int> gr_jobs;
 static std::vector<VtxGL> gr_ref;
+static std::vector<float> gr_smp;   // per prim samples: view position and vertex weight (water)
+static std::vector<uint32_t> gr_so, gr_sn;
 static uint32_t gr_nv = 0, gr_np = 0, gr_nc = 0, gr_mcap = 0, gr_pcap = 0;
 static uint64_t gr_cgen = 0;
 static bool gr_reset = false, gr_cnow = false, gr_refok = false;
@@ -4159,7 +4161,7 @@ static const char* GR_VS =
     "                 (2.0 * k43.z / 65535.0 - 1.0) * o.w + 2.0 * k42.z / 65535.0 * o.z, o.w);\n"
     "    o_uv = vec2(uv.x / k40.z, uv.y / k40.w);\n"
     "  }\n"
-    "  o_col = col; o_tl = -9.0; o_tf = k42.w; o_tint = 0u; o_ext = 0u; o_tp = 0u; o_wd = -1e4; o_wc = 0.0; o_wet = P(pb + 44).x; o_wpad = 0.0; o_nrm = 0u; o_lgt = 0u;\n"
+    "  o_col = col; o_tl = -9.0; o_tf = k42.w; o_tint = 0u; o_ext = 0u; o_tp = 0u; vec4 k44 = P(pb + 44); o_wd = k44.y > 0.5 ? dot(P(pb + 45).xyz, vi) + P(pb + 45).w : -1e4; o_wc = k44.z; o_wet = k44.x; o_wpad = 0.0; o_nrm = 0u; o_lgt = 0u;\n"
     "  o_p = vec4(vi, k43.w);\n"
     "}\n";
 static const char* GR_FS = "#version 330 core\nout vec4 c;\nvoid main(){ c = vec4(0.0); }\n";
@@ -4275,7 +4277,7 @@ static void gr_run(size_t S) {
 static void gr_end() {
     gr_nv = gr_np = gr_nc = 0; gr_cgen = 0;
     gr_pt.clear(); gr_ct.clear(); gr_mstage.clear(); gr_up.clear(); gr_in.clear(); gr_jobs.clear();
-    gr_refok = false; gr_ref.clear();
+    gr_refok = false; gr_ref.clear(); gr_smp.clear(); gr_so.clear(); gr_sn.clear();
     if (gr_reset) { gr_reset = false; gr_mtop = 0; gr_st[6]++; gr_clear_draws(); }
 }
 static void glr_flush_queue() {
@@ -4481,11 +4483,55 @@ static void glr_flush_queue() {
                 }
             }
             if (t.cls != 2) continue;
-            if (t.gr >= 0) {
+            if (t.gr >= 0) {   // resident draw: the same flags from its samples, the shader applies them
                 const TexState& e = states[t.st_tex];
+                float wetv = wmx(t) && wt_enh && rn_wet > 0.0f && t.d3 ? rn_wet : 0.0f;
+                if (gw && t.d3 && t.x1 > 0 && e.f.width >= mainw) {
+                    float* P = gr_pt.data() + (size_t)t.gr * GR_PT * 4;
+                    float wc = wat_mode != 2 && t.sv < 8 && wat_cam[t.sv] ? 1.0f : 0.0f;
+                    float kq[4]; bool q = wat_k(t, kq);
+                    uint32_t sn = gr_sn[t.gr]; const float* S = gr_smp.data() + (size_t)gr_so[t.gr] * 4;
+                    gwd.resize((size_t)sn + 1);
+                    float* wd = gwd.data();
+                    for (uint32_t k = 0; k < sn; k++) wd[k] = q ? WAT_SIGN * (kq[0] * S[4 * k] + kq[1] * S[4 * k + 1] + kq[2] * S[4 * k + 2] + kq[3] - wlv) : -1e4f;
+                    float wet = 0.0f;
+                    if (wfig(t)) {
+                        int who = t.who < 9 ? t.who : 0;
+                        wet = wat_wet[who]; gw_fs = true;
+                        if (wt_enh) wet = std::max(wet, rn_wet);
+                        WRing* r = nullptr; float kx[4], kz[4];
+                        if (q && who && wxz_ok) {
+                            r = &wr_f[who];
+                            if (r->f != toon_fno) { *r = {}; r->f = toon_fno; r->y0 = 1e30f; r->y1 = -1e30f; r->x0 = r->z0 = 1e30; r->x1 = r->z1 = -1e30; }
+                            wat_kg(t, gxz[0], kx); wat_kg(t, gxz[1], kz);
+                        }
+                        for (uint32_t k = 0; k < sn; k++) {
+                            const float* g = S + 4 * k; double wv = g[3];
+                            float wy = wd[k] * WAT_SIGN + wlv;
+                            if (r) {
+                                r->y0 = std::min(r->y0, wy); r->y1 = std::max(r->y1, wy);
+                                if (std::fabs(wd[k]) < 2.5f) {
+                                    double x = kx[0] * g[0] + kx[1] * g[1] + kx[2] * g[2] + kx[3], z = kz[0] * g[0] + kz[1] * g[1] + kz[2] * g[2] + kz[3];
+                                    r->sx += x * wv; r->sz += z * wv; r->n += wv; r->x0 = std::min(r->x0, x); r->x1 = std::max(r->x1, x); r->z0 = std::min(r->z0, z); r->z1 = std::max(r->z1, z);
+                                }
+                            }
+                            long iv = (long)(wv + 0.5);
+                            wat_st.fighter += iv; if (wd[k] > 0) wat_st.fsub += iv; if (who) { wat_sub[who][1] += wv; if (wd[k] > 0) wat_sub[who][0] += wv; }
+                            if (q) { wat_st.fy0 = std::min(wat_st.fy0, wy); wat_st.fy1 = std::max(wat_st.fy1, wy); }
+                        }
+                    }
+                    uint8_t fl = gw_tail(t, e, wd, (int)sn, q, wc, gw_mk(t, e));
+                    gw_fl[qi] = fl | 16;
+                    if (fl & 1) { uint32_t nt = (uint32_t)t.y1 / 3; wat_st.surf += nt; if (e.blend) wat_st.surf_bl += nt; if (e.zwrite) wat_st.surf_zw += nt; if (e.ztest) wat_st.surf_zt += nt; if (gw_fs) wat_st.after += nt; else wat_st.before += nt; }
+                    bool use = q && sn && wd[0] != -1e4f;
+                    P[44 * 4 + 1] = use ? 1.0f : 0.0f; P[44 * 4 + 2] = wc;
+                    for (int k = 0; k < 3; k++) P[45 * 4 + k] = WAT_SIGN * kq[k];
+                    P[45 * 4 + 3] = WAT_SIGN * (kq[3] - wlv);
+                    wetv = wmx(t) ? wet : 0.0f;
+                }
                 float sc3 = (t.d3 && e.f.width >= 480 * scale_int()) ? 1.0f : 0.0f;
                 bool ad = e.blend && ((e.bmode >> 4) & 15) == 10;
-                gr_job_k(t.gr, sc3, sc3 > 0 && !ad ? (mon && t.vh == mvh ? 1.0f : 0.25f) : 0.0f, wmx(t) && wt_enh && rn_wet > 0.0f && t.d3 ? rn_wet : 0.0f);
+                gr_job_k(t.gr, sc3, sc3 > 0 && !ad ? (mon && t.vh == mvh ? 1.0f : 0.25f) : 0.0f, wetv);
                 continue;
             }
             if (gw && t.d3 && t.x1 > 0 && states[t.st_tex].f.width >= mainw) {

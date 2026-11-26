@@ -4708,11 +4708,26 @@ static bool gr_scr(const GvD& D, const VtxC& C, const float* m, float x, float y
     *sx = p.x; *sy = p.y;
     return true;
 }
+static uint64_t gr_rj[6];   // refused: surface, env map, format, GL, no room, mesh full
+static void gr_report() {
+    if (sc_frame < gr_rep_f + 300) return;
+    if (gr_rep_f) {
+        double f = (double)(sc_frame - gr_rep_f);
+        printf("gpu_res: por cuadro %.0f prims, %.0f vertices, %.2f M ciclos en prims, %.2f M ciclos en vaciado, %.0f KB firmados | rechazos por cuadro: superficie %.0f, entorno %.0f, formato %.0f, GL %.0f, sin lugar %.0f, mallas llenas %.0f | total %llu dibujos nuevos (%llu vertices), %llu cambios, %llu rechazos dinamicos, %llu reinicios, mallas %u de %u vertices\n",
+               gr_st[0] / f, gr_st[1] / f, gr_st[9] / f / 1e6, gr_st[10] / f / 1e6, gr_st[7] / f / 1024.0, gr_rj[0] / f, gr_rj[1] / f, gr_rj[2] / f, gr_rj[3] / f, gr_rj[4] / f, gr_rj[5] / f,
+               (unsigned long long)gr_st[2], (unsigned long long)gr_st[3], (unsigned long long)gr_st[4], (unsigned long long)gr_st[5], (unsigned long long)gr_st[6], gr_mtop, gr_mcap);
+        fflush(stdout);
+    }
+    gr_rep_f = sc_frame; gr_st[0] = gr_st[1] = gr_st[7] = gr_st[9] = gr_st[10] = 0; for (auto& x : gr_rj) x = 0;
+}
 static bool gr_try(const Fmt& fm, int type, int n, TexState& e, float sw, float sh, float tw, float th, bool tf_) {
-    if (gr_ok == 0 || psp_map_water || surf_now || (R[0xC0] & 3) == 2 || !fm.pos || n < 3 || fm.idx == 3) return false;
-    if (!gr_gl()) return false;
+    gr_report();
+    if (surf_now) { gr_rj[0]++; return false; }
+    if ((R[0xC0] & 3) == 2) { gr_rj[1]++; return false; }
+    if (!fm.pos || n < 3 || fm.idx == 3) { gr_rj[2]++; return false; }
+    if (gr_ok == 0 || !gr_gl()) { gr_rj[3]++; return false; }
     uint64_t t0 = perf_clock();
-    if (gr_np >= gr_pcap) { gr_st[11]++; return false; }
+    if (gr_np >= gr_pcap) { gr_rj[4]++; return false; }
     uint32_t va = v_addr, ia = fm.idx ? i_addr : 0, vt = R[0x12] & 0xFFFFFF;
     uint64_t key = ((uint64_t)va << 32 | ia) * 0x9E3779B97F4A7C15ull ^ ((uint64_t)vt << 20 | (uint64_t)n << 3 | (uint64_t)type);
     auto it = gr_draws.find(key);
@@ -4722,7 +4737,7 @@ static bool gr_try(const Fmt& fm, int type, int n, TexState& e, float sw, float 
     if (g && g->bad > fr) { gr_st[5]++; return false; }
     if (!g) {
         GrDraw nd; nd.va = va; nd.ia = ia; nd.vt = vt; nd.n = (uint32_t)n; nd.type = (uint32_t)type;
-        if (!gr_build(nd, fm, type, n)) return false;
+        if (!gr_build(nd, fm, type, n)) { gr_rj[5]++; return false; }
         nd.h = gr_sig(nd, fm); nd.last = fr; nd.cf = fr;
         g = &gr_draws.emplace(key, std::move(nd)).first->second;
     } else if (g->last != fr) {
@@ -4798,10 +4813,13 @@ static bool gr_try(const Fmt& fm, int type, int n, TexState& e, float sw, float 
     }
     if (!g->bm) a.big = true;
     if (a.b[0] <= a.b[2]) { float px = (a.b[2] - a.b[0]) * 0.01f + 1.0f, py = (a.b[3] - a.b[1]) * 0.01f + 1.0f; a.b[0] -= px; a.b[2] += px; a.b[1] -= py; a.b[3] += py; }
+    gr_so.push_back((uint32_t)(gr_smp.size() / 4)); gr_sn.push_back((uint32_t)g->smp.size());
+    float wv = g->smp.empty() ? 0.0f : (float)g->nu / (float)g->smp.size();
     for (const auto& q : g->smp) {
         float scr[7], c4[4], uv[2], vp[4]; uint32_t col, fn;
         Vert v = read_vert(fm, g->adr[q.first], scr, D.bn, &D.amb);
         to_clip_core(C, v, c4, &col, uv, vp, &fn, D.itw, D.ith, &D.X);
+        gr_smp.push_back(vp[0]); gr_smp.push_back(vp[1]); gr_smp.push_back(vp[2]); gr_smp.push_back(wv);
         if (!(c4[3] > 1e-4f)) continue;
         VP p = to_screen_c(C, c4, col, uv, true);
         double w = q.second;
@@ -4826,15 +4844,6 @@ static bool gr_try(const Fmt& fm, int type, int n, TexState& e, float sw, float 
     if (ty0 <= ty1) note_target(e, ty0, ty1);
     gv_n[2] += g->nu; gv_n[3] += ni / 3;
     gr_st[0]++; gr_st[1] += g->nu; gr_st[9] += perf_clock() - t0;
-    if (sc_frame >= gr_rep_f + 300) {
-        if (gr_rep_f) {
-            double f = (double)(sc_frame - gr_rep_f);
-            printf("gpu_res: por cuadro %.0f prims, %.0f vertices, %.2f M ciclos en prims, %.2f M ciclos en vaciado, %.0f KB firmados | total %llu dibujos nuevos (%llu vertices), %llu cambios, %llu rechazos dinamicos, %llu reinicios, %llu sin lugar, mallas %u de %u vertices\n",
-                   gr_st[0] / f, gr_st[1] / f, gr_st[9] / f / 1e6, gr_st[10] / f / 1e6, gr_st[7] / f / 1024.0, (unsigned long long)gr_st[2], (unsigned long long)gr_st[3], (unsigned long long)gr_st[4], (unsigned long long)gr_st[5], (unsigned long long)gr_st[6], (unsigned long long)gr_st[11], gr_mtop, gr_mcap);
-            fflush(stdout);
-        }
-        gr_rep_f = sc_frame; gr_st[0] = gr_st[1] = gr_st[7] = gr_st[9] = gr_st[10] = 0;
-    }
     return true;
 }
 #endif
