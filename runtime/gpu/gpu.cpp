@@ -4699,12 +4699,12 @@ static void gr_report() {
     if (sc_frame < gr_rep_f + 300) return;
     if (gr_rep_f) {
         double f = (double)(sc_frame - gr_rep_f);
-        printf("gpu_res: por cuadro %.0f prims, %.0f vertices, %.2f M ciclos en prims, %.2f M ciclos en vaciado, %.0f KB firmados | partes M ciclos: busqueda y firma %.2f, constantes %.2f, indices %.2f, caja %.2f | rechazos por cuadro: superficie %.0f, entorno %.0f, formato %.0f, GL %.0f, sin lugar %.0f, mallas llenas %.0f | total %llu dibujos nuevos (%llu vertices), %llu cambios, %llu rechazos dinamicos, %llu reinicios, mallas %u de %u vertices\n",
-               gr_st[0] / f, gr_st[1] / f, gr_st[9] / f / 1e6, gr_st[10] / f / 1e6, gr_st[7] / f / 1024.0, gr_seg[0] / f / 1e6, gr_seg[1] / f / 1e6, gr_seg[2] / f / 1e6, gr_seg[3] / f / 1e6, gr_rj[0] / f, gr_rj[1] / f, gr_rj[2] / f, gr_rj[3] / f, gr_rj[4] / f, gr_rj[5] / f,
+        printf("gpu_res: por cuadro %.0f prims, %.0f vertices, %.2f M ciclos en prims, %.2f M ciclos en vaciado (indices %.2f, subidas %.2f, pase %.2f, verificacion %.2f), %.0f KB firmados | partes M ciclos: busqueda y firma %.2f, constantes %.2f, indices %.2f, caja %.2f | rechazos por cuadro: superficie %.0f, entorno %.0f, formato %.0f, GL %.0f, sin lugar %.0f, mallas llenas %.0f | total %llu dibujos nuevos (%llu vertices), %llu cambios, %llu rechazos dinamicos, %llu reinicios, mallas %u de %u vertices\n",
+               gr_st[0] / f, gr_st[1] / f, gr_st[9] / f / 1e6, gr_st[10] / f / 1e6, gr_fs[0] / f / 1e6, gr_fs[1] / f / 1e6, gr_fs[2] / f / 1e6, gr_fs[3] / f / 1e6, gr_st[7] / f / 1024.0, gr_seg[0] / f / 1e6, gr_seg[1] / f / 1e6, gr_seg[2] / f / 1e6, gr_seg[3] / f / 1e6, gr_rj[0] / f, gr_rj[1] / f, gr_rj[2] / f, gr_rj[3] / f, gr_rj[4] / f, gr_rj[5] / f,
                (unsigned long long)gr_st[2], (unsigned long long)gr_st[3], (unsigned long long)gr_st[4], (unsigned long long)gr_st[5], (unsigned long long)gr_st[6], gr_mtop, gr_mcap);
         fflush(stdout);
     }
-    gr_rep_f = sc_frame; gr_st[0] = gr_st[1] = gr_st[7] = gr_st[9] = gr_st[10] = 0; for (auto& x : gr_rj) x = 0; for (auto& x : gr_seg) x = 0;
+    gr_rep_f = sc_frame; gr_st[0] = gr_st[1] = gr_st[7] = gr_st[9] = gr_st[10] = 0; for (auto& x : gr_rj) x = 0; for (auto& x : gr_seg) x = 0; for (auto& x : gr_fs) x = 0;
 }
 static bool gr_try(const Fmt& fm, int type, int n, TexState& e, float sw, float sh, float tw, float th, bool tf_) {
     gr_report();
@@ -4775,8 +4775,7 @@ static bool gr_try(const Fmt& fm, int type, int n, TexState& e, float sw, float 
     K[24] = D.B[0]; K[25] = D.B[1]; K[26] = D.B[2];
     uint64_t t2 = perf_clock(); gr_seg[1] += t2 - t1;
     uint32_t base = gr_nv;
-    size_t io = gr_in.size(); gr_in.resize(io + (size_t)g->nu * 2);
-    for (uint32_t j = 0; j < g->nu; j++) { gr_in[io + 2 * j] = g->slot + j; gr_in[io + 2 * j + 1] = pi; }
+    P[184] = (float)base; P[185] = (float)g->slot;
     if (gr_cnow) {
         static std::vector<GvX> rx; rx.resize(g->nu);
         gr_ref.resize(base + g->nu);
