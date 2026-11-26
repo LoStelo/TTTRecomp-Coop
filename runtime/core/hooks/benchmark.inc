@@ -2,6 +2,8 @@
 #include <cpuid.h>
 extern volatile uint32_t psp_ctrl_inject;
 std::string psp_gpu_bm(bool reset);
+std::string psp_gpu_bm_cpu(bool reset);
+std::string psp_gpu_bm_tex();
 void psp_window_bm_end(const char* path);
 uint32_t psp_window_ram_mb();
 void psp_window_target(int* w, int* h);
@@ -9,19 +11,21 @@ void psp_window_target(int* w, int* h);
 enum { BM_OFF, BM_BOOT, BM_MENU, BM_SELECT, BM_LOAD, BM_WARM, BM_RUN, BM_DONE };
 struct BmState {
     int st = -1, f = 0, menu_f = 0, map = -1, side_sys[4] = {-1, -1, -1, -1}, n = 0;
-    bool es = true, ko = false;
+    bool es = true, ko = false, detail = false;
     std::string fail;
     std::chrono::steady_clock::time_point t0, ts, tl, tw, tr;
     double boot_s = -1, load_s = -1;
     std::vector<float> dt, work;
-    uint64_t acc[PZ_N] = {}, prev[PZ_N] = {}, base = ~0ull;
-    double last = 0;
+    uint64_t acc[PZ_N] = {}, prev[PZ_N] = {}, base = ~0ull, sub[64] = {};
+    double last = 0, t_run = 0;
+    int slow_n = 0;
+    uint64_t tsub_prev = 0;
 };
 static BmState bm;
 static const auto bm_proc_t0 = std::chrono::steady_clock::now();
 static double bm_secs(std::chrono::steady_clock::time_point a) { return std::chrono::duration<double>(std::chrono::steady_clock::now() - a).count(); }
 static bool bm_active() {
-    if (bm.st < 0) { const char* e = getenv("TTT_BENCHMARK"); bm.st = e && *e == '1' ? BM_BOOT : BM_OFF; if (bm.st) { bm.t0 = std::chrono::steady_clock::now(); printf("benchmark: activo, va solo al combate de prueba\n"); } }
+    if (bm.st < 0) { const char* e = getenv("TTT_BENCHMARK"); bm.st = e && (*e == '1' || *e == '2') ? BM_BOOT : BM_OFF; bm.detail = e && *e == '2'; if (bm.st) { bm.t0 = std::chrono::steady_clock::now(); printf("benchmark: activo, va solo al combate de prueba\n"); } }
     return bm.st > BM_OFF && bm.st < BM_DONE;
 }
 static bool bm_style_on() { return bm_active() && bm.st <= BM_LOAD; }
@@ -82,11 +86,29 @@ static void bm_frame() {
     if (bm.last > 0) bm.dt.push_back((float)((now - bm.last) * 1000.0));
     bm.last = now;
     if (bm.base != perf_frames_base) { bm.base = perf_frames_base; for (auto& x : bm.prev) x = 0; }
-    uint64_t w = 0;
+    uint64_t w = 0, all = 0, fz[PZ_N];
     for (int z = 0; z < PZ_N; z++) {
         uint64_t cur = perf_cycles[z], d = cur >= bm.prev[z] ? cur - bm.prev[z] : cur;
-        bm.prev[z] = cur; bm.acc[z] += d;
+        bm.prev[z] = cur; bm.acc[z] += d; fz[z] = d; all += d;
         if (z != PZ_WAIT) w += d;
+    }
+    if (bm.detail) {
+        for (int i = 0; i < perf_sub_n; i++) bm.sub[i] += perf_sub[i].cyc;
+        uint64_t ts = perf_count[PC_TEXSUB], up = ts >= bm.tsub_prev ? ts - bm.tsub_prev : ts;
+        bm.tsub_prev = ts;
+        std::string tx = psp_gpu_bm_tex();
+        double fms = bm.dt.empty() ? 0 : bm.dt.back(), mpc = all ? fms / (double)all : 0, wms = w * mpc;
+        if (wms >= 9.0 && bm.slow_n < 80) {   // slow frame by its own work, waits excluded
+            bm.slow_n++;
+            static const char* ZN[PZ_N] = {"generado", "resolucion", "hle", "ge", "raster", "texturas", "presenta", "planif", "espera", "intercambio"};
+            std::string l; char b[160];
+            snprintf(b, sizeof b, "bmpico: %.2f s, trabajo %.1f ms |", now - bm.t_run, wms); l += b;
+            for (int z = 0; z < PZ_N; z++) if (z != PZ_WAIT && fz[z] * mpc >= 0.4) { snprintf(b, sizeof b, " %s %.1f", ZN[z], fz[z] * mpc); l += b; }
+            l += " | partes:";
+            for (int i = 0; i < perf_sub_n; i++) if (perf_sub[i].cyc * mpc >= 0.3) { snprintf(b, sizeof b, " %s %.1f (%llu)", perf_sub[i].name, perf_sub[i].cyc * mpc, (unsigned long long)perf_sub[i].n); l += b; }
+            snprintf(b, sizeof b, " | subidas %llu | texturas:%s", (unsigned long long)up, tx.c_str()); l += b;
+            printf("%s\n", l.c_str());
+        }
     }
     bm.work.push_back((float)w);
 #endif
@@ -96,10 +118,14 @@ static void bm_start_run() {
     for (auto& x : bm.acc) x = 0;
 #if TTT_PERF
     for (int z = 0; z < PZ_N; z++) bm.prev[z] = perf_cycles[z];
-    bm.base = perf_frames_base;
+    bm.base = perf_frames_base; bm.tsub_prev = perf_count[PC_TEXSUB];
 #endif
-    bm.last = 0;
-    psp_gpu_bm(true);
+    bm.last = 0; bm.slow_n = 0;
+    bm.t_run = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+    if (bm.detail) psp_gpu_bm_tex();
+    psp_gpu_bm(true); psp_gpu_bm_cpu(true);
+    for (auto& x : bm.sub) x = 0;
+    if (bm.detail) perf_pico_ms = 1e9;   // bm_frame logs the slow frames of the run by their own work
     perf_frame_hook = bm_frame;
     bm.tr = std::chrono::steady_clock::now(); bm.st = BM_RUN;
     printf("benchmark: medicion iniciada\n");
@@ -186,6 +212,24 @@ static void bm_finish(const char* why) {
                 add("  %-20s %s ms", l.substr(0, bar).c_str(), l.substr(bar + 1).c_str());
             }
         }
+    }
+    if (bm.detail && bm.dt.size() >= 30) {
+        size_t n = bm.dt.size();
+        double wall = 0; for (float x : bm.dt) wall += x;
+        uint64_t tot = 0; for (auto x : bm.acc) tot += x;
+        double cm = tot ? wall / (double)tot / (double)n : 0;
+        o += "\n";
+        add("%s:", L("Vertex work by class (ms per frame; vertices per frame)", "Trabajo de vertices por clase (ms por cuadro; vertices por cuadro)"));
+        std::string v = psp_gpu_bm_cpu(false);
+        for (int k = 0; k < 2; k++) {
+            unsigned long long q[6] = {};
+            size_t at = v.find("v" + std::to_string(k) + "=");
+            if (at != std::string::npos) sscanf(v.c_str() + at + 3, "%llu|%llu|%llu|%llu|%llu|%llu", &q[0], &q[1], &q[2], &q[3], &q[4], &q[5]);
+            add("  %s: %s %.2f ms (%.0f prims) | %s %.2f ms (%.0f v) | %s %.2f ms (%.0f v)", k ? L("skinned (fighters)", "con huesos (luchadores)") : L("no bones (maps, effects)", "sin huesos (mapas, efectos)"),
+                L("GE thread", "hilo GE"), q[0] * cm, q[1] / (double)n, L("all threads", "todos los hilos"), q[2] * cm, q[3] / (double)n, L("CPU path", "ruta CPU"), q[4] * cm, q[5] / (double)n);
+        }
+        add("%s:", L("GE parts (ms per frame)", "Partes del GE (ms por cuadro)"));
+        for (int i = 0; i < perf_sub_n; i++) if (bm.sub[i] * cm >= 0.01) add("  %-34s %6.3f ms", perf_sub[i].name, bm.sub[i] * cm);
     }
     o += "\n";
     if (bm.boot_s >= 0) add("%s: %.1f s", L("Start to main menu (with the automatic presses)", "Inicio hasta el menu principal (con las pulsaciones automaticas)"), bm.boot_s);

@@ -548,9 +548,10 @@ static GLuint glr_upload_chain(const Chain& c, GLuint reuse, int* aw, int* ah) {
     PERF(PZ_TEX);
     PERF_N(PC_TEXSUB, 1);
     GLuint t = reuse;
+    if (t && tf_mode() && (c.glw != c.aw[0] || c.glh != c.ah[0])) { glDeleteTextures(1, &t); t = 0; }
     if (!t) glGenTextures(1, &t);
     glBindTexture(GL_TEXTURE_2D, t);
-    int up = glr_up_of(c.aw[0], c.ah[0]), px0 = c.aw[0] * c.ah[0];
+    int up = c.dyn ? 0 : glr_up_of(c.aw[0], c.ah[0]), px0 = c.aw[0] * c.ah[0];
     static std::vector<uint32_t> s1, s2;
     if (up == 2) { xbrz_scale(c.px[0], c.aw[0], c.ah[0], 4, s2); box_half(s2, c.aw[0] * 4, c.ah[0] * 4, s1); }
     else if (up == 1) xbrz_scale(c.px[0], c.aw[0], c.ah[0], 2, s1);
@@ -600,6 +601,7 @@ static void glr_upload_async(Chain& c, int slot) {
     PERF(PZ_TEX);
     PERF_N(PC_TEXSUB, 1);
     GLuint t = c.gl;
+    if (t && tf_mode() && (c.glw != c.aw[0] || c.glh != c.ah[0])) { glDeleteTextures(1, &t); t = 0; }   // a new size on a texture the GPU may still read stalls the driver: fresh name instead
     if (!t) glGenTextures(1, &t);
     c.gl = t;
     glBindTexture(GL_TEXTURE_2D, t);
@@ -607,7 +609,7 @@ static void glr_upload_async(Chain& c, int slot) {
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 0);
     PERF_N(PC_TEXPX, (uint64_t)c.aw[0] * c.ah[0]);
     c.glw = c.aw[0]; c.glh = c.ah[0];
-    int up = glr_up_of(c.aw[0], c.ah[0]), mm = glr_mips();
+    int up = c.dyn ? 0 : glr_up_of(c.aw[0], c.ah[0]), mm = c.dyn ? 0 : glr_mips();
     c.bytes = (size_t)c.aw[0] * c.ah[0] * 4 * (mm ? 4 : 3) / 3 + (size_t)c.aw[0] * c.ah[0] * 4 * (up == 2 ? 20 : up == 1 ? 4 : 0);
     if (!up && !mm) return;
     static bool started = false;
@@ -622,6 +624,7 @@ static void glr_upload_async(Chain& c, int slot) {
 }
 static void glr_tex_apply() {
     if (!tj_pending.load(std::memory_order_relaxed)) return;
+    PERF_SUB("vaciado: texturas aplicadas");
     std::vector<TexJob*> v;
     { std::lock_guard<std::mutex> g(tj_mx); v.swap(tj_out); }
     uint64_t budget = 6u << 20, done_px = 0;
@@ -1421,7 +1424,7 @@ static void glr_state(const TexState& e) {
         if (sh_rt) { static int sl = 0; static uint32_t seen = 0; if (sl < 8 && !(seen & (1u << (cm & 31)))) { sl++; seen |= 1u << (cm & 31); printf("sombra: silueta leida del destino 0x%08X, mascara %d, desplazamiento %d, textura %dx%d, suave %s\n", e.t.dir, cm, (int)((e.clutf >> 2) & 0x1F), e.gltex_w, e.gltex_h, soft ? "si" : "no"); } }
         GLint mag = e.bilinear || (soft && use == 1) ? GL_LINEAR : GL_NEAREST;
         GLint min = mips ? (e.bilinear ? GL_LINEAR_MIPMAP_LINEAR : GL_NEAREST_MIPMAP_LINEAR) : mag;
-        bool upc = use == 1 && e.chain && glr_up_of(e.chain->aw[0], e.chain->ah[0]);
+        bool upc = use == 1 && e.chain && !e.chain->dyn && glr_up_of(e.chain->aw[0], e.chain->ah[0]);
         if (!mips && upc) min = e.bilinear ? GL_LINEAR_MIPMAP_LINEAR : GL_NEAREST_MIPMAP_NEAREST;   // filtered copies: never sample the big level when minified
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, min);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, mag);
@@ -4298,6 +4301,7 @@ static void glr_flush_queue() {
         glBindVertexArray(glr_vao);
     }
     uint64_t gvu1 = perf_clock(); gv_t[5] += gvu1 - gvu0;
+    { static int id = perf_sub_id("vaciado: subida"); perf_sub_add(id, gvu1 - gvu0); }
     bool scr_fade = (psp_l32(0x08B40D38) | psp_l32(0x08B40D98) | psp_l32(0x08B40DF8)) != 0;   // a screen fade slot of the game is drawing (flags +0x58)
     for (size_t i = 0; i < queue.size(); i++) {
         const Job& t = queue[i];
@@ -4641,6 +4645,7 @@ static void glr_flush_queue() {
         }
     }
     uint64_t gvu2 = perf_clock(); gv_t[6] += gvu2 - gvu1;
+    { static int id = perf_sub_id("vaciado: dibujos"); perf_sub_add(id, gvu2 - gvu1); }
     glr_draw_batch();
     gv_t[7] += perf_clock() - gvu2;
     bool wk_now = (!glr_wvtx.empty() && wst >= 0) || !gw_mask.empty();
