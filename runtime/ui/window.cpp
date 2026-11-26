@@ -827,6 +827,7 @@ static uint8_t stick_x = 128, stick_y = 128;
 
 static volatile bool informe_pedido = false;
 static volatile bool captura_pedida = false;
+bool psp_gpu_ab_more();
 static volatile int depurar_var = 0;
 static volatile int aniso_idx = 2;
 static volatile int sesgo_idx = 0;
@@ -1226,7 +1227,7 @@ void psp_window_rumble_player(int k, float fuerte, float debil, int ms) {
 }
 void psp_window_stick(uint8_t* x, uint8_t* y) { *x = stick_x; *y = stick_y; }
 bool psp_window_report_requested() { bool p = informe_pedido; informe_pedido = false; return p; }
-bool psp_window_capture_requested() { bool p = captura_pedida; captura_pedida = false; return p; }
+bool psp_window_capture_requested() { bool p = captura_pedida || psp_gpu_ab_more(); captura_pedida = false; return p; }
 int psp_window_debug() { return depurar_var; }
 int psp_window_aniso() { return aniso_idx; }
 int psp_window_bias() { return sesgo_idx; }

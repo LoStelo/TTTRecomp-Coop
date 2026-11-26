@@ -1699,7 +1699,7 @@ static size_t cache_bytes = 0;
 std::atomic<int> psp_tex_pin_req{0};
 static int cache_pins = 0;
 static int tex_pin_max() { static int v = -1; if (v < 0) { const char* e = getenv("TTT_TEX_PIN"); v = e && *e ? atoi(e) : 96; } return v; }   // render big textures kept out of the LRU (0 off)
-static void glr_tex_free(unsigned t);
+static void glr_tex_free(unsigned t, int w, int h);
 static void glr_upload_async(Chain& c, int slot);
 
 // when minifying, averaged alpha sinks foliage below the test: each level is
@@ -1841,7 +1841,7 @@ static void cache_drop(int i, bool free_gl) {
     if (c.pin) { c.pin = false; cache_pins--; }
     cache_gen[i].fetch_add(1);
     if (free_gl) {
-        if (c.gl) glr_tex_free(c.gl);
+        if (c.gl) glr_tex_free(c.gl, c.glw, c.glh);
         c.gl = 0;
         for (auto& v : c.px) std::vector<uint32_t>().swap(v);
     }
@@ -2080,12 +2080,13 @@ static const Chain* chain_of(const Tex& t) {
         glr_upload_async(c, mine);
         if (t0) psp_stall_note(3, st_us() - t0, px0);
         cache_bytes += c.bytes;
-        cache_trim(mine);
+        { PERF_SUB("tex: recorte de cache"); cache_trim(mine); }
         return &c;
     }
     if (in_gl && (glr_mips() == 0 || c.dyn)) {
         t0 = st_us();
-        c.nn = 1; c.gl = glr_upload_chain(c, c.gl, &c.glw, &c.glh);
+        c.nn = 1;
+        { PERF_SUB("tex: subida sincrona"); c.gl = glr_upload_chain(c, c.gl, &c.glw, &c.glh); }
         if (t0) psp_stall_note(3, st_us() - t0, px0);
         c.bytes = chain_bytes(c, c.dyn ? 0 : glr_up_of(c.aw[0], c.ah[0]));
         cache_bytes += c.bytes;
@@ -2570,6 +2571,15 @@ static bool hits_target(const Tex& t) {
     return (tb < sc_fb1 && tf_ > sc_fb0) || (tb < sc_z1 && tf_ > sc_z0);
 }
 
+// a run of prims that sample the screen they draw to (map destruction ripples: 160 per frame): one flush for the run, each reads
+// the screen as it was before the run instead of flushing the whole queue per prim (TTT_VRAM_RUN=0: flush per prim)
+static size_t vv_cap = 0; static uint32_t vv_dir = 0; static uint64_t vv_fr = ~0ull; static uint64_t vv_skip = 0;
+static bool vv_run() { static int v = -1; if (v < 0) { const char* e = getenv("TTT_VRAM_RUN"); v = e && *e ? atoi(e) : 1; } return v > 0; }
+static void vv_flush(uint32_t dir) {
+    if (vv_run() && dir == vv_dir && sc_frame == vv_fr && queue.size() <= vv_cap) { vv_skip++; vv_cap = queue.size() + 1; if (vv_skip == 1 || vv_skip % 2000 == 0) { printf("vram: %llu lecturas de pantalla agrupadas sin vaciar (textura 0x%08X)\n", (unsigned long long)vv_skip, dir); fflush(stdout); } return; }
+    psp_gpu_flush_by(PC_VVRAM);
+    vv_dir = dir; vv_fr = sc_frame; vv_cap = queue.size() + 1;
+}
 static uint32_t tex_state_index(const TexState& e) {
     if (e.pal >= 0) pal_live[e.pal] = 1;
     if (e.chain) cache_viva[e.chain - cache] = 1;
@@ -2665,6 +2675,21 @@ void psp_gpu_flush_by(int reason) {
     gv_defer_run();
     SProf sp_(3);
     if (queue.empty()) { states.clear(); st_copy.clear(); return; }
+    {   // frames with a burst of flushes: by what (destination, palette, texture, VRAM, vblank, other)
+        static uint64_t ff = 0; static uint32_t fc[6]; static int fl = 0; static uint64_t ft[6], fnf = 0; static int fpl = 0;
+        if (sc_frame != ff) {
+            uint32_t n = fc[0] + fc[1] + fc[2] + fc[3] + fc[4] + fc[5];
+            for (int k = 0; k < 6; k++) ft[k] += fc[k];
+            if (++fnf == 600) {
+                double d = 600.0;
+                if (fpl < 20) { fpl++; printf("vaciados por cuadro: %.1f (destino %.1f, paleta %.1f, textura %.1f, vram %.1f, vblank %.1f, otros %.1f)\n", (ft[0] + ft[1] + ft[2] + ft[3] + ft[4] + ft[5]) / d, ft[0] / d, ft[1] / d, ft[2] / d, ft[3] / d, ft[4] / d, ft[5] / d); fflush(stdout); }
+                memset(ft, 0, sizeof ft); fnf = 0;
+            }
+            if (n > 40 && fl < 30) { fl++; printf("vaciados: cuadro %llu con %u (destino %u, paleta %u, textura %u, vram %u, vblank %u, otros %u), %llu lecturas de pantalla agrupadas\n", (unsigned long long)ff, n, fc[0], fc[1], fc[2], fc[3], fc[4], fc[5], (unsigned long long)vv_skip); fflush(stdout); }
+            memset(fc, 0, sizeof fc); ff = sc_frame;
+        }
+        fc[reason == PC_VDEST ? 0 : reason == PC_VPAL ? 1 : reason == PC_VTEX ? 2 : reason == PC_VVRAM ? 3 : reason == PC_VBLANK ? 4 : 5]++;
+    }
     // painting installs each primitive's sampling: it must be restored
     uint32_t g_wrap = tl_wrap, g_clutf = tl_clutf, g_seq = tl_pal_seq;
     int g_bytes = tl_clut_bytes;
@@ -2827,7 +2852,7 @@ static void rasterize(const VP& a0_, const VP& b0_, const VP& c0_, bool texture,
             note_vram3d(e.t, x0, y0, x1, y1, a, b, c);
 #endif
     }
-    if (texture && in_vram && hits_target(e.t)) psp_gpu_flush_by(PC_VVRAM);
+    if (texture && in_vram && hits_target(e.t)) vv_flush(e.t.dir);
     Job t;
     t.cls = 0; t.v[0] = a; t.v[1] = b; t.v[2] = c; t.col_flat = col_flat;
     t.toon = toon_now && texture && !cleared;
@@ -3170,7 +3195,7 @@ static void sprite(const Vert& a, const Vert& b, bool texture, bool cleared) {
     if (cx0 < 0) cx0 = 0;
     if (cy0 < 0) cy0 = 0;
     if (cx0 >= cx1 || cy0 >= cy1) return;
-    if (texture && t.dir >= 0x04000000u && t.dir < 0x04200000u && hits_target(t)) psp_gpu_flush_by(PC_VVRAM);
+    if (texture && t.dir >= 0x04000000u && t.dir < 0x04200000u && hits_target(t)) vv_flush(t.dir);
     Job tr;
     tr.fig = 0; tr.glow = 0;
     tr.cls = 1; tr.back = (uint8_t)ef_now;
@@ -4603,9 +4628,15 @@ static int gr_mode() { if (gr_var < 0) { const char* e = getenv("TTT_GPU_RES"); 
 struct GrDraw {
     uint32_t va, ia, vt, n, type; uint64_t h = 0; uint32_t slot = 0, nu = 0, last = 0, chg = 0, cf = 0, bad = 0, lo = 0, span = 0, isz = 0;
     std::vector<uint32_t> adr, idx; float bb[8][6], bc[8]; uint8_t bm = 0;
+    uint32_t hdr = 0; uint8_t part = 0, face = 0, tk = 0; std::vector<float> tx;   // cel: model, part, baked, kept texels
 };
 static std::unordered_map<uint64_t, GrDraw> gr_draws;
-static void gr_clear_draws() { gr_draws.clear(); }
+struct GrMdl { std::vector<uint64_t> keys; uint32_t pend = 0; };
+static std::unordered_map<uint32_t, GrMdl> gr_mdl;
+static void gr_clear_draws() { gr_draws.clear(); gr_mdl.clear(); }
+static int grc_var = -1, grc_ab = 0; static bool grc_off = false, grc_more = false;
+static bool grc_on() { if (grc_var < 0) { const char* e = getenv("TTT_GPU_CEL"); grc_var = e && *e ? atoi(e) : 1; if (grc_var) { printf("gpu_res: cel en la GPU activo\n"); fflush(stdout); } } return grc_var > 0 && !grc_off; }
+static uint64_t gr_cs[5];   // cel: prims, bakes, baked vertices, bake cycles, unique vertices
 static uint64_t gr_rep_f = 0;
 static uint64_t gr_hash(uint32_t a, uint32_t n) {
     const uint8_t* p = psp_p(a); uint64_t h = 0x9E3779B97F4A7C15ull ^ n, k = 0xC2B2AE3D27D4EB4Full; size_t i = 0;
@@ -4615,7 +4646,7 @@ static uint64_t gr_hash(uint32_t a, uint32_t n) {
     return h ^ (k >> 7) ^ (h >> 31);
 }
 static uint64_t gr_sig(const GrDraw& g, const Fmt& fm) { return gr_hash(g.va + g.lo * (uint32_t)fm.stride, g.span) ^ (g.isz ? gr_hash(g.ia, g.isz) * 31 : 0); }
-static bool gr_build(GrDraw& g, const Fmt& fm, int type, int n) {
+static bool gr_build(GrDraw& g, const Fmt& fm, int type, int n, bool keep) {
     static uint32_t st[65536], sl[65536], stamp = 0;
     static std::vector<uint32_t> loc;
     if (++stamp == 0) { memset(st, 0, sizeof(st)); stamp = 1; }
@@ -4666,6 +4697,8 @@ static bool gr_build(GrDraw& g, const Fmt& fm, int type, int n) {
         else { o[16] = -1.0f; o[17] = o[18] = o[19] = 0.0f; }
     }
     gr_up.push_back({g.slot, g.nu, off});
+    g.tk = 0;
+    if (keep) g.tx.assign(gr_mstage.begin() + off, gr_mstage.begin() + off + (size_t)g.nu * GR_MT * 4); else g.tx.clear();
     float bs = 0; for (int i = 0; i < 8; i++) bs += g.bc[i];
     for (int i = 0; i < 8; i++) g.bc[i] = bs > 0 ? g.bc[i] * g.nu / bs : 0.0f;
     gr_st[2]++; gr_st[3] += g.nu;
@@ -4694,24 +4727,166 @@ static void gr_cmp(const float* A, const float* B, float* o) {   // o = A after 
     for (int c = 0; c < 3; c++) mat43(A, B[3 * c], B[3 * c + 1], B[3 * c + 2], o + 3 * c, false);
     mat43(A, B[9], B[10], B[11], o + 9, true);
 }
-static uint64_t gr_rj[6], gr_seg[4];   // refused: surface, env map, format, GL, no room, mesh full | cycles: lookup and signature, constants, indices, box
+// cel: smooth normals of a whole model in its own space (same merge, angle weights, smoothing and face sphere as toon_normals_gv),
+// once; the shader skins them and turns them to the camera; w = 1 + sine of the widest face around the vertex (0 = none)
+static void gr_bake(uint32_t hdr, GrMdl& M) {
+    uint64_t c0 = perf_clock();
+    struct K { float x, y, z; bool operator==(const K& o) const { return x == o.x && y == o.y && z == o.z; } };
+    struct H { size_t operator()(const K& k) const { uint32_t a, b, c; memcpy(&a, &k.x, 4); memcpy(&b, &k.y, 4); memcpy(&c, &k.z, 4); return (size_t)(a * 73856093u ^ b * 19349663u ^ c * 83492791u); } };
+    static std::vector<GrDraw*> ds; ds.clear();
+    std::vector<uint64_t> keep;
+    for (uint64_t k : M.keys) { auto it = gr_draws.find(k); if (it != gr_draws.end() && it->second.hdr == hdr && !it->second.tx.empty()) { ds.push_back(&it->second); keep.push_back(k); } }
+    M.keys.swap(keep);
+    std::unordered_map<K, int, H> mp;
+    static std::vector<std::vector<int>> mid;
+    static std::vector<std::array<double, 3>> acc, n1;
+    static std::vector<float> spr;
+    static std::vector<int> tri;
+    static std::vector<float> fnr;
+    acc.clear(); tri.clear(); fnr.clear(); mid.resize(ds.size());
+    uint32_t nv = 0;
+    for (size_t d = 0; d < ds.size(); d++) {
+        const GrDraw& g = *ds[d]; mid[d].resize(g.nu); nv += g.nu;
+        for (uint32_t j = 0; j < g.nu; j++) {
+            const float* q = g.tx.data() + (size_t)j * GR_MT * 4;
+            auto r = mp.emplace(K{q[0], q[1], q[2]}, (int)acc.size());
+            if (r.second) acc.push_back({0, 0, 0});
+            mid[d][j] = r.first->second;
+        }
+    }
+    struct G { double s[3] = {0, 0, 0}, c[6] = {0, 0, 0, 0, 0, 0}; double n = 0; float cx = 0, cy = 0, cz = 0, k = 0; };
+    std::unordered_map<int, G> grp;
+    bool angw = TOON_SMOOTH > 0.0f;
+    auto add = [&](int m, double x, double y, double z) { auto& a = acc[m]; if (a[0] * x + a[1] * y + a[2] * z < 0) { x = -x; y = -y; z = -z; } a[0] += x; a[1] += y; a[2] += z; };
+    for (size_t d = 0; d < ds.size(); d++) {
+        const GrDraw& g = *ds[d];
+        G* gp = (TOON_SPHERE > 0.0f || g.face) ? &grp[g.part] : nullptr;
+        for (size_t q = 0; q + 2 < g.idx.size(); q += 3) {
+            const float* P3[3]; int m[3];
+            for (int k = 0; k < 3; k++) { P3[k] = g.tx.data() + (size_t)g.idx[q + k] * GR_MT * 4; m[k] = mid[d][g.idx[q + k]]; }
+            const float *a = P3[0], *b = P3[1], *c = P3[2];
+            float ux = b[0] - a[0], uy = b[1] - a[1], uz = b[2] - a[2], vx = c[0] - a[0], vy = c[1] - a[1], vz = c[2] - a[2];
+            float nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
+            bool ok = true;
+            if (angw) {
+                float nn = std::sqrt(nx * nx + ny * ny + nz * nz);
+                if (nn > 1e-20f) for (int k = 0; k < 3; k++) {
+                    const float *o = P3[k], *p1 = P3[(k + 1) % 3], *p2 = P3[(k + 2) % 3];
+                    float e1[3] = {p1[0] - o[0], p1[1] - o[1], p1[2] - o[2]}, e2[3] = {p2[0] - o[0], p2[1] - o[1], p2[2] - o[2]};
+                    float l1 = e1[0] * e1[0] + e1[1] * e1[1] + e1[2] * e1[2], l2 = e2[0] * e2[0] + e2[1] * e2[1] + e2[2] * e2[2];
+                    float cs = (l1 > 0 && l2 > 0) ? (e1[0] * e2[0] + e1[1] * e2[1] + e1[2] * e2[2]) / std::sqrt(l1 * l2) : 1.0f;
+                    float w = std::acos(std::min(std::max(cs, -1.0f), 1.0f)) / nn;
+                    add(m[k], nx * w, ny * w, nz * w);
+                }
+                else ok = false;
+            } else for (int k = 0; k < 3; k++) add(m[k], nx, ny, nz);
+            if (ok) { float fl = std::sqrt(nx * nx + ny * ny + nz * nz); tri.push_back(m[0]); tri.push_back(m[1]); tri.push_back(m[2]); fnr.push_back(fl > 0 ? nx / fl : 0.0f); fnr.push_back(fl > 0 ? ny / fl : 0.0f); fnr.push_back(fl > 0 ? nz / fl : 0.0f); }
+            if (gp) for (int k = 0; k < 3; k++) {
+                const float* p = P3[k];
+                gp->s[0] += p[0]; gp->s[1] += p[1]; gp->s[2] += p[2];
+                gp->c[0] += p[0] * p[0]; gp->c[1] += p[0] * p[1]; gp->c[2] += p[0] * p[2]; gp->c[3] += p[1] * p[1]; gp->c[4] += p[1] * p[2]; gp->c[5] += p[2] * p[2];
+                gp->n++;
+            }
+        }
+    }
+    for (auto& v : acc) { double l = std::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]); if (l > 1e-20) for (int j = 0; j < 3; j++) v[j] /= l; }
+    spr.assign(acc.size(), 0.0f);
+    for (size_t i = 0; i + 2 < tri.size(); i += 3) {   // widest face around each vertex, before smoothing (the faces the CPU path turns)
+        double fx = fnr[i], fy = fnr[i + 1], fz = fnr[i + 2];
+        if (fx == 0 && fy == 0 && fz == 0) continue;
+        for (int k = 0; k < 3; k++) {
+            const auto& N = acc[tri[i + k]]; double c = std::fabs(N[0] * fx + N[1] * fy + N[2] * fz);
+            float sn = (float)std::sqrt(std::max(0.0, 1.0 - c * c)); if (sn > spr[tri[i + k]]) spr[tri[i + k]] = sn;
+        }
+    }
+    int its = std::min((int)std::ceil(TOON_SMOOTH - 1e-3f), 4);
+    float frac = TOON_SMOOTH - (float)(its - 1);
+    auto al = [](const std::array<double, 3>& x, const std::array<double, 3>& r, double* o) { double s = x[0] * r[0] + x[1] * r[1] + x[2] * r[2] < 0 ? -1.0 : 1.0; o[0] += x[0] * s; o[1] += x[1] * s; o[2] += x[2] * s; };
+    for (int it = 0; it < its; it++) {
+        n1.resize(acc.size());
+        for (size_t j = 0; j < acc.size(); j++) for (int c = 0; c < 3; c++) n1[j][c] = acc[j][c] * 2.0;
+        for (size_t i = 0; i + 2 < tri.size(); i += 3) {
+            int a = tri[i], b = tri[i + 1], c = tri[i + 2];
+            al(acc[b], acc[a], n1[a].data()); al(acc[c], acc[a], n1[a].data());
+            al(acc[a], acc[b], n1[b].data()); al(acc[c], acc[b], n1[b].data());
+            al(acc[a], acc[c], n1[c].data()); al(acc[b], acc[c], n1[c].data());
+        }
+        for (auto& v : n1) { double l = std::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]); if (l > 1e-20) for (int c = 0; c < 3; c++) v[c] /= l; }
+        if (it == its - 1 && frac < 0.999f)
+            for (size_t j = 0; j < n1.size(); j++) {
+                double v[3], l = 0;
+                for (int c = 0; c < 3; c++) { v[c] = acc[j][c] + (n1[j][c] - acc[j][c]) * frac; l += v[c] * v[c]; }
+                l = std::sqrt(l);
+                if (l > 1e-20) for (int c = 0; c < 3; c++) n1[j][c] = v[c] / l;
+            }
+        acc.swap(n1);
+    }
+    for (auto& it : grp) {
+        G& g = it.second; if (g.n <= 0) continue;
+        double n = g.n, mx = g.s[0] / n, my = g.s[1] / n, mz = g.s[2] / n;
+        double a = g.c[0] / n - mx * mx, b = g.c[1] / n - mx * my, c = g.c[2] / n - mx * mz, d = g.c[3] / n - my * my, e = g.c[4] / n - my * mz, f = g.c[5] / n - mz * mz;
+        double vx = 1, vy = 0.7, vz = 0.4, l1 = 0;
+        for (int i = 0; i < 12; i++) {
+            double x = a * vx + b * vy + c * vz, y = b * vx + d * vy + e * vz, z = c * vx + e * vy + f * vz, l = std::sqrt(x * x + y * y + z * z);
+            if (l < 1e-20) break;
+            vx = x / l; vy = y / l; vz = z / l; l1 = l;
+        }
+        double tr = a + d + f, el = tr > 1e-20 ? l1 / tr : 1.0;
+        float w = (float)((0.75 - el) / 0.4);
+        g.cx = (float)mx; g.cy = (float)my; g.cz = (float)mz; g.k = TOON_SPHERE * (w < 0 ? 0 : w > 1 ? 1 : w);
+    }
+    for (size_t d = 0; d < ds.size(); d++) {
+        GrDraw& g = *ds[d];
+        const G* gp = nullptr;
+        if (TOON_SPHERE > 0.0f || g.face) { auto it = grp.find(g.part); if (it != grp.end() && it->second.n > 0) gp = &it->second; }
+        float sk = gp ? (g.face ? 0.5f : gp->k) : 0.0f;
+        for (uint32_t j = 0; j < g.nu; j++) {
+            float* o = g.tx.data() + (size_t)j * GR_MT * 4;
+            const auto& a = acc[mid[d][j]];
+            double nx = a[0], ny = a[1], nz = a[2], l = std::sqrt(nx * nx + ny * ny + nz * nz);
+            if (l < 1e-12) { o[20] = o[21] = o[22] = o[23] = 0.0f; continue; }
+            nx /= l; ny /= l; nz /= l;
+            if (sk > 0.0f) {
+                double rx = o[0] - gp->cx, ry = o[1] - gp->cy, rz = o[2] - gp->cz, rl = std::sqrt(rx * rx + ry * ry + rz * rz);
+                if (rl > 1e-9) {
+                    if (nx * rx + ny * ry + nz * rz < 0) { nx = -nx; ny = -ny; nz = -nz; }
+                    nx = nx * (1 - sk) + rx / rl * sk; ny = ny * (1 - sk) + ry / rl * sk; nz = nz * (1 - sk) + rz / rl * sk;
+                    double m = std::sqrt(nx * nx + ny * ny + nz * nz);
+                    if (m > 1e-9) { nx /= m; ny /= m; nz /= m; }
+                }
+            }
+            o[20] = (float)nx; o[21] = (float)ny; o[22] = (float)nz; o[23] = 1.0f + spr[mid[d][j]];
+        }
+        uint32_t off = (uint32_t)gr_mstage.size();
+        gr_mstage.insert(gr_mstage.end(), g.tx.begin(), g.tx.end());
+        gr_up.push_back({g.slot, g.nu, off});
+        g.tk = 1;
+    }
+    M.pend = 0;
+    uint64_t cy = perf_clock() - c0;
+    gr_cs[1]++; gr_cs[2] += nv; gr_cs[3] += cy; gr_cs[4] += acc.size();
+    static int lg = 0;
+    if (lg < 24) { lg++; printf("gpu_res: cel horneado del modelo 0x%08X: %u dibujos, %u vertices (%u unicos), %.2f M ciclos\n", hdr, (unsigned)ds.size(), nv, (unsigned)acc.size(), cy / 1e6); fflush(stdout); }
+}
+static uint64_t gr_rj[8], gr_seg[4];   // refused: surface, env map, format, GL, no room, mesh full, cel without part, cel not baked yet | cycles: lookup and signature, constants, indices, box
 static void gr_report() {
     if (sc_frame < gr_rep_f + 300) return;
     if (gr_rep_f) {
         double f = (double)(sc_frame - gr_rep_f);
-        printf("gpu_res: por cuadro %.0f prims, %.0f vertices, %.2f M ciclos en prims, %.2f M ciclos en vaciado (indices %.2f, subidas %.2f, pase %.2f, verificacion %.2f), %.0f KB firmados | partes M ciclos: busqueda y firma %.2f, constantes %.2f, indices %.2f, caja %.2f | rechazos por cuadro: superficie %.0f, entorno %.0f, formato %.0f, GL %.0f, sin lugar %.0f, mallas llenas %.0f | total %llu dibujos nuevos (%llu vertices), %llu cambios, %llu rechazos dinamicos, %llu reinicios, mallas %u de %u vertices\n",
-               gr_st[0] / f, gr_st[1] / f, gr_st[9] / f / 1e6, gr_st[10] / f / 1e6, gr_fs[0] / f / 1e6, gr_fs[1] / f / 1e6, gr_fs[2] / f / 1e6, gr_fs[3] / f / 1e6, gr_st[7] / f / 1024.0, gr_seg[0] / f / 1e6, gr_seg[1] / f / 1e6, gr_seg[2] / f / 1e6, gr_seg[3] / f / 1e6, gr_rj[0] / f, gr_rj[1] / f, gr_rj[2] / f, gr_rj[3] / f, gr_rj[4] / f, gr_rj[5] / f,
+        printf("gpu_res: por cuadro %.0f prims, %.0f vertices, %.2f M ciclos en prims, %.2f M ciclos en vaciado (indices %.2f, subidas %.2f, pase %.2f, verificacion %.2f), %.0f KB firmados | partes M ciclos: busqueda y firma %.2f, constantes %.2f, indices %.2f, caja %.2f | rechazos por cuadro: superficie %.0f, entorno %.0f, formato %.0f, GL %.0f, sin lugar %.0f, mallas llenas %.0f, cel sin parte %.0f, cel sin hornear %.0f | cel: %.0f prims por cuadro, %llu horneados (%llu vertices, %llu unicos, %.2f M ciclos) | total %llu dibujos nuevos (%llu vertices), %llu cambios, %llu rechazos dinamicos, %llu reinicios, mallas %u de %u vertices\n",
+               gr_st[0] / f, gr_st[1] / f, gr_st[9] / f / 1e6, gr_st[10] / f / 1e6, gr_fs[0] / f / 1e6, gr_fs[1] / f / 1e6, gr_fs[2] / f / 1e6, gr_fs[3] / f / 1e6, gr_st[7] / f / 1024.0, gr_seg[0] / f / 1e6, gr_seg[1] / f / 1e6, gr_seg[2] / f / 1e6, gr_seg[3] / f / 1e6, gr_rj[0] / f, gr_rj[1] / f, gr_rj[2] / f, gr_rj[3] / f, gr_rj[4] / f, gr_rj[5] / f, gr_rj[6] / f, gr_rj[7] / f, gr_cs[0] / f, (unsigned long long)gr_cs[1], (unsigned long long)gr_cs[2], (unsigned long long)gr_cs[4], gr_cs[3] / 1e6,
                (unsigned long long)gr_st[2], (unsigned long long)gr_st[3], (unsigned long long)gr_st[4], (unsigned long long)gr_st[5], (unsigned long long)gr_st[6], gr_mtop, gr_mcap);
         fflush(stdout);
     }
-    gr_rep_f = sc_frame; gr_st[0] = gr_st[1] = gr_st[7] = gr_st[9] = gr_st[10] = 0; for (auto& x : gr_rj) x = 0; for (auto& x : gr_seg) x = 0; for (auto& x : gr_fs) x = 0;
+    gr_rep_f = sc_frame; gr_cs[0] = 0; gr_st[0] = gr_st[1] = gr_st[7] = gr_st[9] = gr_st[10] = 0; for (auto& x : gr_rj) x = 0; for (auto& x : gr_seg) x = 0; for (auto& x : gr_fs) x = 0;
 }
-static bool gr_try(const Fmt& fm, int type, int n, TexState& e, float sw, float sh, float tw, float th, bool tf_) {
+static bool gr_try(const Fmt& fm, int type, int n, TexState& e, float sw, float sh, float tw, float th, bool tf_, bool tt) {
     gr_report();
     if (surf_now) { gr_rj[0]++; return false; }
     if ((R[0xC0] & 3) == 2) { gr_rj[1]++; return false; }
     if (!fm.pos || n < 3 || fm.idx == 3) { gr_rj[2]++; return false; }
     if (gr_ok == 0 || !gr_gl()) { gr_rj[3]++; return false; }
+    if (tt && (!toon_grp || !toon_last_hdr)) { gr_rj[6]++; return false; }
     uint64_t t0 = perf_clock();
     if (gr_np >= gr_pcap) { gr_rj[4]++; return false; }
     uint32_t va = v_addr, ia = fm.idx ? i_addr : 0, vt = R[0x12] & 0xFFFFFF;
@@ -4723,7 +4898,7 @@ static bool gr_try(const Fmt& fm, int type, int n, TexState& e, float sw, float 
     if (g && g->bad > fr) { gr_st[5]++; return false; }
     if (!g) {
         GrDraw nd; nd.va = va; nd.ia = ia; nd.vt = vt; nd.n = (uint32_t)n; nd.type = (uint32_t)type;
-        if (!gr_build(nd, fm, type, n)) { gr_rj[5]++; return false; }
+        if (!gr_build(nd, fm, type, n, tt)) { gr_rj[5]++; return false; }
         nd.h = gr_sig(nd, fm); nd.last = fr; nd.cf = fr;
         g = &gr_draws.emplace(key, std::move(nd)).first->second;
     } else if (g->last != fr) {
@@ -4732,10 +4907,25 @@ static bool gr_try(const Fmt& fm, int type, int n, TexState& e, float sw, float 
             gr_st[4]++;
             if (fr - g->cf < 120) { if (++g->chg >= 3) { g->bad = fr + 600; g->chg = 0; gr_st[5]++; return false; } } else g->chg = 1;
             g->cf = fr;
-            if (!gr_build(*g, fm, type, n)) return false;
+            if (!gr_build(*g, fm, type, n, tt || !g->tx.empty())) return false;
             g->h = gr_sig(*g, fm);
         }
         g->last = fr;
+    }
+    if (tt) {   // cel: the model's normals are baked the frame after its draws were first seen; until then the CPU path
+        static float bk_s = -1.0f, bk_p = -1.0f;
+        if (bk_s != TOON_SMOOTH || bk_p != TOON_SPHERE) { bk_s = TOON_SMOOTH; bk_p = TOON_SPHERE; for (auto& d : gr_draws) d.second.tk = 0; for (auto& m : gr_mdl) m.second.pend = 0; }
+        if (g->tx.empty() && !gr_build(*g, fm, type, n, true)) return false;
+        uint8_t pt = (uint8_t)(toon_grp & 0xFF);
+        if (g->hdr != toon_last_hdr || g->part != pt || g->face != (uint8_t)toon_face) {
+            if (g->hdr != toon_last_hdr) gr_mdl[toon_last_hdr].keys.push_back(key);
+            g->hdr = toon_last_hdr; g->part = pt; g->face = (uint8_t)toon_face; g->tk = 0;
+        }
+        if (!g->tk) {
+            GrMdl& M = gr_mdl[g->hdr];
+            if (M.pend && M.pend != fr) gr_bake(g->hdr, M);
+            if (!g->tk) { if (!M.pend) M.pend = fr; gr_rj[7]++; return false; }
+        }
     }
     uint64_t t1 = perf_clock(); gr_seg[0] += t1 - t0;
     size_t ni = g->idx.size();
@@ -4773,6 +4963,14 @@ static bool gr_try(const Fmt& fm, int type, int n, TexState& e, float sw, float 
     K[16] = (float)D.itw; K[17] = (float)D.ith; K[18] = (float)nw; K[19] = (float)(gr_nc - 1);
     K[20] = D.A[0]; K[21] = D.A[1]; K[22] = D.A[2];
     K[24] = D.B[0]; K[25] = D.B[1]; K[26] = D.B[2];
+    if (tt) {
+        uint32_t lg = pack_n(toon_lv[0], toon_lv[1], toon_lv[2]);
+        P[188] = 1.0f; P[189] = toon_face ? 1.0f : 0.0f; P[190] = fm.nrm ? 1.0f : 0.0f; P[191] = (float)(lg & 0xFFFF);
+        P[192] = toon_lv[0]; P[193] = toon_lv[1]; P[194] = toon_lv[2]; P[195] = (float)(lg >> 16);
+        P[196] = view_up[0]; P[197] = view_up[1]; P[198] = view_up[2];
+        P[204] = (float)(toon_tint & 0xFFFF); P[205] = (float)(toon_tint >> 16); P[206] = (float)(toon_tp & 0xFFFF); P[207] = (float)(toon_tp >> 16);
+        gr_cs[0]++;
+    }
     uint64_t t2 = perf_clock(); gr_seg[1] += t2 - t1;
     uint32_t base = gr_nv;
     P[184] = (float)base; P[185] = (float)g->slot;
@@ -4790,6 +4988,7 @@ static bool gr_try(const Fmt& fm, int type, int n, TexState& e, float sw, float 
     GvAg a; a.b[0] = a.b[1] = 1e30f; a.b[2] = a.b[3] = -1e30f; a.big = false; a.tn = false; a.z0 = 1e30f; a.z1 = 0; for (double& v : a.s) v = 0;
     gr_so.push_back((uint32_t)(gr_smp.size() / 4)); uint32_t ns = 0;
     float VW[12]; gr_cmp(D.X.V, D.X.W, VW);
+    float ft[4] = {0, 0, 0, 1e30f};
     for (int b = 0; b < 8; b++) {   // bone boxes to the screen (box, depth range) and their centres in view space (water samples)
         if (!(g->bm >> b & 1)) continue;
         float M[12]; if (nw) gr_cmp(VW, D.bn[b], M); else memcpy(M, VW, sizeof(M));
@@ -4804,12 +5003,14 @@ static bool gr_try(const Fmt& fm, int type, int n, TexState& e, float sw, float 
             if (D.X.split) { o[0] = o[0] * D.X.ssx + D.X.sox * o[3]; o[1] = o[1] * D.X.ssy + D.X.soy * o[3]; }
             if (D.X.pnl) { o[0] = o[0] * D.X.ps + D.X.pox * o[3]; o[1] = o[1] * D.X.ps + D.X.pdy * D.X.pys * o[3]; }
             float vz = std::fabs(vi[2]); a.z0 = std::min(a.z0, vz); a.z1 = std::max(a.z1, vz);
+            if (tt) { float d = vi[0] * view_up[0] + vi[1] * view_up[1] + vi[2] * view_up[2]; if (d < ft[3]) { ft[0] = vi[0]; ft[1] = vi[1]; ft[2] = vi[2]; ft[3] = d; } }
             if (!(o[3] > 1e-4f)) { a.big = true; continue; }
             float iw = 1.0f / o[3], x = (C.vx + C.sx * o[0] * iw - C.ox) * C.ke, y = (C.vy + C.sy * o[1] * iw - C.oy) * C.ke;
             a.b[0] = std::min(a.b[0], x); a.b[1] = std::min(a.b[1], y); a.b[2] = std::max(a.b[2], x); a.b[3] = std::max(a.b[3], y);
         }
     }
     gr_sn.push_back(ns);
+    gr_ft.insert(gr_ft.end(), ft, ft + 4);
     if (!g->bm) a.big = true;
     if (a.b[0] <= a.b[2]) {
         float px = (a.b[2] - a.b[0]) * 0.01f + 1.0f, py = (a.b[3] - a.b[1]) * 0.01f + 1.0f; a.b[0] -= px; a.b[2] += px; a.b[1] -= py; a.b[3] += py;
@@ -4819,9 +5020,9 @@ static bool gr_try(const Fmt& fm, int type, int n, TexState& e, float sw, float 
     gr_seg[3] += perf_clock() - t3;
     Job t;
     t.cls = 2; t.col_flat = 0; t.signature = 0;
-    t.toon = 0; t.fig = tf_; t.glow = tf_ ? glow_now : 0;
+    t.toon = tt; t.fig = tf_; t.glow = tf_ ? glow_now : 0;
     memcpy(t.lv, toon_lv, sizeof(t.lv));
-    t.tint = 0; t.grp = 0; t.tp = 0; t.who = (uint8_t)(tf_ ? toon_who : 0); t.aura = (uint8_t)toon_aura; t.face = 0;
+    t.tint = tt ? toon_tint : 0; t.grp = tt ? toon_grp : 0; t.tp = tt ? toon_tp : 0; t.who = (uint8_t)(tt || tf_ ? toon_who : 0); t.aura = (uint8_t)toon_aura; t.face = (uint8_t)(tt ? toon_face : 0);
     t.d3 = 1; t.vh = view_hash; memcpy(t.up, view_up, sizeof(t.up));
     memcpy(t.vi, view_inv, sizeof(t.vi)); memcpy(t.eye, proj_eye, sizeof(t.eye)); t.sv = (uint8_t)split_now; t.wsf = (uint8_t)surf_now; t.back = (uint8_t)ef_now;
     t.x0 = (int)base; t.x1 = (int)g->nu; t.y0 = (int)ib; t.y1 = (int)ni;
@@ -4864,7 +5065,7 @@ static bool gv_prim(const Fmt& fm, int type, int n, bool texture) {
     if (texture && !in_vram && e.t.levels <= 1 && e.t.w >= 8 && e.t.h >= 8 && !(patch_ge_fast.val && e.chain)) { GSUB("prim: cadena de textura"); e.chain = chain_of(e.t); }
     gv_n[1]++;
     if (texture && skip_draw(e.t.dir)) { gv_p[1] += perf_clock() - pc1; return true; }
-    if (texture && in_vram && hits_target(e.t)) psp_gpu_flush_by(PC_VVRAM);
+    if (texture && in_vram && hits_target(e.t)) vv_flush(e.t.dir);
     uint64_t ps1 = ps0 ? perf_clock() : 0;
     if (ps0) cp_st[1] += ps1 - ps0;
     static uint32_t st[65536], sl[65536], stamp = 0;
@@ -4878,7 +5079,7 @@ static bool gv_prim(const Fmt& fm, int type, int n, bool texture) {
     float x0 = 1e30f, x1 = -1e30f, y0 = 1e30f, y1 = -1e30f;
     uint32_t base = (uint32_t)gv_vtx.size();
     bool tt = toon_now && texture, tf_ = fig_now && texture;
-    if (fm.wt && !tt && gr_mode() > 0 && gr_try(fm, type, n, e, sw, sh, tw, th, tf_)) { gv_p[1] += perf_clock() - pc1; return true; }
+    if (fm.wt && gr_mode() > 0 && (!tt || grc_on()) && gr_try(fm, type, n, e, sw, sh, tw, th, tf_, tt)) { gv_p[1] += perf_clock() - pc1; return true; }
     const bool cpe = cp_on();
     uint64_t* cpm = cp_em[fm.wt ? 1 : 0];
     auto emit = [&](uint32_t d) {
@@ -7382,6 +7583,11 @@ static void print_mat(const char* name, const float* m, int n) {
     printf("\n");
 }
 
+#ifdef _WIN32
+bool psp_gpu_ab_more() { bool m = grc_more; grc_more = false; return m; }
+#else
+bool psp_gpu_ab_more() { return false; }
+#endif
 void psp_gpu_capture(uint32_t dir, int width, int fmt) {
     psp_gpu_flush();
     if (glr_enabled()) glr_read(high_map(dir), (width ? width : 512) * scale_int(), fmt & 3);
@@ -7395,6 +7601,12 @@ void psp_gpu_capture(uint32_t dir, int width, int fmt) {
     char nombre[64];
     snprintf(nombre, sizeof(nombre), "captura_%02d.png", captures);
     save_png(nombre, px.data(), aw, ah);
+#ifdef _WIN32
+    static int ab_env = -1; if (ab_env < 0) { const char* e = getenv("TTT_CEL_AB"); ab_env = e && *e == '1'; }
+    if (ab_env && !grc_ab && grc_on()) grc_ab = 1;   // with TTT_CEL_AB=1 every F9 is a pair: GPU then CPU on the next frame
+    if (grc_ab == 1) { grc_off = true; grc_ab = 2; grc_more = true; printf("cel_ab: %s con la ruta GPU\n", nombre); fflush(stdout); }
+    else if (grc_ab == 2) { grc_off = false; grc_ab = 0; printf("cel_ab: %s con la ruta CPU\n", nombre); fflush(stdout); }
+#endif
     ZB z = zb();
     for (int y = 0; y < ah; y++) for (int x = 0; x < aw; x++) { uint32_t d = psp_l16(z.dir + (y * z.width + x) * 2) >> 8; px[(size_t)y * aw + x] = d | (d << 8) | (d << 16); }
     char nz[64];

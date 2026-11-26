@@ -203,7 +203,7 @@ static void bm_finish(const char* why) {
         for (int z = 0; z < PZ_N; z++) if (bm.acc[z]) add("  %-12s %6.2f ms  %5.1f%%", ZN[z], bm.acc[z] * cyc_ms / (double)n, 100.0 * bm.acc[z] / (double)tot);
         o += "\n";
         std::string gn = bm_kv(gpu, "gpu_n");
-        if (gn.empty() || gn == "0") add("GPU: %s", L("no timing (GPU rendering off or timer queries missing)", "sin medicion (dibujo por GPU apagado o sin consultas de tiempo)"));
+        if (gn.empty() || gn == "0") add("GPU: %s", L("measured only in detail mode (TTT_BENCHMARK=2)", "solo se mide en el modo detalle (TTT_BENCHMARK=2)"));
         else {
             add("GPU: %s ms %s (%s %s ms, %s %s)", bm_kv(gpu, "gpu_ms").c_str(), L("per frame", "por cuadro"), L("worst", "peor"), bm_kv(gpu, "gpu_worst").c_str(), gn.c_str(), L("frames sampled", "cuadros medidos"));
             for (size_t k = 0; (k = gpu.find("gpu_z=", k)) != std::string::npos; k++) {
