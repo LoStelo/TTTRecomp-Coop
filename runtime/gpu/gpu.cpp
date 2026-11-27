@@ -2713,10 +2713,12 @@ struct FsT {
     ~FsT() { if (i >= 0) fs_tab[i].cyc += perf_clock() - t0; }
 };
 static void gv_defer_run();
+static uint32_t flush_serial = 0;
 void psp_gpu_flush_by(int reason, int site) {
     gv_defer_run();
     SProf sp_(3);
     if (queue.empty()) { states.clear(); st_copy.clear(); return; }
+    flush_serial++;
     FsT fs_(site ? site : 0x20001 + reason);
     {   // frames with a burst of flushes: by what (destination, palette, texture, VRAM, vblank, other)
         static uint64_t ff = 0; static uint32_t fc[6]; static int fl = 0; static uint64_t ft[6], fnf = 0; static int fpl = 0;
@@ -4592,6 +4594,39 @@ static void prepare_tex_state_gv(TexState& e, bool texture) {
     }
     tsm_st[m][1] += perf_clock() - c0;
 }
+// native fighter bodies (TTT_NATIVE_FIGHTERS): the body sublist is walked by the port, the texture state is computed once per state run
+static bool nf_in = false, nf_dirty = true, nf_ev = false;
+static int nf_sun = 0;
+static float nf_lv[3];
+static uint64_t nf_atm = 0, nf_ck = 0;
+static uint64_t nf_n[10], nf_rj[12];
+static TexState nf_e;
+static uint32_t nf_ek[12];
+static void nf_key(uint32_t* k, bool texture) {
+    uint32_t v[12] = {(uint32_t)texture, (uint32_t)prim_mat, (uint32_t)prim_blink, (uint32_t)toon_dmg1, (uint32_t)toon_who, (uint32_t)toon_only_nrm, (uint32_t)clut_bytes,
+                      (uint32_t)(int)ly_tex_force, mat_live_gen, psp_tex_force, (uint32_t)tsm_epoch, flush_serial};
+    memcpy(k, v, sizeof v);
+}
+static bool nf_get(TexState& e, bool texture) {
+    if (!nf_ev || nf_dirty) return false;
+    uint32_t k[12]; nf_key(k, texture);
+    if (memcmp(k, nf_ek, sizeof k)) return false;
+    const Chain* ch = nf_e.chain;
+    int i = ch ? (int)(ch - cache) : -1;
+    if (ch && !(i >= 0 && i < N_CACHE && cache[i].nn && cache[i].key == nf_ck)) return false;
+    memcpy((void*)&e, (const void*)&nf_e, sizeof e);
+    if (ch) { cache_viva[i] = 1; cache[i].stamp = ++cache_clock; e.gltex = ch->gl; }
+    nf_n[6]++;
+    return true;
+}
+static void nf_put(const TexState& e, bool texture, bool vram) {
+    nf_ev = !vram && !dual_side;
+    if (!nf_ev) return;
+    nf_key(nf_ek, texture);
+    memcpy((void*)&nf_e, (const void*)&e, sizeof e);
+    nf_ck = e.chain ? e.chain->key : 0;
+    nf_dirty = false;
+}
 static int gv_why_last = 8;
 // index and address lists of a GPU prim through host pointers and direct writes (TTT_GV_FASTQ: 1 on, 0 the old one, 2 alternates every
 // 10 s and reports both; TTT_GV_FASTQ_CHECK=1 also builds the old lists and counts differences)
@@ -5046,6 +5081,37 @@ static bool gr_try(const Fmt& fm, int type, int n, TexState& e, float sw, float 
         const float* q = g->bb[b];
         float cv[3]; mat43(M, (q[0] + q[3]) * 0.5f, (q[1] + q[4]) * 0.5f, (q[2] + q[5]) * 0.5f, cv, true);
         gr_smp.push_back(cv[0]); gr_smp.push_back(cv[1]); gr_smp.push_back(cv[2]); gr_smp.push_back(g->bc[b]); ns++;
+        if (nf_in) {   // native body: box ranges from the centre and the three half axes (exact for depth and feet, interval for the screen), no corners
+            nf_n[8]++;
+            float h[3] = {(q[3] - q[0]) * 0.5f, (q[4] - q[1]) * 0.5f, (q[5] - q[2]) * 0.5f}, c4[4], d4[3][4], zr = 0, ur = 0, fp[3] = {cv[0], cv[1], cv[2]};
+            mat44(D.X.P, cv[0], cv[1], cv[2], c4);
+            for (int k = 0; k < 3; k++) {
+                float v0 = M[3 * k] * h[k], v1 = M[3 * k + 1] * h[k], v2 = M[3 * k + 2] * h[k];
+                zr += std::fabs(v2);
+                if (tt) { float du = v0 * view_up[0] + v1 * view_up[1] + v2 * view_up[2]; ur += std::fabs(du); float sg = du > 0 ? -1.0f : 1.0f; fp[0] += sg * v0; fp[1] += sg * v1; fp[2] += sg * v2; }
+                for (int i = 0; i < 4; i++) d4[k][i] = v0 * D.X.P[i] + v1 * D.X.P[4 + i] + v2 * D.X.P[8 + i];
+            }
+            auto chain = [&](float* o) {
+                o[0] *= D.X.ax; o[1] *= D.X.ay;
+                if (D.X.split) { o[0] = o[0] * D.X.ssx + D.X.sox * o[3]; o[1] = o[1] * D.X.ssy + D.X.soy * o[3]; }
+                if (D.X.pnl) { o[0] = o[0] * D.X.ps + D.X.pox * o[3]; o[1] = o[1] * D.X.ps + D.X.pdy * D.X.pys * o[3]; }
+            };
+            chain(c4); for (int k = 0; k < 3; k++) chain(d4[k]);
+            float za = cv[2] - zr, zb = cv[2] + zr;
+            a.z0 = std::min(a.z0, za <= 0.0f && zb >= 0.0f ? 0.0f : std::min(std::fabs(za), std::fabs(zb))); a.z1 = std::max(a.z1, std::max(std::fabs(za), std::fabs(zb)));
+            if (tt) { float d = cv[0] * view_up[0] + cv[1] * view_up[1] + cv[2] * view_up[2] - ur; if (d < ft[3]) { ft[0] = fp[0]; ft[1] = fp[1]; ft[2] = fp[2]; ft[3] = d; } }
+            float r0 = 0, r1 = 0, r3 = 0;
+            for (int k = 0; k < 3; k++) { r0 += std::fabs(d4[k][0]); r1 += std::fabs(d4[k][1]); r3 += std::fabs(d4[k][3]); }
+            float w0 = c4[3] - r3, w1 = c4[3] + r3;
+            if (!(w0 > 1e-4f)) { a.big = true; continue; }
+            float xa = c4[0] - r0, xb = c4[0] + r0, ya = c4[1] - r1, yb = c4[1] + r1;
+            float tx[2] = {std::min(xa / w0, xa / w1), std::max(xb / w0, xb / w1)}, ty[2] = {std::min(ya / w0, ya / w1), std::max(yb / w0, yb / w1)};
+            for (int k = 0; k < 2; k++) {
+                float x = (C.vx + C.sx * tx[k] - C.ox) * C.ke, y = (C.vy + C.sy * ty[k] - C.oy) * C.ke;
+                a.b[0] = std::min(a.b[0], x); a.b[1] = std::min(a.b[1], y); a.b[2] = std::max(a.b[2], x); a.b[3] = std::max(a.b[3], y);
+            }
+            continue;
+        }
         for (int c = 0; c < 8; c++) {
             float vi[3], o[4];
             mat43(M, q[c & 1 ? 3 : 0], q[c & 2 ? 4 : 1], q[c & 4 ? 5 : 2], vi, true);
@@ -5109,11 +5175,13 @@ static bool gv_prim(const Fmt& fm, int type, int n, bool texture) {
     if (outside) { gv_n[5]++; gv_p[0] += perf_clock() - pc0; return true; }   // whole box outside the view: no decode
     uint64_t pc1 = perf_clock(); gv_p[0] += pc1 - pc0;
     TexState e;
-    { GSUB("prim: estado de textura"); prepare_tex_state_gv(e, texture); }
+    bool nfr = nf_in && nf_get(e, texture);
+    if (!nfr) { GSUB("prim: estado de textura"); prepare_tex_state_gv(e, texture); }
     uint64_t ps0 = cp_on() ? perf_clock() : 0;
     if (ps0) cp_st[0] += ps0 - pc1;
     bool in_vram = (e.t.dir >= 0x04000000u && e.t.dir < 0x04200000u) || (patch_rt_texture.val && is_vram_high(e.t.dir)) || is_twin(e.t.dir);
-    if (texture && !in_vram && e.t.levels <= 1 && e.t.w >= 8 && e.t.h >= 8 && !(patch_ge_fast.val && e.chain)) { GSUB("prim: cadena de textura"); e.chain = chain_of(e.t); }
+    if (!nfr && texture && !in_vram && e.t.levels <= 1 && e.t.w >= 8 && e.t.h >= 8 && !(patch_ge_fast.val && e.chain)) { GSUB("prim: cadena de textura"); e.chain = chain_of(e.t); }
+    if (nf_in && !nfr) nf_put(e, texture, in_vram);
     gv_n[1]++;
     if (texture && skip_draw(e.t.dir)) { gv_p[1] += perf_clock() - pc1; return true; }
     if (texture && in_vram && hits_target(e.t)) vv_flush(e.t.dir);
@@ -5574,6 +5642,65 @@ static void primitive_one(uint32_t arg) {
     bool texture = (R[0x1E] & 1) && (fm.tc || (R[0xC0] & 3)) && !cleared;
     bool d3 = !fm.through;
     if (!d3) { if (cleared) pk_clr++; else if (texture) pk_tex++; else pk_flat++; if (pq0) cp_2d[8]++; }
+    float ke2 = (float)scale_int();
+    bool corr2d = false, touch2d = false;
+    if (nf_in && d3 && fm.wt && texture && (type == 3 || type == 4) && n >= 3) {   // native fighter body: per-body gates already passed
+        nf_n[2]++;
+        list_trace(fm, n, d3);
+        split_now = 0; split_clip = false;
+        sm_prim(d3);
+        prims_3d++; sc_prim3d++; sc_note((R[0xA0] & 0xFFFFFF) | ((R[0xA8] & 0xFF0000) << 8), (uint32_t)n);
+        if (sc_act >= 0) sc_type[sc_act] |= (uint32_t)(1 << type);
+        sc_spr++;
+        skin_begin(fm);
+        pqk(1);
+        toon_now = false;
+        fig_now = toon_who != 0;
+        glow_now = 0;
+        if (fig_now && glow_opt()) { int mt = -1, fl = 0; if (tpart(&mt, &fl) >= 0 && mt >= 0) glow_now = toon_glow(toon_last_hdr, mt); }
+        cap_face_prim = false;
+        prim_mat = -1; prim_blink = false;
+        if (patch_char_textures.val && psp_tex_matid && toon_who && (!toon_only_nrm || fm.nrm)) { int mt = -1, fl = 0; if (tpart(&mt, &fl) >= 0 && mt >= 0) { prim_mat = mt; prim_blink = fl == 6 && (toon_eyes || blink_now(toon_who - 1)); } }
+        pqk(2);
+        nf_atm += (uint64_t)n;
+        pqk(3);
+        if ((!fm.nrm || toon_who) && !(R[0x17] & 1) && (toon_all() || toon_force || (toon_only_nrm && !toon_none && toon_who && fm.nrm))) {
+            if (!nf_sun) {
+                float sx = -0.146f, sy = -0.862f, sz = 0.485f;
+                uint32_t b = psp_l32(0x08A7E278u);
+                if (b && b < 0x10000000u) {
+                    FReg x, y, z; x.u = psp_l32(b + 0xDF280u); y.u = psp_l32(b + 0xDF284u); z.u = psp_l32(b + 0xDF288u);
+                    float l = std::sqrt(x.f * x.f + y.f * y.f + z.f * z.f);
+                    if (l > 0.5f && l < 1.5f) { sx = x.f / l; sy = y.f / l; sz = z.f / l; }
+                }
+                mat43(m_view, sx, sy, sz, nf_lv, false);
+                float l = std::sqrt(nf_lv[0] * nf_lv[0] + nf_lv[1] * nf_lv[1] + nf_lv[2] * nf_lv[2]);
+                if (l > 1e-6f) { for (int k = 0; k < 3; k++) nf_lv[k] /= l; nf_sun = 1; } else nf_sun = 2;
+            }
+            memcpy(toon_lv, nf_lv, sizeof nf_lv);
+            toon_now = nf_sun == 1;
+            int mat = -1, flag = 0, part = toon_who ? tpart(&mat, &flag) : -1;
+            toon_grp = part >= 0 ? (toon_epoch << 8) | (uint32_t)(part + 1) : 0;
+            toon_face = part >= 0 && flag == 6;
+            toon_tp = part >= 0 ? toon_tpal(toon_last_hdr, mat) : 0;
+            if (part >= 0 && mat >= 0 && toon_mode() == 2) for (auto& t : tpal_sets) if (t.hdr == toon_last_hdr) { int s = metal_slot(t.sig, t.src, mat); if (s >= 0) toon_tp = (toon_tp & ~0xFC00u) | (uint32_t)(s + 1) << 10; break; }
+        }
+        pqk(4);
+        if (patch_view_cull.val >= 2 && prim_outside(fm, n)) { split_culled[0]++; if (!fm.idx) v_addr += n * fm.stride; return; }
+        if (R[0x1F] & 1) { ge_fog++; ge_fog_col = R[0x5D] & 0xFFFFFF; ge_fog_f1 = f24(R[0x5B]); ge_fog_f2 = f24(R[0x5C]); }
+        if (R[0x20] & 1) ge_dither++;
+        if (R[0x25] & 1) ge_aa++;
+        if (R[0x26] & 1) ge_flat++;
+        if (R[0x27] & 1) ge_ctest++;
+        if (R[0x28] & 1) ge_logop++;
+#if TTT_DIAG
+        note_stencil(); note_blend(); note_light(); note_filter();
+        if ((R[0xC0] & 3) && n > 0) note_tmap(fm, vert_addr(fm, 0));
+        if (flat_bones(fm)) skin_flat++; else skin_full++;
+        if (n > 0 && (trace3d > 0 || (is_ramp(tex()) && trace_ramp < 8))) trace_3d(fm, R[0x12], type, n, vert_addr(fm, 0));
+#endif
+        view2d_on = false;
+    } else {
     if (rm_track && texture && !(d3 && fm.wt) && psp_tex_bigmenu && room_quad(fm, n, d3)) { if (!fm.idx) v_addr += n * fm.stride; return; }
     if (texture) list_trace(fm, n, d3);
     if (sz_dbg) {
@@ -5684,14 +5811,14 @@ static void primitive_one(uint32_t arg) {
     if (d3 && fm.wt) { if (flat_bones(fm)) skin_flat++; else skin_full++; }
     if (d3 && n > 0 && (trace3d > 0 || (is_ramp(tex()) && trace_ramp < 8))) trace_3d(fm, R[0x12], type, n, vert_addr(fm, 0));
 #endif
-    float ke2 = (float)scale_int();
-    bool corr2d = !d3 && !cleared && fit_2d_on() && (asp_x != 1.0f || asp_y != 1.0f) &&
+    corr2d = !d3 && !cleared && fit_2d_on() && (asp_x != 1.0f || asp_y != 1.0f) &&
                   !(texture && is_vram((R[0xA0] & 0xFFFFFF) | ((R[0xA8] & 0xFF0000) << 8)));
     // full-screen overlays keep covering the widened window: untextured ones (fades) always, textured blended ones only in a
     // battle (attack darkening; byte "battle active" 0x08B4E688): menu backgrounds keep their shape
     if (corr2d && patch_fit_full.val && n >= 2 && n <= 4096 && (!texture || ((R[0x21] & 1) && psp_l8(0x08B4E688u))) && full_screen_2d(fm, n)) corr2d = false;
     view2d_on = !d3 && split_now && !split_hud && !hud_code && !(n >= 2 && n <= 4096 && full_screen_2d(fm, n));
-    bool touch2d = !d3 && (corr2d || ke2 != 1.0f || (hud_code && split_now) || view2d_on);
+    touch2d = !d3 && (corr2d || ke2 != 1.0f || (hud_code && split_now) || view2d_on);
+    }
     if (type == 6) {
         for (int i = 0; i + 1 < n; i += 2) {
             Vert va = read_vert(fm, vert_addr(fm, i)), vb = read_vert(fm, vert_addr(fm, i + 1));
@@ -7758,4 +7885,80 @@ std::string psp_gpu_bm_cpu(bool reset) {
     std::string o; char b[200];
     for (int k = 0; k < 2; k++) { snprintf(b, sizeof b, "v%d=%llu|%llu|%llu|%llu|%llu|%llu\n", k, (unsigned long long)bmk_mc[k], (unsigned long long)bmk_mp[k], (unsigned long long)bmk_wc[k].load(), (unsigned long long)bmk_wv[k].load(), (unsigned long long)bmk_cpu[k], (unsigned long long)bmk_cpv[k]); o += b; }
     return o;
+}
+
+// native fighter bodies (EBOOT_TTT 161): the CALL into [ent + 0x16C0] is consumed here instead of by the list walker
+static int nf_mode() {
+    static int v = -1;
+    if (v < 0) { const char* e = getenv("TTT_NATIVE_FIGHTERS"); v = e && *e ? atoi(e) : 0; printf("nativo: luchadores %s\n", v > 0 ? "activo" : "inactivo, ruta de la lista"); fflush(stdout); }
+    return v;
+}
+static void nf_report() {
+    static uint64_t f0 = 0;
+    if (sc_frame < f0 + 300) return;
+    if (f0) {
+        double f = (double)(sc_frame - f0);
+        printf("nativo: por cuadro %.1f cuerpos nativos (%.0f primitivas, %.0f directas, %.0f estados reusados, %.0f cajas por ejes), %.2f M ciclos | %.1f cuerpos por la lista, %.2f M ciclos | rechazos: GL %.1f, pantalla dividida %.1f, destino chico %.1f, captura o panel %.1f, movimiento suave %.1f, depuracion %.1f, orden desconocida %.1f, parada dentro %.1f, estado GE %.1f, sin fin %.1f\n",
+               nf_n[0] / f, nf_n[1] / f, nf_n[2] / f, nf_n[6] / f, nf_n[8] / f, nf_n[4] / f / 1e6, nf_n[5] / f, nf_n[7] / f / 1e6,
+               nf_rj[1] / f, nf_rj[2] / f, nf_rj[3] / f, nf_rj[4] / f, nf_rj[5] / f, nf_rj[6] / f, nf_rj[7] / f, nf_rj[8] / f, nf_rj[9] / f, nf_rj[10] / f);
+        fflush(stdout);
+    }
+    f0 = sc_frame;
+    memset(nf_n, 0, sizeof nf_n); memset(nf_rj, 0, sizeof nf_rj);
+}
+void psp_gpu_fig_time(int native, uint64_t cyc) {
+    if (native > 0) { nf_n[0]++; nf_n[4] += cyc; } else { nf_n[5] += native == 0; nf_n[7] += cyc; }
+    nf_report();
+}
+int psp_gpu_fig_body(uint32_t pc0, uint32_t stop, uint32_t* gbase, uint32_t* words) {
+#ifdef _WIN32
+    if (nf_mode() <= 0) return 0;
+    static int lg = -1;
+    if (lg < 0) { const char* e = getenv("TTT_LIGHT_LOG"); lg = e && *e == '1'; }
+    int why = -1;
+    if (!glr_enabled() || gr_mode() <= 0 || !gv_on() || !defer()) why = 1;
+    else if (dual2() || split_pass || split_hud || hud_code || view2d_on) why = 2;
+    else if (fb().width < 480) why = 3;
+    else if (cap_on || cap_zoom || rm_zoom || rm_fit || pnl_on || m3_mode) why = 4;
+    else if (sm_on) why = 5;
+    else if (lt_drop || bf_side >= 0 || sz_dbg || cap_dg || lg) why = 6;
+    else if ((R[0x1D] & 1) || !(R[0x50] & 1) || (R[0xD3] & 1) || in_2d || (psp_map_water && !gv_water_on())) why = 9;
+    uint32_t end = 0, st = stop & 0x0FFFFFFC;
+    if (why < 0) {
+        uint32_t pc = pc0;
+        for (int i = 0; i < 65536; i++, pc += 4) {
+            uint32_t c = psp_l32(pc) >> 24;
+            if (c == 0x0B) { end = pc; break; }
+            if (c != 0x01 && c != 0x04 && c != 0x10 && c != 0x12 && c != 0x21 && c != 0x2A && c != 0x2B && c != 0x58 && c != 0xDC && c != 0xFF) {
+                why = 7;
+                static int ul = 0;
+                if (ul++ < 8) printf("nativo: orden 0x%02X en el cuerpo 0x%08X (palabra %d), se dibuja por la lista\n", c, pc0, i);
+                break;
+            }
+        }
+        if (why < 0 && !end) why = 10;
+        else if (why < 0 && st && st >= pc0 && st <= end + 4) why = 8;
+    }
+    if (why >= 0) { nf_rj[why]++; return 0; }
+    nf_in = true; nf_dirty = true; nf_ev = false; nf_sun = 0; nf_atm = 0;
+    uint32_t nw = 0;
+    for (uint32_t pc = pc0; pc < end; pc += 4) {
+        uint32_t w = psp_l32(pc), arg = w & 0xFFFFFF;
+        int c = (int)(w >> 24);
+        nw++;
+        if (c == 0x2B) { tc_gen++; if (i_bone < 96) { m_bone[i_bone / 12][i_bone % 12] = f24(arg); i_bone++; } continue; }
+        if (c == 0x2A) { tc_gen++; i_bone = arg & 0x7F; continue; }
+        if (c == 0x04) { nf_n[1]++; psp_gpu_prim_addr(pc); psp_gpu_cmd(c, arg); continue; }
+        if (c == 0x10) *gbase = (arg << 8) & 0xFF000000;
+        else if (c != 0x01 && c != 0x12 && c != 0xFF) nf_dirty = true;
+        psp_gpu_cmd(c, arg);
+    }
+    if (nf_atm) atm_note((int)nf_atm);
+    nf_in = false;
+    *words = nw + 1;
+    return 1;
+#else
+    (void)pc0; (void)stop; (void)gbase; (void)words;
+    return 0;
+#endif
 }

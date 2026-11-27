@@ -224,6 +224,15 @@ static void hud_check() {
 }
 
 void psp_gpu_nop_pc(uint32_t pc);
+// fighter bodies (EBOOT_TTT 161) registered by the draw wrapper: their CALL is offered to the port first; cycles of the ones walked here
+int psp_gpu_fig_body(uint32_t pc, uint32_t stop, uint32_t* base, uint32_t* words);
+void psp_gpu_fig_time(int native, uint64_t cyc);
+static uint32_t fb_a[16];
+static uint64_t fb_at[16];
+static int fb_i = 0, fb_sp = 0;
+static uint64_t fb_t0 = 0;
+void psp_ge_fig_body(uint32_t a) { a &= 0x0FFFFFFC; if (!a) return; fb_a[fb_i] = a; fb_at[fb_i] = lists; fb_i = (fb_i + 1) & 15; }
+static bool fb_find(uint32_t a) { for (int i = 0; i < 16; i++) if (fb_a[i] == a && lists - fb_at[i] <= 6) return true; return false; }
 #if TTT_PERF
 // TTT_PICO_GE=1: the pico lines split the ge zone by command class
 static int ge_sub_on() { static int v = -1; if (v < 0) { const char* e = getenv("TTT_PICO_GE"); v = e && *e ? atoi(e) : 0; } return v; }
@@ -242,6 +251,7 @@ static void ge_advance() {
     PERF(PZ_GE);
     psp_gpu_split_time(1);
     long before = commands;
+    if (fb_sp) fb_t0 = perf_clock();
     for (long i = 0; i < 2000000; i++) {
         if (L.stop && L.pc == (L.stop & 0x0FFFFFFC)) break;
         if (split_cur >= 5 || hud_on) hud_check();
@@ -267,15 +277,22 @@ static void ge_advance() {
         }
         if (c == 0x08) { L.pc = (L.base | arg) & 0x0FFFFFFC; continue; }
         if (c == 0x0A) {
-            if (L.sp < 32) L.stack[L.sp++] = L.pc;
+            bool pushed = L.sp < 32;
+            if (pushed) L.stack[L.sp++] = L.pc;
             L.pc = (L.base | arg) & 0x0FFFFFFC;
             int p = split_of(L.pc);
             if (L.sp == 1 && p > 0 && p <= 4 && p != split_cur) psp_gpu_cmd(0xFC, (uint32_t)split_skip[split_slot]);
             if (L.sp == 1 && p >= 0) split_set(p);
             if (split_dbg_lists > 0 && L.sp <= 2 && split_dbg_lines < 600) { split_dbg_lines++; printf("GE split: %*scall 0x%08X pasada %d\n", 2 * L.sp, "", L.pc, split_cur); }
+            if (pushed && !fb_sp && fb_find(L.pc)) {
+                uint32_t nw = 0; uint64_t t = perf_clock();
+                if (psp_gpu_fig_body(L.pc, L.stop, &L.base, &nw)) { L.pc = L.stack[--L.sp]; commands += nw; psp_gpu_fig_time(1, perf_clock() - t); continue; }
+                fb_sp = L.sp; fb_t0 = perf_clock();
+            }
             continue;
         }
         if (c == 0x0B) {
+            if (fb_sp && L.sp == fb_sp) { psp_gpu_fig_time(0, perf_clock() - fb_t0); fb_sp = 0; }
             if (L.sp > 0) {
                 L.pc = L.stack[--L.sp];
                 if (split_dbg_lists > 0 && L.sp == 0 && split_dbg_lines < 600) { split_dbg_lines++; printf("GE split:   prims 3d %ld 2d %ld\n", split_p3, split_p2); split_p3 = split_p2 = 0; }
@@ -286,6 +303,7 @@ static void ge_advance() {
         if (c == 0) psp_gpu_nop_pc(L.pc - 4);
         GE_CMD(c, arg);
     }
+    if (fb_sp) psp_gpu_fig_time(-1, perf_clock() - fb_t0);
     psp_gpu_flush();
     psp_gpu_split_time(0);
     if (commands > before) lists_nonempty++;
@@ -301,6 +319,7 @@ void psp_ge_list(uint32_t start, uint32_t stop) {
     L.stop = stop;
     L.base = 0;
     L.sp = 0;
+    fb_sp = 0;
     L.live = true;
     psp_gpu_cmd(0x00, 0xE40000u);
     split_set(0);
