@@ -347,6 +347,36 @@ static void dual_close(const char* why) {
     fflush(stdout);
 }
 
+// detail benchmark only: GPU time of the window present (filter, sharpness, overlays) on the window context
+typedef void(__stdcall* T_pqGen)(GLsizei, GLuint*); typedef void(__stdcall* T_pqCnt)(GLuint, GLenum);
+typedef void(__stdcall* T_pqIv)(GLuint, GLenum, GLint*); typedef void(__stdcall* T_pq64)(GLuint, GLenum, unsigned long long*);
+static int pq_ok = -1; static T_pqCnt pq_cnt = nullptr; static T_pqIv pq_iv = nullptr; static T_pq64 pq_64 = nullptr;
+static GLuint pq_id[8][2]; static bool pq_on[8]; static int pq_i = 0; static double pq_ms = 0; static long pq_n = 0;
+static bool pq_ready() {
+    if (pq_ok < 0) {
+        const char* bm = getenv("TTT_BENCHMARK"); pq_ok = 0;
+        if (bm && *bm == '2') {
+            T_pqGen g = (T_pqGen)gl_proc("glGenQueries"); pq_cnt = (T_pqCnt)gl_proc("glQueryCounter");
+            pq_iv = (T_pqIv)gl_proc("glGetQueryObjectiv"); pq_64 = (T_pq64)gl_proc("glGetQueryObjectui64v");
+            if (g && pq_cnt && pq_iv && pq_64) { g(16, &pq_id[0][0]); pq_ok = 1; }
+        }
+    }
+    return pq_ok > 0;
+}
+static void pq_mark(int w) {
+    if (!pq_ready()) return;
+    if (w == 0 && pq_on[pq_i]) {
+        GLint av = 0; pq_iv(pq_id[pq_i][1], 0x8867, &av);
+        if (av) { unsigned long long a = 0, b = 0; pq_64(pq_id[pq_i][0], 0x8866, &a); pq_64(pq_id[pq_i][1], 0x8866, &b); if (b > a) { pq_ms += (b - a) / 1e6; pq_n++; } }
+    }
+    pq_cnt(pq_id[pq_i][w], 0x8E28);
+    if (w == 1) { pq_on[pq_i] = true; pq_i = (pq_i + 1) & 7; }
+}
+double psp_window_present_gpu(bool reset) {
+    if (reset) { pq_ms = 0; pq_n = 0; return 0; }
+    return pq_n ? pq_ms / pq_n : -1.0;
+}
+
 static void pintar_gl() {
     lat_swap(true);
     int dx, dy, dw, dh;
@@ -373,7 +403,9 @@ static void pintar_gl() {
         if (dividida) dual_ms = GetTickCount();
         else if (GetTickCount() - dual_ms > 20000) dual_close("20 s sin pantalla dividida");
     }
+    pq_mark(0);
     dibujar_tramo(cli_w, cli_h, fuente, 0.0f, mitad ? 0.5f : 1.0f, true);
+    pq_mark(1);
     { PERF(PZ_SWAP); gl_swap(); }
     if (dual_w && gl_activate(dual_dc, gl_rc_thread)) {
         dibujar_tramo(dual_cw, dual_ch, seg ? seg : fuente, mitad ? 0.5f : 0.0f, mitad ? 0.5f : 1.0f, false);
@@ -1258,6 +1290,7 @@ void psp_window_paint() {}
 void psp_window_frame_ready() {}
 bool psp_window_hook_due() { return false; }
 void psp_window_texture(unsigned, int, int, int, int, void*) {}
+double psp_window_present_gpu(bool) { return -1.0; }
 void psp_window_texture_dual(unsigned) {}
 void psp_window_texture_mid(unsigned, int) {}
 void psp_window_mid_stats(int* n, double* avg, double* mx) { *n = 0; *avg = *mx = 0; }

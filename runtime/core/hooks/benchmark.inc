@@ -211,6 +211,9 @@ static void bm_finish(const char* why) {
                 size_t bar = l.find('|');
                 add("  %-20s %s ms", l.substr(0, bar).c_str(), l.substr(bar + 1).c_str());
             }
+            std::string ts = bm_kv(gpu, "gpu_ts"), pr = bm_kv(gpu, "gpu_pres");
+            if (!ts.empty()) add("%s: %s ms %s (%s %s ms), %s %.2f ms", L("Whole GPU frame (timestamps)", "GPU cuadro completo (marcas de tiempo)"), ts.c_str(), L("per frame", "por cuadro"), L("worst", "peor"), bm_kv(gpu, "gpu_ts_worst").c_str(), L("outside zones", "fuera de zonas"), atof(ts.c_str()) - atof(bm_kv(gpu, "gpu_ms").c_str()) - (pr.empty() ? 0.0 : atof(pr.c_str())));
+            if (!pr.empty()) add("  %-20s %s ms", L("window present", "presentacion"), pr.c_str());
         }
     }
     if (bm.detail && bm.dt.size() >= 30) {

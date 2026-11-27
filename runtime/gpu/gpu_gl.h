@@ -151,6 +151,8 @@ typedef void(__stdcall* T_gqBegin)(GLenum, GLuint);
 typedef void(__stdcall* T_gqEnd)(GLenum);
 typedef void(__stdcall* T_gqGetiv)(GLuint, GLenum, GLint*);
 typedef void(__stdcall* T_gqGet64)(GLuint, GLenum, unsigned long long*);
+typedef void(__stdcall* T_gqCounter)(GLuint, GLenum);
+static T_gqCounter gq_cnt = nullptr; static GLuint gq_ts[16]; static bool gq_ts_on[16]; static unsigned long long gq_ts_last = 0; static double bm_ts_ms = 0, bm_ts_worst = 0; static long bm_ts_n = 0;
 static T_gqGen gq_gen = nullptr; static T_gqBegin gq_beg = nullptr; static T_gqEnd gq_endf = nullptr; static T_gqGetiv gq_getiv = nullptr; static T_gqGet64 gq_get64 = nullptr;
 static int gq_ok = -1, gq_slot = 0, gq_active = -1;
 static int gq_every = -1; static bool gq_samp = true; static long gq_rf = 0, gq_rf0 = 0;   // GPU timing in 1 frame of TTT_GPU_PROF_N (4): queries and areas cost CPU in the driver
@@ -164,10 +166,11 @@ static bool gq_ready() {
         gq_ok = 0;
         if (e && *e ? *e == '0' : !(bm && *bm == '2')) return false;   // only in the detail benchmark or with TTT_GPU_PROF=1: each zone flush makes the driver wait
         gq_gen = (T_gqGen)gl_proc("glGenQueries"); gq_beg = (T_gqBegin)gl_proc("glBeginQuery"); gq_endf = (T_gqEnd)gl_proc("glEndQuery");
-        gq_getiv = (T_gqGetiv)gl_proc("glGetQueryObjectiv"); gq_get64 = (T_gqGet64)gl_proc("glGetQueryObjectui64v");
+        gq_getiv = (T_gqGetiv)gl_proc("glGetQueryObjectiv"); gq_get64 = (T_gqGet64)gl_proc("glGetQueryObjectui64v"); gq_cnt = (T_gqCounter)gl_proc("glQueryCounter");
         if (gq_gen && gq_beg && gq_endf && gq_getiv && gq_get64) {
             while (glGetError()) {}
             for (int k = 0; k < 16; k++) gq_gen(768, gq_ids[k]);
+            if (gq_cnt) gq_gen(16, gq_ts);
             gq_beg(0x88BF, gq_ids[0][0]); gq_endf(0x88BF);
             GLenum er = glGetError();
             gq_ok = er ? 0 : 1;
@@ -5598,14 +5601,17 @@ static void glr_prewarm() {
 }
 
 // benchmark totals (psp_gpu_bm): GPU ms of the sampled frames by zone, kept apart from the 300-frame log windows
+double psp_window_present_gpu(bool reset);
 static double bm_gq_ms[GQ_N], bm_gq_worst = 0; static long bm_gq_n = 0; static char bm_gl_name[256];
 std::string psp_gpu_bm(bool reset) {
-    if (reset) { for (auto& x : bm_gq_ms) x = 0; bm_gq_worst = 0; bm_gq_n = 0; return ""; }
+    if (reset) { for (auto& x : bm_gq_ms) x = 0; bm_gq_worst = 0; bm_gq_n = 0; bm_ts_ms = bm_ts_worst = 0; bm_ts_n = 0; psp_window_present_gpu(true); return ""; }
     std::string o = std::string("gl=") + (bm_gl_name[0] ? bm_gl_name : "?") + "\n";
     if (!bm_gq_n) return o + "gpu_n=0\n";
     char b[160]; double t = 0;
     for (double x : bm_gq_ms) t += x;
     snprintf(b, sizeof b, "gpu_n=%ld\ngpu_ms=%.2f\ngpu_worst=%.1f\n", bm_gq_n, t / bm_gq_n, bm_gq_worst); o += b;
+    if (bm_ts_n) { snprintf(b, sizeof b, "gpu_ts=%.2f\ngpu_ts_worst=%.1f\ngpu_ts_n=%ld\n", bm_ts_ms / bm_ts_n, bm_ts_worst, bm_ts_n); o += b; }
+    double pr = psp_window_present_gpu(false); if (pr >= 0) { snprintf(b, sizeof b, "gpu_pres=%.2f\n", pr); o += b; }
     for (int z = 0; z < GQ_N; z++) if (bm_gq_ms[z] > 0) { snprintf(b, sizeof b, "gpu_z=%s|%.2f\n", GQ_NOM[z], bm_gq_ms[z] / bm_gq_n); o += b; }
     return o;
 }
@@ -5613,6 +5619,18 @@ static void gq_frame() {
     if (!gq_tid_set) { gq_tid = std::this_thread::get_id(); gq_tid_set = true; return; }
     if (!bm_gl_name[0]) { const char* r = (const char*)glGetString(GL_RENDERER), *v = (const char*)glGetString(GL_VERSION), *ve = (const char*)glGetString(GL_VENDOR); snprintf(bm_gl_name, sizeof bm_gl_name, "%s | %s | %s", ve ? ve : "?", r ? r : "?", v ? v : "?"); }
     if (gq_ok <= 0 || gq_active >= 0) return;
+    if (gq_cnt) {   // every frame: GPU timeline between two presents (all contexts, idle included when not GPU-bound)
+        int k = (int)(gq_rf & 15);
+        if (gq_ts_on[k]) {
+            GLint av = 0; gq_getiv(gq_ts[k], 0x8867, &av);
+            if (av) {
+                unsigned long long t = 0; gq_get64(gq_ts[k], 0x8866, &t);
+                if (gq_ts_last && t > gq_ts_last) { double ms = (t - gq_ts_last) / 1e6; if (ms < 1000.0) { bm_ts_ms += ms; bm_ts_n++; bm_ts_worst = std::max(bm_ts_worst, ms); } }
+                gq_ts_last = t;
+            } else gq_ts_last = 0;
+        }
+        gq_cnt(gq_ts[k], 0x8E28); gq_ts_on[k] = true;
+    }
     gq_slot = (gq_slot + 1) & 15;
     int s = gq_slot;   // the oldest slot: 15 frames ago (the driver keeps several frames queued behind the window's present)
     if (gq_n[s]) {

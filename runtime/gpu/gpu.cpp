@@ -3182,6 +3182,8 @@ static float outline_width() {
     if (outline_var < 0.0f) { const char* e = getenv("TTT_OUTLINE"); outline_var = e ? (float)atof(e) : 2.0f; }
     return outline_var;
 }
+static int outline_min_v = -1;
+static bool outline_min() { if (outline_min_v < 0) { const char* e = getenv("TTT_OUTLINE_MIN"); outline_min_v = !(e && *e == '0'); } return outline_min_v > 0; }
 void psp_window_target(int* w, int* h);
 
 static void sprite(const Vert& a, const Vert& b, bool texture, bool cleared) {
@@ -3210,6 +3212,7 @@ static void sprite(const Vert& a, const Vert& b, bool texture, bool cleared) {
         psp_window_target(&dw, &dh);
         float g = outline_width() * 0.5f, lim = 1.5f * ke;
         float kx = dw > 0 ? std::min(1.0f, g * 480.0f / dw) : 1.0f, ky = dh > 0 ? std::min(1.0f, g * 272.0f / dh) : 1.0f;
+        if (outline_min()) { kx = std::max(kx, 1.0f / ke); ky = std::max(ky, 1.0f / ke); }   // never under one internal pixel (x1/x2 lost the outline)
         float d0 = ax - ua, d1 = bx - ub;
         if (d0 != 0.0f && d0 > -lim && d0 < lim && d1 - d0 < 0.01f && d0 - d1 < 0.01f) { ua = std::floor(ax) - d0 * kx; ub = std::floor(bx) - d1 * kx; }
         d0 = ay - va_; d1 = by - vb_;
