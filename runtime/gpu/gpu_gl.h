@@ -152,7 +152,7 @@ typedef void(__stdcall* T_gqEnd)(GLenum);
 typedef void(__stdcall* T_gqGetiv)(GLuint, GLenum, GLint*);
 typedef void(__stdcall* T_gqGet64)(GLuint, GLenum, unsigned long long*);
 typedef void(__stdcall* T_gqCounter)(GLuint, GLenum);
-static T_gqCounter gq_cnt = nullptr; static GLuint gq_ts[16]; static bool gq_ts_on[16]; static unsigned long long gq_ts_last = 0; static double bm_ts_ms = 0, bm_ts_worst = 0; static long bm_ts_n = 0;
+static T_gqCounter gq_cnt = nullptr; static GLuint gq_sp[16][128]; static int gq_spn[16]; static double bm_sp_ms = 0; static long bm_sp_n = 0; static GLuint gq_ts[16]; static bool gq_ts_on[16]; static unsigned long long gq_ts_last = 0; static double bm_ts_ms = 0, bm_ts_worst = 0; static long bm_ts_n = 0;
 static T_gqGen gq_gen = nullptr; static T_gqBegin gq_beg = nullptr; static T_gqEnd gq_endf = nullptr; static T_gqGetiv gq_getiv = nullptr; static T_gqGet64 gq_get64 = nullptr;
 static int gq_ok = -1, gq_slot = 0, gq_active = -1;
 static int gq_every = -1; static bool gq_samp = true; static long gq_rf = 0, gq_rf0 = 0;   // GPU timing in 1 frame of TTT_GPU_PROF_N (4): queries and areas cost CPU in the driver
@@ -170,7 +170,7 @@ static bool gq_ready() {
         if (gq_gen && gq_beg && gq_endf && gq_getiv && gq_get64) {
             while (glGetError()) {}
             for (int k = 0; k < 16; k++) gq_gen(768, gq_ids[k]);
-            if (gq_cnt) gq_gen(16, gq_ts);
+            if (gq_cnt) { gq_gen(16, gq_ts); for (int k = 0; k < 16; k++) gq_gen(128, gq_sp[k]); }
             gq_beg(0x88BF, gq_ids[0][0]); gq_endf(0x88BF);
             GLenum er = glGetError();
             gq_ok = er ? 0 : 1;
@@ -212,6 +212,11 @@ static int nq_mode() {
     return m;
 }
 static bool gq_flush() { static int v = -1; if (v < 0) { const char* e = getenv("TTT_GPU_PROF_FLUSH"); v = !(e && *e == '0'); } return v > 0; }
+struct GqSpan {   // GPU timeline of one GL flush (draws, uploads, clears, binds), sampled frames only
+    int sl = -1;
+    GqSpan() { if (!gq_samp || !gq_ready() || !gq_cnt) return; int s = gq_slot; if (gq_spn[s] >= 126) return; gq_cnt(gq_sp[s][gq_spn[s]++], 0x8E28); sl = s; }
+    ~GqSpan() { if (sl >= 0 && sl == gq_slot) gq_cnt(gq_sp[sl][gq_spn[sl]++], 0x8E28); else if (sl >= 0 && gq_spn[sl] > 0) gq_spn[sl]--; }
+};
 struct GqZone {
     bool own = false;
     explicit GqZone(int z) {
@@ -4398,6 +4403,7 @@ static void gr_end() {
     if (gr_reset) { gr_reset = false; gr_mtop = 0; gr_st[6]++; gr_clear_draws(); }
 }
 static void glr_flush_queue() {
+    GqSpan gqs_;
     GvTime gvt_(4);
     PERF_SUB("vaciado GL");
     if (!glr_init()) { glr_var = 0; gv_vtx.clear(); gv_idx.clear(); gv_x.clear(); gv_agv.clear(); gr_end(); printf("gl: no pude preparar el programa, sigo por software\n"); return; }
@@ -5604,13 +5610,14 @@ static void glr_prewarm() {
 double psp_window_present_gpu(bool reset);
 static double bm_gq_ms[GQ_N], bm_gq_worst = 0; static long bm_gq_n = 0; static char bm_gl_name[256];
 std::string psp_gpu_bm(bool reset) {
-    if (reset) { for (auto& x : bm_gq_ms) x = 0; bm_gq_worst = 0; bm_gq_n = 0; bm_ts_ms = bm_ts_worst = 0; bm_ts_n = 0; psp_window_present_gpu(true); return ""; }
+    if (reset) { for (auto& x : bm_gq_ms) x = 0; bm_gq_worst = 0; bm_gq_n = 0; bm_ts_ms = bm_ts_worst = 0; bm_ts_n = 0; bm_sp_ms = 0; bm_sp_n = 0; psp_window_present_gpu(true); return ""; }
     std::string o = std::string("gl=") + (bm_gl_name[0] ? bm_gl_name : "?") + "\n";
     if (!bm_gq_n) return o + "gpu_n=0\n";
     char b[160]; double t = 0;
     for (double x : bm_gq_ms) t += x;
     snprintf(b, sizeof b, "gpu_n=%ld\ngpu_ms=%.2f\ngpu_worst=%.1f\n", bm_gq_n, t / bm_gq_n, bm_gq_worst); o += b;
     if (bm_ts_n) { snprintf(b, sizeof b, "gpu_ts=%.2f\ngpu_ts_worst=%.1f\ngpu_ts_n=%ld\n", bm_ts_ms / bm_ts_n, bm_ts_worst, bm_ts_n); o += b; }
+    if (bm_sp_n) { double dz = 0; for (int z : {GQ_DRAW, GQ_FIG, GQ_MAP, GQ_FX3, GQ_2D}) dz += bm_gq_ms[z]; snprintf(b, sizeof b, "gpu_sp=%.2f\ngpu_sp_draw=%.2f\n", bm_sp_ms / bm_sp_n, bm_gq_n ? dz / bm_gq_n : 0.0); o += b; }
     double pr = psp_window_present_gpu(false); if (pr >= 0) { snprintf(b, sizeof b, "gpu_pres=%.2f\n", pr); o += b; }
     for (int z = 0; z < GQ_N; z++) if (bm_gq_ms[z] > 0) { snprintf(b, sizeof b, "gpu_z=%s|%.2f\n", GQ_NOM[z], bm_gq_ms[z] / bm_gq_n); o += b; }
     return o;
@@ -5645,6 +5652,11 @@ static void gq_frame() {
             bm_gq_worst = std::max(bm_gq_worst, t); bm_gq_n++;
         }
     }
+    if (gq_spn[s] >= 2) {
+        GLint av = 0; gq_getiv(gq_sp[s][gq_spn[s] - 1], 0x8867, &av);
+        if (av) { double t = 0; for (int i = 0; i + 1 < gq_spn[s]; i += 2) { unsigned long long a = 0, b = 0; gq_get64(gq_sp[s][i], 0x8866, &a); gq_get64(gq_sp[s][i + 1], 0x8866, &b); if (b > a) t += (b - a) / 1e6; } bm_sp_ms += t; bm_sp_n++; }
+    }
+    gq_spn[s] = 0;
     gq_n[s] = 0; gq_ab[s] = (uint8_t)atab_cur;
     if (gq_every < 0) { const char* e = getenv("TTT_GPU_PROF_N"); gq_every = e && *e ? std::max(1, atoi(e)) : 4; }
     gq_rf++; gq_samp = gq_rf % gq_every == 0;

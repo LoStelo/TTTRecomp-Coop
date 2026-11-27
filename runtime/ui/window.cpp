@@ -126,6 +126,9 @@ static int filtro_modo() {
     if (filtro_var < 0) { const char* e = getenv("TTT_FILTER"); filtro_var = e ? atoi(e) : 2; }
     return filtro_var;
 }
+// TTT_PRES_FAST: 1 (default) Catmull-Rom with 9 bilinear taps, 0 = the 16-tap loop
+static int pres_fast_v = -1;
+static bool pres_fast() { if (pres_fast_v < 0) { const char* e = getenv("TTT_PRES_FAST"); pres_fast_v = !(e && *e == '0'); } return pres_fast_v > 0; }
 static int filtro_gl() { return filtro_modo() == 0 ? GL_NEAREST : GL_LINEAR; }
 
 static float nitidez_var = -1.0f;
@@ -173,6 +176,14 @@ static const char* FS_PRES =
     "    for (int y = 0; y < ny; y++) for (int x = 0; x < nx; x++)\n"
     "      c += tap(base + vec2(float(x), float(y)) * paso);\n"
     "    c /= float(nx * ny);\n"
+    "  } else if (modo == 3) {\n"
+    "    vec2 tp = floor(tc - 0.5) + 0.5; vec2 f = tc - tp;\n"
+    "    vec2 w0 = f * (-0.5 + f * (1.0 - 0.5 * f)), w1 = 1.0 + f * f * (-2.5 + 1.5 * f);\n"
+    "    vec2 w2 = f * (0.5 + f * (2.0 - 1.5 * f)), w3 = f * f * (-0.5 + 0.5 * f);\n"
+    "    vec2 w12 = w1 + w2, t0 = tp - 1.0, t3 = tp + 2.0, t12 = tp + w2 / w12;\n"
+    "    c = (tap(vec2(t0.x, t0.y)) * w0.x + tap(vec2(t12.x, t0.y)) * w12.x + tap(vec2(t3.x, t0.y)) * w3.x) * w0.y\n"
+    "      + (tap(vec2(t0.x, t12.y)) * w0.x + tap(t12) * w12.x + tap(vec2(t3.x, t12.y)) * w3.x) * w12.y\n"
+    "      + (tap(vec2(t0.x, t3.y)) * w0.x + tap(vec2(t12.x, t3.y)) * w12.x + tap(vec2(t3.x, t3.y)) * w3.x) * w3.y;\n"
     "  } else {\n"
     "    vec2 p = tc - 0.5; vec2 f = fract(p); vec2 b = floor(p);\n"
     "    c = vec3(0.0); float suma = 0.0;\n"
@@ -316,7 +327,7 @@ static void dibujar_tramo(int cw, int ch, GLuint fuente, float t0, float t1, boo
     glUniform2f(u_tramo, t0, t1);
     glUniform2f(u_razon, su * tw * t1 / (float)dw, sv * th / (float)dh);
     glUniform1f(u_nitidez, sharpness());
-    glUniform1i(u_modo, filtro_modo());
+    glUniform1i(u_modo, filtro_modo() == 2 && pres_fast() ? 3 : filtro_modo());
     int busy = osk ? busy_now() : 0;
     glUniform1f(u_velo, busy ? 1.0f : 0.0f);
     glActiveTexture(GL_TEXTURE0);
