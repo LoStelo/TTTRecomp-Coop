@@ -311,6 +311,93 @@ static GLuint tex_dual = 0;
 static void notice_show();
 static void alternar_completa();
 
+// TTT_PRES_SEP: 1 (default) Catmull-Rom in passes (sharpen and horizontal at the source height, vertical on screen), 0 = one pass
+static int sp_var = -1, sp_ok = -1, sp_w[2] = {0, 0}, sp_h[2] = {0, 0};
+static GLuint sp_prog[3], sp_fbo[2], sp_tex[2];
+static GLint sp_ua[2], sp_ub[3], sp_uc;
+static const char* SP_FS_A =
+    "#version 330 core\n"
+    "uniform sampler2D src; uniform vec2 limf; uniform float s;\n"
+    "out vec4 o;\n"
+    "vec3 f(ivec2 p){ return texelFetch(src, clamp(p, ivec2(0), ivec2(limf) - 1), 0).rgb; }\n"
+    "void main(){ ivec2 p = ivec2(gl_FragCoord.xy); vec3 c = f(p);\n"
+    "  vec3 n = (f(p + ivec2(1, 0)) + f(p - ivec2(1, 0)) + f(p + ivec2(0, 1)) + f(p - ivec2(0, 1))) * 0.25;\n"
+    "  o = vec4(c + (c - n) * s, 1.0); }\n";
+static const char* SP_FS_B =
+    "#version 330 core\n"
+    "uniform sampler2D src; uniform vec2 lim; uniform vec2 tsz; uniform float ow;\n"
+    "out vec4 o;\n"
+    "vec3 L(float x, float y){ return texture(src, vec2(clamp(x, 0.5, lim.x - 0.5), y) / tsz).rgb; }\n"
+    "void main(){ float t = gl_FragCoord.x / ow * lim.x, y = gl_FragCoord.y;\n"
+    "  float tp = floor(t - 0.5) + 0.5, f = t - tp;\n"
+    "  float w0 = f * (-0.5 + f * (1.0 - 0.5 * f)), w1 = 1.0 + f * f * (-2.5 + 1.5 * f), w2 = f * (0.5 + f * (2.0 - 1.5 * f)), w3 = f * f * (-0.5 + 0.5 * f), w12 = w1 + w2;\n"
+    "  o = vec4(L(tp - 1.0, y) * w0 + L(tp + w2 / w12, y) * w12 + L(tp + 2.0, y) * w3, 1.0); }\n";
+static const char* SP_FS_C =
+    "#version 330 core\n"
+    "in vec2 uv; uniform sampler2D src; uniform vec2 bsz;\n"
+    "out vec4 o;\n"
+    "vec3 L(float y){ return texture(src, vec2(uv.x, clamp(y, 0.5, bsz.y - 0.5) / bsz.y)).rgb; }\n"
+    "void main(){ float t = uv.y * bsz.y;\n"
+    "  float tp = floor(t - 0.5) + 0.5, f = t - tp;\n"
+    "  float w0 = f * (-0.5 + f * (1.0 - 0.5 * f)), w1 = 1.0 + f * f * (-2.5 + 1.5 * f), w2 = f * (0.5 + f * (2.0 - 1.5 * f)), w3 = f * f * (-0.5 + 0.5 * f), w12 = w1 + w2;\n"
+    "  o = vec4(clamp(L(tp - 1.0) * w0 + L(tp + w2 / w12) * w12 + L(tp + 2.0) * w3, 0.0, 1.0), 1.0); }\n";
+static bool sp_on() {
+    if (sp_var < 0) { const char* e = getenv("TTT_PRES_SEP"); sp_var = !(e && *e == '0'); }
+    if (!sp_var) return false;
+    if (sp_ok < 0) {
+        sp_ok = 0;
+        const char* fs[3] = {SP_FS_A, SP_FS_B, SP_FS_C};
+        for (int k = 0; k < 3; k++) { sp_prog[k] = gl_program(VS_PRES, fs[k]); if (!sp_prog[k]) { printf("presentacion: filtro por pasadas no disponible\n"); return false; } glUseProgram(sp_prog[k]); glUniform1i(glGetUniformLocation(sp_prog[k], "src"), 0); }
+        sp_ua[0] = glGetUniformLocation(sp_prog[0], "limf"); sp_ua[1] = glGetUniformLocation(sp_prog[0], "s");
+        sp_ub[0] = glGetUniformLocation(sp_prog[1], "lim"); sp_ub[1] = glGetUniformLocation(sp_prog[1], "tsz"); sp_ub[2] = glGetUniformLocation(sp_prog[1], "ow");
+        sp_uc = glGetUniformLocation(sp_prog[2], "bsz");
+        glGenFramebuffers(2, sp_fbo); glGenTextures(2, sp_tex);
+        glUseProgram(prog_gl);
+        sp_ok = 1;
+        printf("presentacion: filtro por pasadas activo\n");
+    }
+    return sp_ok > 0;
+}
+static void sp_target(int k, int w, int h) {
+    glBindTexture(GL_TEXTURE_2D, sp_tex[k]);
+    if (sp_w[k] != w || sp_h[k] != h) {
+        sp_w[k] = w; sp_h[k] = h;
+        glTexImage2D(GL_TEXTURE_2D, 0, 0x881A, w, h, 0, GL_RGBA, 0x140B, nullptr);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        glBindFramebuffer(GL_FRAMEBUFFER, sp_fbo[k]);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, sp_tex[k], 0);
+    }
+    glBindFramebuffer(GL_FRAMEBUFFER, sp_fbo[k]);
+    glViewport(0, 0, w, h);
+}
+static void sp_draw(GLuint fuente, float su, float sv, float tw, float th, int dx, int vy, int dw, int dh) {
+    int sw = std::max(1, (int)(su * tw + 0.5f)), sh = std::max(1, (int)(sv * th + 0.5f));
+    float s = sharpness();
+    GLuint src = fuente; float lw = (float)sw, lh = (float)sh, tx = tw, ty = th;
+    glDisable(GL_BLEND); glDisable(GL_SCISSOR_TEST);
+    glBindVertexArray(vao_gl);
+    if (s > 0.0f) {
+        sp_target(0, sw, sh);
+        glUseProgram(sp_prog[0]); glUniform2f(sp_ua[0], lw, lh); glUniform1f(sp_ua[1], s);
+        glBindTexture(GL_TEXTURE_2D, fuente);
+        glDrawArrays(GL_TRIANGLES, 0, 3);
+        src = sp_tex[0]; tx = lw; ty = lh;
+    }
+    sp_target(1, dw, sh);
+    glUseProgram(sp_prog[1]); glUniform2f(sp_ub[0], lw, lh); glUniform2f(sp_ub[1], tx, ty); glUniform1f(sp_ub[2], (float)dw);
+    glBindTexture(GL_TEXTURE_2D, src);
+    glDrawArrays(GL_TRIANGLES, 0, 3);
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    glViewport(dx, vy, dw, dh);
+    glUseProgram(sp_prog[2]); glUniform2f(sp_uc, (float)dw, lh);
+    glBindTexture(GL_TEXTURE_2D, sp_tex[1]);
+    glDrawArrays(GL_TRIANGLES, 0, 3);
+    glUseProgram(prog_gl);
+}
+static void pq_mark(int w);
 static void dibujar_tramo(int cw, int ch, GLuint fuente, float t0, float t1, bool osk) {
     int dx, dy, dw, dh;
     destino_en(cw, ch, &dx, &dy, &dw, &dh);
@@ -318,6 +405,7 @@ static void dibujar_tramo(int cw, int ch, GLuint fuente, float t0, float t1, boo
     glViewport(0, 0, cw, ch);
     glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
     glClear(GL_COLOR_BUFFER_BIT);
+    if (osk) pq_mark(1);
     glViewport(dx, ch - dy - dh, dw, dh);
     glUseProgram(prog_gl);
     float su = tex_ext ? ext_su : 1.0f, sv = tex_ext ? ext_sv : 1.0f;
@@ -338,8 +426,10 @@ static void dibujar_tramo(int cw, int ch, GLuint fuente, float t0, float t1, boo
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, filtro_gl());
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, filtro_gl());
     }
-    glBindVertexArray(vao_gl);
-    glDrawArrays(GL_TRIANGLES, 0, 3);
+    float rx = su * tw * t1 / (float)dw, ry = sv * th / (float)dh;
+    if (filtro_modo() == 2 && pres_fast() && !busy && t0 == 0.0f && t1 == 1.0f && rx <= 1.25f && ry <= 1.25f && sp_on()) sp_draw(fuente, su, sv, tw, th, dx, ch - dy - dh, dw, dh);
+    else { glBindVertexArray(vao_gl); glDrawArrays(GL_TRIANGLES, 0, 3); }
+    if (osk) pq_mark(2);
     if (busy) busy_dibujar(dx, dy, dw, dh);
     if (osk) osk_dibujar(dx, dy, dw, dh);
     if (osk) fps_draw(cw, ch);
@@ -362,14 +452,14 @@ static void dual_close(const char* why) {
 typedef void(__stdcall* T_pqGen)(GLsizei, GLuint*); typedef void(__stdcall* T_pqCnt)(GLuint, GLenum);
 typedef void(__stdcall* T_pqIv)(GLuint, GLenum, GLint*); typedef void(__stdcall* T_pq64)(GLuint, GLenum, unsigned long long*);
 static int pq_ok = -1; static T_pqCnt pq_cnt = nullptr; static T_pqIv pq_iv = nullptr; static T_pq64 pq_64 = nullptr;
-static GLuint pq_id[8][2]; static bool pq_on[8]; static int pq_i = 0; static double pq_ms = 0; static long pq_n = 0;
+static GLuint pq_id[8][4]; static bool pq_on[8]; static int pq_i = 0; static double pq_ms = 0, pq_ps[3]; static long pq_n = 0;
 static bool pq_ready() {
     if (pq_ok < 0) {
         const char* bm = getenv("TTT_BENCHMARK"); pq_ok = 0;
         if (bm && *bm == '2') {
             T_pqGen g = (T_pqGen)gl_proc("glGenQueries"); pq_cnt = (T_pqCnt)gl_proc("glQueryCounter");
             pq_iv = (T_pqIv)gl_proc("glGetQueryObjectiv"); pq_64 = (T_pq64)gl_proc("glGetQueryObjectui64v");
-            if (g && pq_cnt && pq_iv && pq_64) { g(16, &pq_id[0][0]); pq_ok = 1; }
+            if (g && pq_cnt && pq_iv && pq_64) { g(32, &pq_id[0][0]); pq_ok = 1; }
         }
     }
     return pq_ok > 0;
@@ -377,14 +467,18 @@ static bool pq_ready() {
 static void pq_mark(int w) {
     if (!pq_ready()) return;
     if (w == 0 && pq_on[pq_i]) {
-        GLint av = 0; pq_iv(pq_id[pq_i][1], 0x8867, &av);
-        if (av) { unsigned long long a = 0, b = 0; pq_64(pq_id[pq_i][0], 0x8866, &a); pq_64(pq_id[pq_i][1], 0x8866, &b); if (b > a) { pq_ms += (b - a) / 1e6; pq_n++; } }
+        GLint av = 0; pq_iv(pq_id[pq_i][3], 0x8867, &av);
+        if (av) {
+            unsigned long long t[4] = {0, 0, 0, 0}; for (int k = 0; k < 4; k++) pq_64(pq_id[pq_i][k], 0x8866, &t[k]);
+            if (t[3] > t[0] && t[1] >= t[0] && t[2] >= t[1] && t[3] >= t[2]) { pq_ms += (t[3] - t[0]) / 1e6; pq_n++; for (int k = 0; k < 3; k++) pq_ps[k] += (t[k + 1] - t[k]) / 1e6; }
+        }
     }
     pq_cnt(pq_id[pq_i][w], 0x8E28);
-    if (w == 1) { pq_on[pq_i] = true; pq_i = (pq_i + 1) & 7; }
+    if (w == 3) { pq_on[pq_i] = true; pq_i = (pq_i + 1) & 7; }
 }
 double psp_window_present_gpu(bool reset) {
-    if (reset) { pq_ms = 0; pq_n = 0; return 0; }
+    if (reset) { pq_ms = 0; pq_n = 0; for (auto& x : pq_ps) x = 0; return 0; }
+    if (pq_n) printf("presentacion: GPU %.2f ms por cuadro: borrado %.2f, filtro %.2f, capas %.2f (filtro %d, nitidez %.2f)\n", pq_ms / pq_n, pq_ps[0] / pq_n, pq_ps[1] / pq_n, pq_ps[2] / pq_n, filtro_modo(), sharpness());
     return pq_n ? pq_ms / pq_n : -1.0;
 }
 
@@ -416,7 +510,7 @@ static void pintar_gl() {
     }
     pq_mark(0);
     dibujar_tramo(cli_w, cli_h, fuente, 0.0f, mitad ? 0.5f : 1.0f, true);
-    pq_mark(1);
+    pq_mark(3);
     { PERF(PZ_SWAP); gl_swap(); }
     if (dual_w && gl_activate(dual_dc, gl_rc_thread)) {
         dibujar_tramo(dual_cw, dual_ch, seg ? seg : fuente, mitad ? 0.5f : 0.0f, mitad ? 0.5f : 1.0f, false);

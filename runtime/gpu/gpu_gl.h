@@ -4365,6 +4365,12 @@ typedef void (__stdcall *T_grTexb)(GLenum, GLenum, GLuint);
 typedef void (__stdcall *T_grAip)(GLuint, GLint, GLenum, GLsizei, const void*);
 typedef void (__stdcall *T_grGbs)(GLenum, GLintptr, GLsizeiptr, void*);
 static T_grTfb gr_tfb = nullptr; static T_grTfe gr_tfe = nullptr; static T_grBbr gr_bbr = nullptr; static T_grGbs gr_gbs = nullptr;
+typedef void (__stdcall *T_grCbs)(GLenum, GLenum, GLintptr, GLintptr, GLsizeiptr);
+static T_grCbs gr_cbs = nullptr; static T_grTexb gr_texb = nullptr; static GLuint gr_sb = 0; static size_t gr_pbcap = 0; static int gr_safe_v = -1;
+static bool gr_safe() {   // TTT_GR_SAFE: meshes by GPU copy; prims 1 = copy into one buffer, 3 = ring of 8 written in place, 4 = ring of 8 by copy; 0 = old path (renamed: Intel lost it with early flush)
+    if (gr_safe_v < 0) { const char* e = getenv("TTT_GR_SAFE"); gr_safe_v = gr_cbs ? (e && *e ? atoi(e) : 3) : 0; printf("gpu_res: subida segura modo %d\n", gr_safe_v); }
+    return gr_safe_v > 0;
+}
 static GLuint gr_prog = 0, gr_vao = 0, gr_mb = 0, gr_pb = 0, gr_tx[2] = {0, 0};
 static GLint gr_utmv = -1, gr_unp = -1, gr_ucb = -1, gr_utu = -1;
 static uint64_t gr_fs[4];   // flush cycles: index move, uploads, transform pass, check
@@ -4400,7 +4406,8 @@ static bool gr_gl() {
     if (mx < 65536) mx = 65536;
     gr_mcap = (uint32_t)std::min<int64_t>(1 << 18, (int64_t)mx / GR_MT); gr_pcap = (uint32_t)std::min<int64_t>(4096, (int64_t)mx / GR_PT);
     GLint vao = 0, ab = 0, at = 0; glGetIntegerv(GL_VERTEX_ARRAY_BINDING, &vao); glGetIntegerv(GL_ARRAY_BUFFER_BINDING, &ab); glGetIntegerv(GL_ACTIVE_TEXTURE, &at);
-    glGenVertexArrays(1, &gr_vao); glGenBuffers(1, &gr_mb); glGenBuffers(1, &gr_pb);
+    glGenVertexArrays(1, &gr_vao); glGenBuffers(1, &gr_mb); glGenBuffers(1, &gr_pb); glGenBuffers(1, &gr_sb);
+    gr_cbs = (T_grCbs)gl_proc("glCopyBufferSubData"); gr_texb = texb; gr_pbcap = 16 * GR_PT;
     glBindVertexArray(gr_vao); (void)aip;
     glBindBuffer(GL_TEXTURE_BUFFER, gr_mb); glBufferData(GL_TEXTURE_BUFFER, (GLsizeiptr)gr_mcap * GR_MT * 16, nullptr, GL_DYNAMIC_DRAW);
     glBindBuffer(GL_TEXTURE_BUFFER, gr_pb); glBufferData(GL_TEXTURE_BUFFER, 16 * GR_PT, nullptr, GL_STREAM_DRAW);
@@ -4415,6 +4422,23 @@ static bool gr_gl() {
     return true;
 }
 // at the flush, CPU vertices already in gv_vtx: indices and bases of the resident jobs move after them, then one TF pass fills the tail
+static GLuint gr_pr[8], gr_txr[8]; static size_t gr_prcap[8]; static int gr_ri = -1;
+static void gr_pb_up() {   // prims + constants of this flush; Intel loses a renamed buffer texture once the GPU runs during the frame
+    size_t nb = gr_pt.size() * 4;
+    if (!gr_safe()) { glBindBuffer(GL_TEXTURE_BUFFER, gr_pb); glBufferData(GL_TEXTURE_BUFFER, (GLsizeiptr)nb, gr_pt.data(), GL_STREAM_DRAW); return; }
+    GLuint b = gr_pb, tx = gr_tx[1]; size_t* cap = &gr_pbcap;
+    if (gr_safe_v >= 3) {   // ring: each buffer is written again only 8 flushes later
+        if (gr_ri < 0) { glGenBuffers(8, gr_pr); glGenTextures(8, gr_txr); for (auto& c : gr_prcap) c = 0; gr_ri = 0; }
+        gr_ri = (gr_ri + 1) & 7; b = gr_pr[gr_ri]; tx = gr_txr[gr_ri]; cap = &gr_prcap[gr_ri];
+    }
+    GLenum pa = gls.at; gls_unit(GL_TEXTURE0 + 21);
+    glBindBuffer(GL_TEXTURE_BUFFER, b);
+    if (nb > *cap) { *cap = std::max<size_t>(nb + nb / 2, 1u << 20); glBufferData(GL_TEXTURE_BUFFER, (GLsizeiptr)*cap, nullptr, GL_DYNAMIC_DRAW); glBindTexture(GL_TEXTURE_BUFFER, tx); gr_texb(GL_TEXTURE_BUFFER, GL_RGBA32F, b); }
+    else glBindTexture(GL_TEXTURE_BUFFER, tx);
+    if (gr_safe_v == 3) glBufferSubData(GL_TEXTURE_BUFFER, 0, (GLsizeiptr)nb, gr_pt.data());
+    else { glBindBuffer(0x8F36, gr_sb); glBufferData(0x8F36, (GLsizeiptr)nb, gr_pt.data(), GL_STREAM_DRAW); gr_cbs(0x8F36, GL_TEXTURE_BUFFER, 0, 0, (GLsizeiptr)nb); glBindBuffer(0x8F36, 0); }
+    gls_unit(pa);
+}
 static void gr_run(size_t S) {
     uint64_t t0 = perf_clock();
     for (int qi : gr_jobs) {
@@ -4426,11 +4450,15 @@ static void gr_run(size_t S) {
     uint64_t t1 = perf_clock(); gr_fs[0] += t1 - t0;
     if (!gr_up.empty()) {
         glBindBuffer(GL_TEXTURE_BUFFER, gr_mb);
-        for (const GrUp& u : gr_up) glBufferSubData(GL_TEXTURE_BUFFER, (GLintptr)u.slot * GR_MT * 16, (GLsizeiptr)u.n * GR_MT * 16, gr_mstage.data() + u.off);
+        if (gr_safe()) {
+            glBindBuffer(0x8F36, gr_sb); glBufferData(0x8F36, (GLsizeiptr)(gr_mstage.size() * 4), gr_mstage.data(), GL_STREAM_DRAW);
+            for (const GrUp& u : gr_up) gr_cbs(0x8F36, GL_TEXTURE_BUFFER, (GLintptr)u.off * 4, (GLintptr)u.slot * GR_MT * 16, (GLsizeiptr)u.n * GR_MT * 16);
+            glBindBuffer(0x8F36, 0);
+        } else for (const GrUp& u : gr_up) glBufferSubData(GL_TEXTURE_BUFFER, (GLintptr)u.slot * GR_MT * 16, (GLsizeiptr)u.n * GR_MT * 16, gr_mstage.data() + u.off);
     }
     size_t pn = (size_t)gr_np * GR_PT * 4;
     gr_pt.resize(pn); gr_pt.insert(gr_pt.end(), gr_ct.begin(), gr_ct.begin() + (size_t)gr_nc * GR_CT * 4);   // vertex constants after the prims, one buffer
-    glBindBuffer(GL_TEXTURE_BUFFER, gr_pb); glBufferData(GL_TEXTURE_BUFFER, (GLsizeiptr)gr_pt.size() * 4, gr_pt.data(), GL_STREAM_DRAW);
+    gr_pb_up();
     glBindBuffer(GL_TEXTURE_BUFFER, 0);
     glBindVertexArray(gr_vao);
     glUseProgram(gr_prog); glUniform1i(gr_utmv, tmap_variant()); glUniform1i(gr_unp, (GLint)gr_np); glUniform1i(gr_ucb, (GLint)(gr_np * GR_PT)); glUniform4fv(gr_utu, 6, gr_tu);
