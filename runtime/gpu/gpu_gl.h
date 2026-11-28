@@ -1140,7 +1140,7 @@ static void gv_tn_fit() {
 struct GvX { uint32_t key, fn; };   // cel: vertex identity hash and the model normal (BT3), per gv vertex
 // GPU resident skinned draws (TTT_GPU_RES): decoded vertices stay on the GPU; at the flush one transform feedback pass writes their
 // VtxGL after the CPU vertices; their indices are local until then (gr_jobs)
-static const int GR_PT = 52, GR_CT = 36, GR_MT = 6;
+static const int GR_PT = 52, GR_CT = 36, GR_MT = 7;
 struct GrUp { uint32_t slot, n, off; };
 static std::vector<float> gr_pt, gr_ct, gr_mstage;
 static std::vector<float> gr_bt;   // native groups: bone matrices of the bodies in this flush (3 texels each), after the constants
@@ -4229,7 +4229,9 @@ static bool glr_mt_try(uint32_t a, uint32_t b, const Job& t, int mainw, bool bat
     if (int w = glr_mt_why(y)) { glr_mt_st[1]++; glr_mt_rs[w]++; return false; }
     if (glr_mtb_var < 0) { const char* ev = getenv("TTT_GL_MT_BASE"); glr_mtb_var = ev && *ev ? atoi(ev) : 1; }
     int xw = glr_mt_why(x);
-    if ((xw && !(xw == 3 && glr_mtb_var > 0)) || glr_mt_tex[0] != x.gltex) { glr_mt_st[1]++; glr_mt_rs[0]++; glr_mt_rb[glr_mt_tex[0] != x.gltex ? 0 : xw]++; return false; }
+    bool xb = glr_mt_tex[0] == x.gltex;   // the bound state: slot 0, or a texture an earlier join of this draw already put in a slot
+    for (int i = 1; i < glr_mt_n && !xb && glr_mtb_var > 0; i++) xb = glr_mt_tex[i] == x.gltex && x.gltex;
+    if ((xw && !(xw == 3 && glr_mtb_var > 0)) || !xb) { glr_mt_st[1]++; glr_mt_rs[0]++; glr_mt_rb[!xb ? 0 : xw]++; return false; }
     if (x.f.dir != y.f.dir || x.f.width != y.f.width || x.f.fmt != y.f.fmt || x.sx0 != y.sx0 || x.sy0 != y.sy0 || x.sx1 != y.sx1 || x.sy1 != y.sy1) { glr_mt_st[1]++; glr_mt_rs[5]++; return false; }
     if (x.blend != y.blend || x.bmode != y.bmode || x.fixed_a != y.fixed_a || x.fixed_b != y.fixed_b || x.ztest != y.ztest || x.zwrite != y.zwrite || x.zfun != y.zfun) { glr_mt_st[1]++; glr_mt_rs[5]++; return false; }
     if (x.stest != y.stest || x.sfail != y.sfail || x.szfail != y.szfail || x.szpass != y.szpass || x.stst != y.stst || x.mrgb != y.mrgb || x.ma != y.ma || x.sbits != y.sbits || x.modo != y.modo) { glr_mt_st[1]++; glr_mt_rs[5]++; return false; }
@@ -4310,7 +4312,7 @@ static const char* GR_VS =
     "void main(){\n"
     "  int id = gl_VertexID, lo = 0, hi = np - 1;\n"
     "  while (lo < hi) { int mid = (lo + hi + 1) >> 1; if (int(P(mid * 52 + 46).x) <= id) lo = mid; else hi = mid - 1; }\n"
-    "  vec4 k46 = P(lo * 52 + 46); int pb = lo * 52, mv = (int(k46.y) + id - int(k46.x)) * 6;\n"
+    "  vec4 k46 = P(lo * 52 + 46); int pb = lo * 52, mv = (int(k46.y) + id - int(k46.x)) * 7;\n"
     "  vec4 m0 = texelFetch(gm, mv), m1 = texelFetch(gm, mv + 1), w0 = texelFetch(gm, mv + 2), w1 = texelFetch(gm, mv + 3), mc = texelFetch(gm, mv + 4);\n"
     "  vec3 p = m0.xyz, n = m1.xyz, tn = texelFetch(gm, mv + 5).xyz; float ts = texelFetch(gm, mv + 5).w; vec2 tuv = vec2(m0.w, m1.w); bool hc = mc.x >= 0.0; bool hn = dot(n, n) > 0.0;\n"
     "  vec4 k41 = P(pb + 41); int nw = int(k41.z), cb = cbase + int(k41.w) * 36;\n"
@@ -4319,10 +4321,10 @@ static const char* GR_VS =
     "    for (int i = 0; i < 8; i++) { if (i >= nw) break; float w = ws[i]; if (w == 0.0) continue; a += P(pb + 3 * i) * w; b += P(pb + 3 * i + 1) * w; c += P(pb + 3 * i + 2) * w; }\n"
     "    p = m43(a, b, c, p, 1.0); n = m43(a, b, c, n, 0.0); tn = m43(a, b, c, tn, 0.0);\n"
     "  } else if (nw < 0) {\n"
-    "    vec4 gi = texelFetch(gm, mv + 5); int gb = bbase + int(k46.z); tn = vec3(0.0); ts = 0.0;\n"
+    "    vec4 gi = texelFetch(gm, mv + 6); int gb = bbase + int(k46.z);\n"
     "    float ws[8] = float[8](w0.x, w0.y, w0.z, w0.w, w1.x, w1.y, w1.z, w1.w); vec4 a = vec4(0.0), b = vec4(0.0), c = vec4(0.0);\n"
     "    for (int i = 0; i < 8; i++) { float w = ws[i]; if (w == 0.0) continue; int pr = int(gi[i >> 1]); int j = gb + 3 * ((i & 1) == 0 ? (pr & 511) : (pr >> 9)); a += P(j) * w; b += P(j + 1) * w; c += P(j + 2) * w; }\n"
-    "    p = m43(a, b, c, p, 1.0); n = m43(a, b, c, n, 0.0);\n"
+    "    p = m43(a, b, c, p, 1.0); n = m43(a, b, c, n, 0.0); tn = m43(a, b, c, tn, 0.0);\n"
     "  }\n"
     "  vec3 wp = m43(P(pb + 24), P(pb + 25), P(pb + 26), p, 1.0), wn = m43(P(pb + 24), P(pb + 25), P(pb + 26), n, 0.0);\n"
     "  uint col = light(cb, hc, mc, wp, wn);\n"

@@ -4721,7 +4721,7 @@ struct GrDraw {
 static std::unordered_map<uint64_t, GrDraw> gr_draws;
 struct GrMdl { std::vector<uint64_t> keys; uint32_t pend = 0; };
 static std::unordered_map<uint32_t, GrMdl> gr_mdl;
-struct GrGrp { uint32_t slot = 0, nu = 0, last = 0; bool bad = false; uint64_t h = 0; std::vector<uint32_t> idx; std::vector<uint16_t> id; std::vector<float> bb, bc; };
+struct GrGrp { uint32_t slot = 0, nu = 0, last = 0; bool bad = false, tt = false; uint64_t bk = 0; uint64_t h = 0; std::vector<uint32_t> idx; std::vector<uint16_t> id; std::vector<float> bb, bc; };
 static std::unordered_map<uint64_t, GrGrp> gr_grps;
 static void gr_clear_draws() { gr_draws.clear(); gr_mdl.clear(); gr_grps.clear(); }
 static int grc_var = -1, grc_ab = 0; static bool grc_off = false, grc_more = false;
@@ -4970,10 +4970,12 @@ static void gr_report() {
     }
     gr_rep_f = sc_frame; gr_cs[0] = 0; gr_st[0] = gr_st[1] = gr_st[7] = gr_st[9] = gr_st[10] = 0; for (auto& x : gr_rj) x = 0; for (auto& x : gr_seg) x = 0; for (auto& x : gr_fs) x = 0;
 }
-static bool gr_try_grp(TexState& e, float sw, float sh, float tw, float th, bool tf_);
+static bool gr_try_grp(TexState& e, float sw, float sh, float tw, float th, bool tf_, bool tt);
+static bool nf_cel_on();
 static bool gr_try(const Fmt& fm, int type, int n, TexState& e, float sw, float sh, float tw, float th, bool tf_, bool tt) {
     gr_report();
-    if (nf_grp && !tt) { nf_grp = false; if (gr_try_grp(e, sw, sh, tw, th, tf_)) return true; }
+    if (nf_grp && (!tt || nf_cel_on())) { nf_grp = false; if (gr_try_grp(e, sw, sh, tw, th, tf_, tt)) return true; }
+    nf_grp = false;
     if (surf_now) { gr_rj[0]++; return false; }
     if ((R[0xC0] & 3) == 2) { gr_rj[1]++; return false; }
     if (!fm.pos || n < 3 || fm.idx == 3) { gr_rj[2]++; return false; }
@@ -8011,7 +8013,7 @@ static uint64_t nf_grp_sig(const NfMdl& M, const std::vector<int>& sub) {
     }
     return h;
 }
-static bool gr_grp_build(GrGrp& g, const NfMdl& M) {
+static bool gr_grp_build(GrGrp& g, const NfMdl& M, bool tt) {
     const std::vector<int>& sub = nf_run.sub;
     uint32_t nu = 0;
     for (int k : sub) nu += M.sub[(size_t)k].n;
@@ -8027,10 +8029,19 @@ static bool gr_grp_build(GrGrp& g, const NfMdl& M) {
         const NfSub& b = M.sub[(size_t)sub[r]];
         Fmt fm = format(b.vt & 0xFFFFFF);
         if (!fm.wt || !fm.pos || fm.idx || fm.through) { nf_g[15]++; gr_mstage.resize(off); return false; }
+        const GrDraw* cd = nullptr;
+        if (tt) {   // cel: the per-prim draw of this submesh, already baked (its texels carry the toon normal)
+            uint32_t ty = nf_run.ty[r], vt = b.vt & 0xFFFFFF;
+            uint64_t key = ((uint64_t)b.va << 32) * 0x9E3779B97F4A7C15ull ^ ((uint64_t)vt << 20 | (uint64_t)b.n << 3 | (uint64_t)ty);
+            auto it = gr_draws.find(key);
+            if (it == gr_draws.end() || it->second.va != b.va || !it->second.tk || it->second.tx.size() != (size_t)b.n * GR_MT * 4 || it->second.nu != b.n) { nf_g[11]++; gr_mstage.resize(off); return false; }
+            cd = &it->second;
+        }
         int tp = fm.pos == 3 ? 4 : fm.pos, tn = fm.nrm == 3 ? 4 : fm.nrm, tw = fm.wt == 3 ? 4 : fm.wt;
         uint32_t j0 = j;
         for (uint32_t i = 0; i < b.n; i++, j++) {
             uint32_t d = b.va + i * (uint32_t)fm.stride; float* o = gr_mstage.data() + off + (size_t)j * GR_MT * 4;
+            if (cd) memcpy(o, cd->tx.data() + (size_t)i * GR_MT * 4, sizeof(float) * GR_MT * 4); else o[20] = o[21] = o[22] = o[23] = 0.0f;
             float u = 0, v = 0;
             if (fm.tc == 1) { u = psp_l8(d + fm.o_tc) / 128.0f; v = psp_l8(d + fm.o_tc + 1) / 128.0f; }
             else if (fm.tc == 2) { u = (float)(uint16_t)psp_l16(d + fm.o_tc) / 32768.0f; v = (float)(uint16_t)psp_l16(d + fm.o_tc + 2) / 32768.0f; }
@@ -8055,7 +8066,7 @@ static bool gr_grp_build(GrGrp& g, const NfMdl& M) {
             }
             if (fm.col) { uint32_t c = fm.col == 7 ? psp_l32(d + fm.o_col) : convert(psp_l16(d + fm.o_col), fm.col - 4); for (int k = 0; k < 4; k++) o[16 + k] = (float)((c >> (8 * k)) & 255); }
             else { o[16] = -1.0f; o[17] = o[18] = o[19] = 0.0f; }
-            for (int k = 0; k < 4; k++) o[20 + k] = (float)(ids[2 * k] + 512 * ids[2 * k + 1]);
+            for (int k = 0; k < 4; k++) o[24 + k] = (float)(ids[2 * k] + 512 * ids[2 * k + 1]);
         }
         int n = (int)b.n;
         if (nf_run.ty[r] == 3) for (int i = 0; i + 2 < n; i += 3) { g.idx.push_back(j0 + i); g.idx.push_back(j0 + i + 1); g.idx.push_back(j0 + i + 2); }
@@ -8084,30 +8095,43 @@ static bool nf_bones() {   // the fighter's bone table as the body sends it: two
     nf_bt_ent = ent; nf_bt_gen = 0;
     return true;
 }
-static bool gr_try_grp(TexState& e, float sw, float sh, float tw, float th, bool tf_) {
+static int nf_cel_var = -1;
+static bool nf_cel_on() { if (nf_cel_var < 0) { const char* ev = getenv("TTT_NF_CEL"); nf_cel_var = ev && *ev ? atoi(ev) : 1; printf("nativo: cel por grupos %s\n", nf_cel_var > 0 ? "activo" : "inactivo"); fflush(stdout); } return nf_cel_var > 0; }
+static bool gr_try_grp(TexState& e, float sw, float sh, float tw, float th, bool tf_, bool tt) {
     nf_grp_hit = true;
     const NfMdl* Mp = nf_run.M;
     if (!Mp || surf_now || (R[0xC0] & 3) == 2 || gr_ok == 0 || !gr_gl() || gr_np >= gr_pcap) { nf_g[8]++; return false; }
     if (!gr_np) gr_cnow = gr_chk_var > 0 && gr_cn < 6 && sc_frame >= gr_cnext;
     if (gr_cnow) { nf_g[9]++; return false; }
+    if (tt) {
+        if (!toon_grp || !toon_last_hdr) { nf_g[8]++; return false; }
+        static float ls = -1.0f, lp = -1.0f;   // a new Cel smoothing: cel groups go back to the per-prim path, which rebakes
+        if (ls != TOON_SMOOTH || lp != TOON_SPHERE) { ls = TOON_SMOOTH; lp = TOON_SPHERE; for (auto it2 = gr_grps.begin(); it2 != gr_grps.end();) { if (it2->second.tt) it2 = gr_grps.erase(it2); else ++it2; } return false; }
+    }
     uint64_t t0 = perf_clock();
     const NfMdl& M = *Mp;
     uint64_t key = (uint64_t)M.sig * 0x9E3779B97F4A7C15ull ^ psp_l32(nf_run.ent + 0x14);
     for (int k : nf_run.sub) key = (key ^ (uint64_t)k) * 0x100000001B3ull;
     for (uint8_t t : nf_run.ty) key = (key ^ t) * 0x100000001B3ull;
     for (int16_t t : nf_run.sl) key = (key ^ (uint16_t)t) * 0x100000001B3ull;
+    if (tt) key = (key ^ 0x7007u) * 0x100000001B3ull;
     uint32_t fr = (uint32_t)sc_frame;
     auto it = gr_grps.find(key);
     GrGrp* g = it != gr_grps.end() ? &it->second : nullptr;
     if (g && g->bad) { nf_g[10]++; return false; }
     if (!g) {
         GrGrp ng;
-        if (!gr_grp_build(ng, M)) { if (!gr_reset) { ng.bad = true; gr_grps.emplace(key, std::move(ng)); } nf_g[11]++; return false; }
+        if (!gr_grp_build(ng, M, tt)) { if (!gr_reset && !tt) { ng.bad = true; gr_grps.emplace(key, std::move(ng)); } nf_g[11]++; return false; }
+        ng.tt = tt; ng.bk = gr_cs[1];
         ng.h = nf_grp_sig(M, nf_run.sub); ng.last = fr;
         g = &gr_grps.emplace(key, std::move(ng)).first->second;
-    } else if (g->last != fr) {
+    } else if (g->last != fr || (tt && g->bk != gr_cs[1])) {   // cel: a new bake of any model rebuilds from the baked texels
         uint64_t h = nf_grp_sig(M, nf_run.sub);
-        if (h != g->h) { gr_st[4]++; if (!gr_grp_build(*g, M)) { if (!gr_reset) g->bad = true; nf_g[11]++; return false; } g->h = h; }
+        if (h != g->h || (tt && g->bk != gr_cs[1])) {
+            gr_st[4]++;
+            if (!gr_grp_build(*g, M, tt)) { if (!tt) { if (!gr_reset) g->bad = true; } else gr_grps.erase(key); nf_g[11]++; return false; }
+            g->h = h; g->bk = gr_cs[1];
+        }
         g->last = fr;
     }
     if (!nf_bones()) { nf_g[12]++; return false; }
@@ -8135,6 +8159,14 @@ static bool gr_try_grp(TexState& e, float sw, float sh, float tw, float th, bool
     K[16] = (float)itw; K[17] = (float)ith; K[18] = -8.0f; K[19] = (float)(gr_nc - 1);
     K[20] = cA[0]; K[21] = cA[1]; K[22] = cA[2];
     K[24] = cB[0]; K[25] = cB[1]; K[26] = cB[2];
+    if (tt) {
+        uint32_t lg = pack_n(toon_lv[0], toon_lv[1], toon_lv[2]);
+        P[188] = 1.0f; P[189] = toon_face ? 1.0f : 0.0f; P[190] = nf_run.M->sub[(size_t)nf_run.sub[0]].vt & 0x60 ? 1.0f : 0.0f; P[191] = (float)(lg & 0xFFFF);
+        P[192] = toon_lv[0]; P[193] = toon_lv[1]; P[194] = toon_lv[2]; P[195] = (float)(lg >> 16);
+        P[196] = view_up[0]; P[197] = view_up[1]; P[198] = view_up[2];
+        P[204] = (float)(toon_tint & 0xFFFF); P[205] = (float)(toon_tint >> 16); P[206] = (float)(toon_tp & 0xFFFF); P[207] = (float)(toon_tp >> 16);
+        gr_cs[0]++;
+    }
     uint32_t base = gr_nv;
     P[184] = (float)base; P[185] = (float)g->slot; P[186] = (float)nf_bt_off;
     gr_nv += g->nu;
@@ -8144,16 +8176,18 @@ static bool gr_try_grp(TexState& e, float sw, float sh, float tw, float th, bool
     GvAg a; a.b[0] = a.b[1] = 1e30f; a.b[2] = a.b[3] = -1e30f; a.big = false; a.tn = false; a.z0 = 1e30f; a.z1 = 0; for (double& v : a.s) v = 0;
     gr_so.push_back((uint32_t)(gr_smp.size() / 4)); uint32_t ns = 0;
     float VW[12]; gr_cmp(m_view, m_world, VW);
+    float ft[4] = {0, 0, 0, 1e30f};
     for (size_t q = 0; q < g->id.size(); q++) {   // bone boxes as the native per-prim path: centre and half axes, no corners
         float Mx[12]; gr_cmp(VW, nf_bt.data() + 12 * (size_t)g->id[q], Mx);
         const float* bq = g->bb.data() + 6 * q;
         float cv[3]; mat43(Mx, (bq[0] + bq[3]) * 0.5f, (bq[1] + bq[4]) * 0.5f, (bq[2] + bq[5]) * 0.5f, cv, true);
         gr_smp.push_back(cv[0]); gr_smp.push_back(cv[1]); gr_smp.push_back(cv[2]); gr_smp.push_back(g->bc[q]); ns++;
-        float h[3] = {(bq[3] - bq[0]) * 0.5f, (bq[4] - bq[1]) * 0.5f, (bq[5] - bq[2]) * 0.5f}, c4[4], d4[3][4], zr = 0;
+        float h[3] = {(bq[3] - bq[0]) * 0.5f, (bq[4] - bq[1]) * 0.5f, (bq[5] - bq[2]) * 0.5f}, c4[4], d4[3][4], zr = 0, ur = 0, fp[3] = {cv[0], cv[1], cv[2]};
         mat44(m_proj, cv[0], cv[1], cv[2], c4);
         for (int k = 0; k < 3; k++) {
             float v0 = Mx[3 * k] * h[k], v1 = Mx[3 * k + 1] * h[k], v2 = Mx[3 * k + 2] * h[k];
             zr += std::fabs(v2);
+            if (tt) { float du = v0 * view_up[0] + v1 * view_up[1] + v2 * view_up[2]; ur += std::fabs(du); float sg = du > 0 ? -1.0f : 1.0f; fp[0] += sg * v0; fp[1] += sg * v1; fp[2] += sg * v2; }
             for (int i = 0; i < 4; i++) d4[k][i] = v0 * m_proj[i] + v1 * m_proj[4 + i] + v2 * m_proj[8 + i];
         }
         auto chain = [&](float* o) {
@@ -8164,6 +8198,7 @@ static bool gr_try_grp(TexState& e, float sw, float sh, float tw, float th, bool
         chain(c4); for (int k = 0; k < 3; k++) chain(d4[k]);
         float za = cv[2] - zr, zb = cv[2] + zr;
         a.z0 = std::min(a.z0, za <= 0.0f && zb >= 0.0f ? 0.0f : std::min(std::fabs(za), std::fabs(zb))); a.z1 = std::max(a.z1, std::max(std::fabs(za), std::fabs(zb)));
+        if (tt) { float dd = cv[0] * view_up[0] + cv[1] * view_up[1] + cv[2] * view_up[2] - ur; if (dd < ft[3]) { ft[0] = fp[0]; ft[1] = fp[1]; ft[2] = fp[2]; ft[3] = dd; } }
         float r0 = 0, r1 = 0, r3 = 0;
         for (int k = 0; k < 3; k++) { r0 += std::fabs(d4[k][0]); r1 += std::fabs(d4[k][1]); r3 += std::fabs(d4[k][3]); }
         float w0 = c4[3] - r3, w1 = c4[3] + r3;
@@ -8176,7 +8211,6 @@ static bool gr_try_grp(TexState& e, float sw, float sh, float tw, float th, bool
         }
     }
     gr_sn.push_back(ns);
-    float ft[4] = {0, 0, 0, 1e30f};
     gr_ft.insert(gr_ft.end(), ft, ft + 4);
     if (g->id.empty()) a.big = true;
     if (a.b[0] <= a.b[2]) {
@@ -8186,9 +8220,9 @@ static bool gr_try_grp(TexState& e, float sw, float sh, float tw, float th, bool
     }
     Job t;
     t.cls = 2; t.col_flat = 0; t.signature = 0;
-    t.toon = false; t.fig = tf_; t.glow = tf_ ? glow_now : 0;
+    t.toon = tt; t.fig = tf_; t.glow = tf_ ? glow_now : 0;
     memcpy(t.lv, toon_lv, sizeof(t.lv));
-    t.tint = 0; t.grp = 0; t.tp = 0; t.who = (uint8_t)(tf_ ? toon_who : 0); t.aura = (uint8_t)toon_aura; t.face = 0;
+    t.tint = tt ? toon_tint : 0; t.grp = tt ? toon_grp : 0; t.tp = tt ? toon_tp : 0; t.who = (uint8_t)(tt || tf_ ? toon_who : 0); t.aura = (uint8_t)toon_aura; t.face = (uint8_t)(tt ? toon_face : 0);
     t.d3 = 1; t.vh = view_hash; memcpy(t.up, view_up, sizeof(t.up));
     memcpy(t.vi, view_inv, sizeof(t.vi)); memcpy(t.eye, proj_eye, sizeof(t.eye)); t.sv = (uint8_t)split_now; t.wsf = (uint8_t)surf_now; t.back = (uint8_t)ef_now;
     t.x0 = (int)base; t.x1 = (int)g->nu; t.y0 = (int)ib; t.y1 = (int)ni;
