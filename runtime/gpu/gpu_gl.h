@@ -1143,6 +1143,8 @@ struct GvX { uint32_t key, fn; };   // cel: vertex identity hash and the model n
 static const int GR_PT = 52, GR_CT = 36, GR_MT = 6;
 struct GrUp { uint32_t slot, n, off; };
 static std::vector<float> gr_pt, gr_ct, gr_mstage;
+static std::vector<float> gr_bt;   // native groups: bone matrices of the bodies in this flush (3 texels each), after the constants
+static uint32_t gr_gen = 1;
 static std::vector<float> gr_ft;   // cel prims: lowest bone box corner along up (view x, y, z, d)
 static float gr_tu[24];   // cel constants of the flush for the shader
 static std::vector<GrUp> gr_up;
@@ -4252,7 +4254,7 @@ static bool glr_mt_try(uint32_t a, uint32_t b, const Job& t, int mainw, bool bat
 #endif
 static const char* GR_VS =
     "#version 330 core\n"
-    "uniform samplerBuffer gm; uniform samplerBuffer gp; uniform int tmv, np, cbase; uniform vec4 tu[6];\n"
+    "uniform samplerBuffer gm; uniform samplerBuffer gp; uniform int tmv, np, cbase, bbase; uniform vec4 tu[6];\n"
     "out vec4 o_pos; out vec2 o_uv; flat out uint o_col; out float o_tl; out float o_tf; flat out uint o_tint; flat out uint o_ext; flat out uint o_tp;\n"
     "out float o_wd; out float o_wc; out float o_wet; out float o_wpad; flat out uint o_nrm; flat out uint o_lgt; out vec4 o_p;\n"
     "vec3 m43(vec4 a, vec4 b, vec4 c, vec3 p, float w){ return vec3(p.x*a.x + p.y*a.w + p.z*b.z + w*c.y, p.x*a.y + p.y*b.x + p.z*b.w + w*c.z, p.x*a.z + p.y*b.y + p.z*c.x + w*c.w); }\n"
@@ -4292,6 +4294,11 @@ static const char* GR_VS =
     "    float ws[8] = float[8](w0.x, w0.y, w0.z, w0.w, w1.x, w1.y, w1.z, w1.w); vec4 a = vec4(0.0), b = vec4(0.0), c = vec4(0.0);\n"
     "    for (int i = 0; i < 8; i++) { if (i >= nw) break; float w = ws[i]; if (w == 0.0) continue; a += P(pb + 3 * i) * w; b += P(pb + 3 * i + 1) * w; c += P(pb + 3 * i + 2) * w; }\n"
     "    p = m43(a, b, c, p, 1.0); n = m43(a, b, c, n, 0.0); tn = m43(a, b, c, tn, 0.0);\n"
+    "  } else if (nw < 0) {\n"
+    "    vec4 gi = texelFetch(gm, mv + 5); int gb = bbase + int(k46.z); tn = vec3(0.0); ts = 0.0;\n"
+    "    float ws[8] = float[8](w0.x, w0.y, w0.z, w0.w, w1.x, w1.y, w1.z, w1.w); vec4 a = vec4(0.0), b = vec4(0.0), c = vec4(0.0);\n"
+    "    for (int i = 0; i < 8; i++) { float w = ws[i]; if (w == 0.0) continue; int pr = int(gi[i >> 1]); int j = gb + 3 * ((i & 1) == 0 ? (pr & 511) : (pr >> 9)); a += P(j) * w; b += P(j + 1) * w; c += P(j + 2) * w; }\n"
+    "    p = m43(a, b, c, p, 1.0); n = m43(a, b, c, n, 0.0);\n"
     "  }\n"
     "  vec3 wp = m43(P(pb + 24), P(pb + 25), P(pb + 26), p, 1.0), wn = m43(P(pb + 24), P(pb + 25), P(pb + 26), n, 0.0);\n"
     "  uint col = light(cb, hc, mc, wp, wn);\n"
@@ -4374,7 +4381,7 @@ static bool gr_safe() {   // TTT_GR_SAFE: meshes by GPU copy; prims 6 = new buff
     return gr_safe_v > 0;
 }
 static GLuint gr_prog = 0, gr_vao = 0, gr_mb = 0, gr_pb = 0, gr_tx[2] = {0, 0};
-static GLint gr_utmv = -1, gr_unp = -1, gr_ucb = -1, gr_utu = -1;
+static GLint gr_utmv = -1, gr_unp = -1, gr_ucb = -1, gr_utu = -1, gr_ubb = -1;
 static uint64_t gr_fs[4];   // flush cycles: index move, uploads, transform pass, check
 static uint32_t gr_mtop = 0;
 static uint64_t gr_st[12];   // prims, vertices, new draws, decoded vertices, content changes, dynamic refusals, resets, hashed bytes, checks, prim cycles, flush cycles, full prims
@@ -4402,7 +4409,7 @@ static bool gr_gl() {
     GLint cur = 0; glGetIntegerv(GL_CURRENT_PROGRAM, &cur);
     glUseProgram(p);
     glUniform1i(glGetUniformLocation(p, "gm"), 20); glUniform1i(glGetUniformLocation(p, "gp"), 21);
-    gr_utmv = glGetUniformLocation(p, "tmv"); gr_unp = glGetUniformLocation(p, "np"); gr_ucb = glGetUniformLocation(p, "cbase"); gr_utu = glGetUniformLocation(p, "tu");
+    gr_utmv = glGetUniformLocation(p, "tmv"); gr_unp = glGetUniformLocation(p, "np"); gr_ucb = glGetUniformLocation(p, "cbase"); gr_utu = glGetUniformLocation(p, "tu"); gr_ubb = glGetUniformLocation(p, "bbase");
     glUseProgram((GLuint)cur);
     GLint mx = 0; glGetIntegerv(GL_MAX_TEXTURE_BUFFER_SIZE, &mx);
     if (mx < 65536) mx = 65536;
@@ -4474,10 +4481,12 @@ static void gr_run(size_t S) {
     }
     size_t pn = (size_t)gr_np * GR_PT * 4;
     gr_pt.resize(pn); gr_pt.insert(gr_pt.end(), gr_ct.begin(), gr_ct.begin() + (size_t)gr_nc * GR_CT * 4);   // vertex constants after the prims, one buffer
+    GLint bb0 = (GLint)(gr_pt.size() / 4);
+    if (!gr_bt.empty()) gr_pt.insert(gr_pt.end(), gr_bt.begin(), gr_bt.end());
     gr_pb_up();
     glBindBuffer(GL_TEXTURE_BUFFER, 0);
     glBindVertexArray(gr_vao);
-    glUseProgram(gr_prog); glUniform1i(gr_utmv, tmap_variant()); glUniform1i(gr_unp, (GLint)gr_np); glUniform1i(gr_ucb, (GLint)(gr_np * GR_PT)); glUniform4fv(gr_utu, 6, gr_tu);
+    glUseProgram(gr_prog); glUniform1i(gr_utmv, tmap_variant()); glUniform1i(gr_unp, (GLint)gr_np); glUniform1i(gr_ucb, (GLint)(gr_np * GR_PT)); glUniform4fv(gr_utu, 6, gr_tu); glUniform1i(gr_ubb, bb0);
     uint64_t t2 = perf_clock(); gr_fs[1] += t2 - t1;
     glEnable(GL_RASTERIZER_DISCARD);
     gr_bbr(GL_TRANSFORM_FEEDBACK_BUFFER, 0, gv_vbo, (GLintptr)(S * sizeof(VtxGL)), (GLsizeiptr)(gr_nv * sizeof(VtxGL)));
@@ -4512,7 +4521,7 @@ static void gr_run(size_t S) {
 }
 static void gr_end() {
     gr_nv = gr_np = gr_nc = 0; gr_cgen = 0;
-    gr_pt.clear(); gr_ct.clear(); gr_mstage.clear(); gr_up.clear(); gr_jobs.clear();
+    gr_pt.clear(); gr_ct.clear(); gr_mstage.clear(); gr_up.clear(); gr_jobs.clear(); gr_bt.clear(); gr_gen++;
     gr_refok = false; gr_ref.clear(); gr_smp.clear(); gr_so.clear(); gr_sn.clear(); gr_ft.clear();
     if (gr_reset) { gr_reset = false; gr_mtop = 0; gr_st[6]++; gr_clear_draws(); }
 }

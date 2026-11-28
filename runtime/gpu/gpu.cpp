@@ -4596,6 +4596,8 @@ static void prepare_tex_state_gv(TexState& e, bool texture) {
 }
 // native fighter bodies (TTT_NATIVE_FIGHTERS): the body sublist is walked by the port, the texture state is computed once per state run
 static bool nf_in = false, nf_dirty = true, nf_ev = false;
+static bool nf_grp = false, nf_grp_ok = false, nf_grp_hit = false;   // native body: this PRIM opens a run of submeshes drawn as one resident group
+static uint64_t nf_g[8];
 static int nf_sun = 0;
 static float nf_lv[3];
 static uint64_t nf_atm = 0, nf_ck = 0;
@@ -4719,7 +4721,9 @@ struct GrDraw {
 static std::unordered_map<uint64_t, GrDraw> gr_draws;
 struct GrMdl { std::vector<uint64_t> keys; uint32_t pend = 0; };
 static std::unordered_map<uint32_t, GrMdl> gr_mdl;
-static void gr_clear_draws() { gr_draws.clear(); gr_mdl.clear(); }
+struct GrGrp { uint32_t slot = 0, nu = 0, last = 0; bool bad = false; uint64_t h = 0; std::vector<uint32_t> idx; std::vector<uint16_t> id; std::vector<float> bb, bc; };
+static std::unordered_map<uint64_t, GrGrp> gr_grps;
+static void gr_clear_draws() { gr_draws.clear(); gr_mdl.clear(); gr_grps.clear(); }
 static int grc_var = -1, grc_ab = 0; static bool grc_off = false, grc_more = false;
 static bool grc_on() { if (grc_var < 0) { const char* e = getenv("TTT_GPU_CEL"); grc_var = e && *e ? atoi(e) : 1; if (grc_var) { printf("gpu_res: cel en la GPU activo\n"); fflush(stdout); } } return grc_var > 0 && !grc_off; }
 static uint64_t gr_cs[5];   // cel: prims, bakes, baked vertices, bake cycles, unique vertices
@@ -4966,8 +4970,10 @@ static void gr_report() {
     }
     gr_rep_f = sc_frame; gr_cs[0] = 0; gr_st[0] = gr_st[1] = gr_st[7] = gr_st[9] = gr_st[10] = 0; for (auto& x : gr_rj) x = 0; for (auto& x : gr_seg) x = 0; for (auto& x : gr_fs) x = 0;
 }
+static bool gr_try_grp(TexState& e, float sw, float sh, float tw, float th, bool tf_);
 static bool gr_try(const Fmt& fm, int type, int n, TexState& e, float sw, float sh, float tw, float th, bool tf_, bool tt) {
     gr_report();
+    if (nf_grp && !tt) { nf_grp = false; if (gr_try_grp(e, sw, sh, tw, th, tf_)) return true; }
     if (surf_now) { gr_rj[0]++; return false; }
     if ((R[0xC0] & 3) == 2) { gr_rj[1]++; return false; }
     if (!fm.pos || n < 3 || fm.idx == 3) { gr_rj[2]++; return false; }
@@ -5686,7 +5692,7 @@ static void primitive_one(uint32_t arg) {
             if (part >= 0 && mat >= 0 && toon_mode() == 2) for (auto& t : tpal_sets) if (t.hdr == toon_last_hdr) { int s = metal_slot(t.sig, t.src, mat); if (s >= 0) toon_tp = (toon_tp & ~0xFC00u) | (uint32_t)(s + 1) << 10; break; }
         }
         pqk(4);
-        if (patch_view_cull.val >= 2 && prim_outside(fm, n)) { split_culled[0]++; if (!fm.idx) v_addr += n * fm.stride; return; }
+        if (!nf_grp && patch_view_cull.val >= 2 && prim_outside(fm, n)) { split_culled[0]++; if (!fm.idx) v_addr += n * fm.stride; return; }
         if (R[0x1F] & 1) { ge_fog++; ge_fog_col = R[0x5D] & 0xFFFFFF; ge_fog_f1 = f24(R[0x5B]); ge_fog_f2 = f24(R[0x5C]); }
         if (R[0x20] & 1) ge_dither++;
         if (R[0x25] & 1) ge_aa++;
@@ -7890,8 +7896,8 @@ std::string psp_gpu_bm_cpu(bool reset) {
 
 // native fighter bodies (EBOOT_TTT 161): the CALL into [ent + 0x16C0] is consumed here instead of by the list walker
 // fighter model read once (pMdl parts at +0x60, submesh blocks: count, then 16-byte entries: vertices, bones, 4 bone ids, VTYPE, vertex offset)
-struct NfSub { uint32_t va, vt; uint16_t n, nb; uint8_t bone[4]; int part; };
-struct NfMdl { uint32_t sig = 0; int parts = 0, faces = 0, maxb = 0, strip = 0; uint32_t nv = 0; std::vector<NfSub> sub; std::unordered_map<uint32_t, int> by_va; };
+struct NfSub { uint32_t va, vt; uint16_t n, nb, st; uint8_t bone[4]; int part; };
+struct NfMdl { uint32_t sig = 0; int parts = 0, faces = 0, maxb = 0, strip = 0, maxid = -1; uint32_t nv = 0; std::vector<NfSub> sub; std::unordered_map<uint32_t, int> by_va; };
 static std::unordered_map<uint32_t, NfMdl> nf_mdls;
 static uint64_t nf_ck_n[8];
 static inline bool nf_gp(uint32_t a) { return a >= 0x08000000u && a < 0x10000000u; }
@@ -7914,6 +7920,8 @@ static int nf_read(uint32_t hdr, int part0, NfMdl& M) {
             for (int k = 0; k < 4; k++) b.bone[k] = (uint8_t)psp_l8(s + 4 + k);
             b.vt = psp_l32(s + 8); b.va = (nf_gp(vo) ? vo : t7 + vo) & 0x0FFFFFFFu; b.part = part0 + (int)i;
             if (b.nb > 4) return -5;
+            b.st = (uint16_t)format(b.vt & 0xFFFFFF).stride;
+            for (int k = 0; k < b.nb; k++) if (b.bone[k] != 0xFF) M.maxid = std::max(M.maxid, (int)b.bone[k]);
             M.maxb = std::max(M.maxb, (int)b.nb); M.nv += b.n;
             M.by_va[b.va] = (int)M.sub.size(); M.sub.push_back(b);
         }
@@ -7973,6 +7981,221 @@ static void nf_check(uint32_t ent, const NfMdl* M, uint32_t arg) {   // the prim
         }
     }
 }
+#ifdef _WIN32
+// native groups: every PRIM of a state run (no state word between them) drawn as ONE resident draw; vertices keep global bone
+// matrix ids (submesh bone j -> matrices 2 id, 2 id + 1) and the shader reads the fighter's bone table once per body
+struct NfRun { const NfMdl* M = nullptr; uint32_t ent = 0; std::vector<int> sub; std::vector<uint8_t> ty; };
+static NfRun nf_run;
+static std::vector<float> nf_bt;
+static uint32_t nf_bt_ent = 0, nf_bt_gen = 0, nf_bt_off = 0;
+static int nf_grp_var = -1;
+static bool nf_grp_on() { if (nf_grp_var < 0) { const char* e = getenv("TTT_NF_GROUP"); nf_grp_var = e && *e ? atoi(e) : 1; printf("nativo: grupos de submallas %s\n", nf_grp_var > 0 ? "activo" : "inactivo"); fflush(stdout); } return nf_grp_var > 0; }
+static uint64_t nf_grp_sig(const NfMdl& M, const std::vector<int>& sub) {
+    uint64_t h = 0xCBF29CE484222325ull;
+    for (int k : sub) {
+        const NfSub& b = M.sub[(size_t)k]; uint32_t len = (uint32_t)b.n * b.st;
+        const uint8_t* p = psp_p(b.va); uint64_t x = 0, y = 0;
+        if (len >= 16) { memcpy(&x, p, 8); memcpy(&y, p + len - 8, 8); }
+        h = (h ^ x ^ (y * 31u) ^ b.va) * 0x100000001B3ull;
+    }
+    return h;
+}
+static bool gr_grp_build(GrGrp& g, const NfMdl& M) {
+    const std::vector<int>& sub = nf_run.sub;
+    uint32_t nu = 0;
+    for (int k : sub) nu += M.sub[(size_t)k].n;
+    int nm = 2 * (M.maxid + 1);
+    if (!nu || nm <= 0 || nm > 1024) return false;
+    if (gr_mtop + nu > gr_mcap) { gr_reset = true; return false; }
+    static std::vector<int> map; map.assign((size_t)nm, -1);
+    g.idx.clear(); g.id.clear(); g.bb.clear(); g.bc.clear();
+    size_t off = gr_mstage.size();
+    gr_mstage.resize(off + (size_t)nu * GR_MT * 4);
+    uint32_t j = 0;
+    for (size_t r = 0; r < sub.size(); r++) {
+        const NfSub& b = M.sub[(size_t)sub[r]];
+        Fmt fm = format(b.vt & 0xFFFFFF);
+        if (!fm.wt || !fm.pos || fm.idx || fm.through) { gr_mstage.resize(off); return false; }
+        int tp = fm.pos == 3 ? 4 : fm.pos, tn = fm.nrm == 3 ? 4 : fm.nrm, tw = fm.wt == 3 ? 4 : fm.wt;
+        uint32_t j0 = j;
+        for (uint32_t i = 0; i < b.n; i++, j++) {
+            uint32_t d = b.va + i * (uint32_t)fm.stride; float* o = gr_mstage.data() + off + (size_t)j * GR_MT * 4;
+            float u = 0, v = 0;
+            if (fm.tc == 1) { u = psp_l8(d + fm.o_tc) / 128.0f; v = psp_l8(d + fm.o_tc + 1) / 128.0f; }
+            else if (fm.tc == 2) { u = (float)(uint16_t)psp_l16(d + fm.o_tc) / 32768.0f; v = (float)(uint16_t)psp_l16(d + fm.o_tc + 2) / 32768.0f; }
+            else if (fm.tc == 3) { u = f32(psp_l32(d + fm.o_tc)); v = f32(psp_l32(d + fm.o_tc + 4)); }
+            float px = read_num(d + fm.o_pos, fm.pos, false), py = read_num(d + fm.o_pos + tp, fm.pos, false), pz = read_num(d + fm.o_pos + 2 * tp, fm.pos, false);
+            o[0] = px; o[1] = py; o[2] = pz; o[3] = u;
+            if (fm.nrm) { o[4] = read_num(d + fm.o_nrm, fm.nrm, false); o[5] = read_num(d + fm.o_nrm + tn, fm.nrm, false); o[6] = read_num(d + fm.o_nrm + 2 * tn, fm.nrm, false); }
+            else o[4] = o[5] = o[6] = 0.0f;
+            o[7] = v;
+            int ids[8] = {0, 0, 0, 0, 0, 0, 0, 0};
+            for (int s = 0; s < 8; s++) {
+                float w = s < fm.nw ? read_weight(d + fm.o_wt + s * tw, fm.wt) : 0.0f;
+                o[8 + s] = w;
+                if (w == 0.0f) continue;
+                int bj = s >> 1;
+                if (bj >= b.nb || b.bone[bj] == 0xFF) { nf_g[6]++; gr_mstage.resize(off); return false; }
+                int gid = b.bone[bj] * 2 + (s & 1); ids[s] = gid;
+                int& q = map[(size_t)gid];
+                if (q < 0) { q = (int)g.id.size(); g.id.push_back((uint16_t)gid); g.bc.push_back(0.0f); for (int c = 0; c < 3; c++) g.bb.push_back(1e30f); for (int c = 0; c < 3; c++) g.bb.push_back(-1e30f); }
+                float* bx = g.bb.data() + 6 * (size_t)q; g.bc[(size_t)q] += 1.0f;
+                bx[0] = std::min(bx[0], px); bx[1] = std::min(bx[1], py); bx[2] = std::min(bx[2], pz); bx[3] = std::max(bx[3], px); bx[4] = std::max(bx[4], py); bx[5] = std::max(bx[5], pz);
+            }
+            if (fm.col) { uint32_t c = fm.col == 7 ? psp_l32(d + fm.o_col) : convert(psp_l16(d + fm.o_col), fm.col - 4); for (int k = 0; k < 4; k++) o[16 + k] = (float)((c >> (8 * k)) & 255); }
+            else { o[16] = -1.0f; o[17] = o[18] = o[19] = 0.0f; }
+            for (int k = 0; k < 4; k++) o[20 + k] = (float)(ids[2 * k] + 512 * ids[2 * k + 1]);
+        }
+        int n = (int)b.n;
+        if (nf_run.ty[r] == 3) for (int i = 0; i + 2 < n; i += 3) { g.idx.push_back(j0 + i); g.idx.push_back(j0 + i + 1); g.idx.push_back(j0 + i + 2); }
+        else if (nf_run.ty[r] == 4) for (int i = 2; i < n; i++) { g.idx.push_back(j0 + i - 2); g.idx.push_back(j0 + i - 1); g.idx.push_back(j0 + i); }
+        else for (int i = 2; i < n; i++) { g.idx.push_back(j0); g.idx.push_back(j0 + i - 1); g.idx.push_back(j0 + i); }
+    }
+    g.slot = gr_mtop; gr_mtop += nu; g.nu = nu;
+    gr_up.push_back({g.slot, nu, (uint32_t)off});
+    float bs = 0; for (float c : g.bc) bs += c;
+    for (float& c : g.bc) c = bs > 0 ? c * (float)nu / bs : 0.0f;
+    gr_st[2]++; gr_st[3] += nu;
+    return true;
+}
+static bool nf_bones() {   // the fighter's bone table as the body sends it: two 4x3 matrices per bone, low 8 bits dropped
+    uint32_t ent = nf_run.ent;
+    if (nf_bt_ent == ent && !nf_bt.empty()) return true;
+    uint32_t tb = psp_l32(ent + 0x16B0); tb = nf_gp(tb) ? psp_l32(tb + 4 * psp_l32(ent + 0x16B4) + 0xC) : 0;
+    if (!nf_gp(tb)) return false;
+    int nb = nf_run.M->maxid + 1;
+    nf_bt.resize((size_t)nb * 24);
+    float* o = nf_bt.data();
+    for (int id = 0; id < nb; id++)
+        for (int h = 0; h < 2; h++)
+            for (int r = 0; r < 4; r++)
+                for (int c = 0; c < 3; c++) { uint32_t u = psp_l32(tb + (uint32_t)id * 0x80u + h * 0x40u + r * 0x10u + c * 4u) & 0xFFFFFF00u; memcpy(o++, &u, 4); }
+    nf_bt_ent = ent; nf_bt_gen = 0;
+    return true;
+}
+static bool gr_try_grp(TexState& e, float sw, float sh, float tw, float th, bool tf_) {
+    nf_grp_hit = true;
+    const NfMdl* Mp = nf_run.M;
+    if (!Mp || surf_now || (R[0xC0] & 3) == 2 || gr_ok == 0 || !gr_gl() || gr_np >= gr_pcap) { nf_g[2]++; return false; }
+    if (!gr_np) gr_cnow = gr_chk_var > 0 && gr_cn < 6 && sc_frame >= gr_cnext;
+    if (gr_cnow) { nf_g[2]++; return false; }
+    uint64_t t0 = perf_clock();
+    const NfMdl& M = *Mp;
+    uint64_t key = (uint64_t)M.sig * 0x9E3779B97F4A7C15ull ^ psp_l32(nf_run.ent + 0x14);
+    for (int k : nf_run.sub) key = (key ^ (uint64_t)k) * 0x100000001B3ull;
+    for (uint8_t t : nf_run.ty) key = (key ^ t) * 0x100000001B3ull;
+    uint32_t fr = (uint32_t)sc_frame;
+    auto it = gr_grps.find(key);
+    GrGrp* g = it != gr_grps.end() ? &it->second : nullptr;
+    if (g && g->bad) { nf_g[2]++; return false; }
+    if (!g) {
+        GrGrp ng;
+        if (!gr_grp_build(ng, M)) { if (!gr_reset) { ng.bad = true; gr_grps.emplace(key, std::move(ng)); } nf_g[2]++; return false; }
+        ng.h = nf_grp_sig(M, nf_run.sub); ng.last = fr;
+        g = &gr_grps.emplace(key, std::move(ng)).first->second;
+    } else if (g->last != fr) {
+        uint64_t h = nf_grp_sig(M, nf_run.sub);
+        if (h != g->h) { gr_st[4]++; if (!gr_grp_build(*g, M)) { if (!gr_reset) g->bad = true; nf_g[2]++; return false; } g->h = h; }
+        g->last = fr;
+    }
+    if (!nf_bones()) { nf_g[2]++; return false; }
+    if (nf_bt_gen != gr_gen) { nf_bt_off = (uint32_t)(gr_bt.size() / 4); gr_bt.insert(gr_bt.end(), nf_bt.begin(), nf_bt.end()); nf_bt_gen = gr_gen; }
+    size_t ni = g->idx.size();
+    if (gv_idx.size() + ni > gv_idx.capacity()) { if (gv_dqn) gv_defer_run(); gv_idx.reserve(gv_idx.capacity() * 2 + ni); gv_tn_fit(); }
+    const VtxC& C = vtx_cur();
+    if (!gr_nc || gr_cgen != C.gen) { gr_ct.resize((size_t)(gr_nc + 1) * GR_CT * 4); gr_put_c(gr_ct.data() + (size_t)gr_nc * GR_CT * 4, C); gr_nc++; gr_cgen = C.gen; }
+    static uint64_t cg = 0; static float cA[3], cB[3];
+    if (cg != C.gen || !cg) { int bx0, by0, bx1, by1; gv_consts(cA, cB, bx0, by0, bx1, by1, gc_mode()); cg = C.gen; }
+    int itw, ith;
+    if (ge_fast2()) { tc_tex_upd(); itw = tc_tw; ith = tc_th; } else { Tex tx = tex(); itw = tx.w; ith = tx.h; }
+    uint32_t pi = gr_np++;
+    gr_pt.resize((size_t)gr_np * GR_PT * 4);
+    float* P = gr_pt.data() + (size_t)pi * GR_PT * 4;
+    memset(P, 0, sizeof(float) * 4 * GR_PT);
+    memcpy(P + 96, m_world, 48); memcpy(P + 108, m_view, 48); memcpy(P + 120, m_proj, 64);
+    if (C.tmap == 1) memcpy(P + 136, m_tgen, 48);
+    float* K = P + 148;
+    float pys = (R[0x43] >> 23) & 1 ? 1.0f : -1.0f;
+    K[0] = asp_x; K[1] = asp_y; K[2] = sp_sx; K[3] = sp_sy;
+    K[4] = sp_ox; K[5] = sp_oy; K[6] = split_now ? 1.0f : 0.0f; K[7] = pnl_on ? 1.0f : 0.0f;
+    K[8] = pnl_s; K[9] = pnl_ox; K[10] = pnl_dy; K[11] = pys;
+    K[12] = sw; K[13] = sh; K[14] = tw; K[15] = th;
+    K[16] = (float)itw; K[17] = (float)ith; K[18] = -8.0f; K[19] = (float)(gr_nc - 1);
+    K[20] = cA[0]; K[21] = cA[1]; K[22] = cA[2];
+    K[24] = cB[0]; K[25] = cB[1]; K[26] = cB[2];
+    uint32_t base = gr_nv;
+    P[184] = (float)base; P[185] = (float)g->slot; P[186] = (float)nf_bt_off;
+    gr_nv += g->nu;
+    uint32_t ib = (uint32_t)gv_idx.size();
+    gv_idx.resize(ib + ni);
+    { uint32_t* o = gv_idx.data() + ib; const uint32_t* s = g->idx.data(); for (size_t k = 0; k < ni; k++) o[k] = s[k] + base; }
+    GvAg a; a.b[0] = a.b[1] = 1e30f; a.b[2] = a.b[3] = -1e30f; a.big = false; a.tn = false; a.z0 = 1e30f; a.z1 = 0; for (double& v : a.s) v = 0;
+    gr_so.push_back((uint32_t)(gr_smp.size() / 4)); uint32_t ns = 0;
+    float VW[12]; gr_cmp(m_view, m_world, VW);
+    for (size_t q = 0; q < g->id.size(); q++) {   // bone boxes as the native per-prim path: centre and half axes, no corners
+        float Mx[12]; gr_cmp(VW, nf_bt.data() + 12 * (size_t)g->id[q], Mx);
+        const float* bq = g->bb.data() + 6 * q;
+        float cv[3]; mat43(Mx, (bq[0] + bq[3]) * 0.5f, (bq[1] + bq[4]) * 0.5f, (bq[2] + bq[5]) * 0.5f, cv, true);
+        gr_smp.push_back(cv[0]); gr_smp.push_back(cv[1]); gr_smp.push_back(cv[2]); gr_smp.push_back(g->bc[q]); ns++;
+        float h[3] = {(bq[3] - bq[0]) * 0.5f, (bq[4] - bq[1]) * 0.5f, (bq[5] - bq[2]) * 0.5f}, c4[4], d4[3][4], zr = 0;
+        mat44(m_proj, cv[0], cv[1], cv[2], c4);
+        for (int k = 0; k < 3; k++) {
+            float v0 = Mx[3 * k] * h[k], v1 = Mx[3 * k + 1] * h[k], v2 = Mx[3 * k + 2] * h[k];
+            zr += std::fabs(v2);
+            for (int i = 0; i < 4; i++) d4[k][i] = v0 * m_proj[i] + v1 * m_proj[4 + i] + v2 * m_proj[8 + i];
+        }
+        auto chain = [&](float* o) {
+            o[0] *= asp_x; o[1] *= asp_y;
+            if (split_now) { o[0] = o[0] * sp_sx + sp_ox * o[3]; o[1] = o[1] * sp_sy + sp_oy * o[3]; }
+            if (pnl_on) { o[0] = o[0] * pnl_s + pnl_ox * o[3]; o[1] = o[1] * pnl_s + pnl_dy * pys * o[3]; }
+        };
+        chain(c4); for (int k = 0; k < 3; k++) chain(d4[k]);
+        float za = cv[2] - zr, zb = cv[2] + zr;
+        a.z0 = std::min(a.z0, za <= 0.0f && zb >= 0.0f ? 0.0f : std::min(std::fabs(za), std::fabs(zb))); a.z1 = std::max(a.z1, std::max(std::fabs(za), std::fabs(zb)));
+        float r0 = 0, r1 = 0, r3 = 0;
+        for (int k = 0; k < 3; k++) { r0 += std::fabs(d4[k][0]); r1 += std::fabs(d4[k][1]); r3 += std::fabs(d4[k][3]); }
+        float w0 = c4[3] - r3, w1 = c4[3] + r3;
+        if (!(w0 > 1e-4f)) { a.big = true; continue; }
+        float xa = c4[0] - r0, xb = c4[0] + r0, ya = c4[1] - r1, yb = c4[1] + r1;
+        float tx[2] = {std::min(xa / w0, xa / w1), std::max(xb / w0, xb / w1)}, ty[2] = {std::min(ya / w0, ya / w1), std::max(yb / w0, yb / w1)};
+        for (int k = 0; k < 2; k++) {
+            float x = (C.vx + C.sx * tx[k] - C.ox) * C.ke, y = (C.vy + C.sy * ty[k] - C.oy) * C.ke;
+            a.b[0] = std::min(a.b[0], x); a.b[1] = std::min(a.b[1], y); a.b[2] = std::max(a.b[2], x); a.b[3] = std::max(a.b[3], y);
+        }
+    }
+    gr_sn.push_back(ns);
+    float ft[4] = {0, 0, 0, 1e30f};
+    gr_ft.insert(gr_ft.end(), ft, ft + 4);
+    if (g->id.empty()) a.big = true;
+    if (a.b[0] <= a.b[2]) {
+        float px = (a.b[2] - a.b[0]) * 0.01f + 1.0f, py = (a.b[3] - a.b[1]) * 0.01f + 1.0f; a.b[0] -= px; a.b[2] += px; a.b[1] -= py; a.b[3] += py;
+        double n = (double)ni, cx = 0.5 * (a.b[0] + a.b[2]), cy = 0.5 * (a.b[1] + a.b[3]), wx = a.b[2] - a.b[0], wy = a.b[3] - a.b[1];
+        a.s[0] = n; a.s[1] = n * cx; a.s[2] = n * cy; a.s[3] = n * (cx * cx + wx * wx / 12.0); a.s[4] = n * (cy * cy + wy * wy / 12.0);
+    }
+    Job t;
+    t.cls = 2; t.col_flat = 0; t.signature = 0;
+    t.toon = false; t.fig = tf_; t.glow = tf_ ? glow_now : 0;
+    memcpy(t.lv, toon_lv, sizeof(t.lv));
+    t.tint = 0; t.grp = 0; t.tp = 0; t.who = (uint8_t)(tf_ ? toon_who : 0); t.aura = (uint8_t)toon_aura; t.face = 0;
+    t.d3 = 1; t.vh = view_hash; memcpy(t.up, view_up, sizeof(t.up));
+    memcpy(t.vi, view_inv, sizeof(t.vi)); memcpy(t.eye, proj_eye, sizeof(t.eye)); t.sv = (uint8_t)split_now; t.wsf = (uint8_t)surf_now; t.back = (uint8_t)ef_now;
+    t.x0 = (int)base; t.x1 = (int)g->nu; t.y0 = (int)ib; t.y1 = (int)ni;
+    t.st_tex = tex_state_index(e);
+    t.gr = (int)pi;
+    t.ag = (int)gv_agv.size(); gv_agv.push_back(a);
+    gr_jobs.push_back((int)queue.size());
+    queue.push_back(t);
+    int ty0 = e.sy0, ty1 = e.sy1;
+    if (ty1 > 512 * scale_int() - 1) ty1 = 512 * scale_int() - 1;
+    if (ty0 < 0) ty0 = 0;
+    if (ty0 <= ty1) note_target(e, ty0, ty1);
+    gv_n[2] += g->nu; gv_n[3] += ni / 3;
+    gr_st[0]++; gr_st[1] += g->nu; gr_st[9] += perf_clock() - t0;
+    nf_g[0]++; nf_g[1] += nf_run.sub.size(); nf_g[4] += perf_clock() - t0;
+    nf_grp_ok = true;
+    return true;
+}
+#endif
 static int nf_mode() {
     static int v = -1;
     if (v < 0) { const char* e = getenv("TTT_NATIVE_FIGHTERS"); v = e && *e ? atoi(e) : 0; printf("nativo: luchadores %s\n", v > 0 ? "activo" : "inactivo, ruta de la lista"); fflush(stdout); }
@@ -7988,8 +8211,14 @@ static void nf_report() {
                nf_rj[1] / f, nf_rj[2] / f, nf_rj[3] / f, nf_rj[4] / f, nf_rj[5] / f, nf_rj[6] / f, nf_rj[7] / f, nf_rj[8] / f, nf_rj[9] / f, nf_rj[10] / f, nf_ck_n[0] / f, nf_ck_n[1] / f, nf_ck_n[2] / f, nf_ck_n[3] / f, nf_ck_n[4] / f, nf_ck_n[5] / f, nf_ck_n[6] / f);
         fflush(stdout);
     }
+    if (f0 && nf_grp_var > 0) {
+        double f = (double)(sc_frame - f0);
+        printf("nativo: grupos por cuadro %.1f (%.0f primitivas, %.3f M ciclos) | sin grupo: rechazados %.1f, cel u otra ruta %.1f, tramos de 1 %.1f, pesos fuera de los huesos %.1f, motivos de rechazo %.1f\n",
+               nf_g[0] / f, nf_g[1] / f, nf_g[4] / f / 1e6, nf_g[3] / f, nf_g[5] / f, nf_g[7] / f, nf_g[6] / f, nf_g[2] / f);
+        fflush(stdout);
+    }
     f0 = sc_frame;
-    memset(nf_n, 0, sizeof nf_n); memset(nf_rj, 0, sizeof nf_rj); memset(nf_ck_n, 0, sizeof nf_ck_n);
+    memset(nf_n, 0, sizeof nf_n); memset(nf_rj, 0, sizeof nf_rj); memset(nf_ck_n, 0, sizeof nf_ck_n); memset(nf_g, 0, sizeof nf_g);
 }
 void psp_gpu_fig_time(int native, uint64_t cyc) {
     if (native > 0) { nf_n[0]++; nf_n[4] += cyc; } else { nf_n[5] += native == 0; nf_n[7] += cyc; }
@@ -8026,15 +8255,47 @@ int psp_gpu_fig_body(uint32_t pc0, uint32_t stop, uint32_t* gbase, uint32_t* wor
     }
     if (why >= 0) { nf_rj[why]++; return 0; }
     nf_in = true; nf_dirty = true; nf_ev = false; nf_sun = 0; nf_atm = 0;
-    bool ck = nf_mode() >= 2 && nf_gp(ent);
-    const NfMdl* md = ck ? nf_model(ent) : nullptr;
-    uint32_t nw = 0;
+    bool ck = nf_mode() >= 2 && nf_gp(ent), gp = !ck && nf_gp(ent) && nf_grp_on();
+    const NfMdl* md = ck || gp ? nf_model(ent) : nullptr;
+    if (!md) gp = false;
+    nf_bt_ent = 0;
+    uint32_t nw = 0, g_end = 0, g_no = 0, g_st = 0;
     for (uint32_t pc = pc0; pc < end; pc += 4) {
         uint32_t w = psp_l32(pc), arg = w & 0xFFFFFF;
         int c = (int)(w >> 24);
         nw++;
         if (c == 0x2B) { tc_gen++; if (i_bone < 96) { m_bone[i_bone / 12][i_bone % 12] = f24(arg); i_bone++; } continue; }
         if (c == 0x2A) { tc_gen++; i_bone = arg & 0x7F; continue; }
+        if (c == 0x04 && pc < g_end) { nf_n[1]++; nf_atm += arg & 0xFFFF; v_addr += (arg & 0xFFFF) * g_st; continue; }   // covered by the group drawn at the run's first PRIM
+        if (c == 0x04 && gp && pc >= g_no) {   // the run of PRIMs up to the next state word, every one a submesh of the model
+            nf_run.M = md; nf_run.ent = ent; nf_run.sub.clear(); nf_run.ty.clear();
+            uint32_t va = v_addr & 0x0FFFFFFFu, r10 = R[0x10], vt = R[0x12] & 0xFFFFFF, last = pc;
+            for (uint32_t q = pc; q < end; q += 4) {
+                uint32_t qw = psp_l32(q), qa = qw & 0xFFFFFF; int qc = (int)(qw >> 24);
+                if (qc == 0x2A || qc == 0x2B || qc == 0xFF) continue;
+                if (qc == 0x10) { r10 = qa; continue; }
+                if (qc == 0x01) { va = (offset_addr + (((r10 & 0x000F0000) << 8) | qa)) & 0x0FFFFFFF; continue; }
+                if (qc == 0x12 && qa == vt) continue;
+                if (qc != 0x04) break;
+                auto f = md->by_va.find(va);
+                if (f == md->by_va.end()) break;
+                const NfSub& b = md->sub[(size_t)f->second];
+                int ty = (int)((qa >> 16) & 7);
+                if ((b.vt & 0xFFFFFF) != vt || b.n != (qa & 0xFFFF) || ty < 3 || ty > 5) break;
+                nf_run.sub.push_back(f->second); nf_run.ty.push_back((uint8_t)ty); last = q;
+                va += (qa & 0xFFFF) * b.st;
+            }
+            g_no = last + 4;
+            if (nf_run.sub.size() >= 2) {
+                nf_grp = true; nf_grp_ok = false; nf_grp_hit = false;
+                nf_n[1]++; psp_gpu_prim_addr(pc); psp_gpu_cmd(c, arg);
+                nf_grp = false;
+                if (nf_grp_ok) { g_end = last + 4; g_st = (uint32_t)format(vt).stride; }
+                else nf_g[nf_grp_hit ? 3 : 5]++;
+                continue;
+            }
+            nf_g[7]++;
+        }
         if (c == 0x04) { nf_n[1]++; if (ck) nf_check(ent, md, arg); psp_gpu_prim_addr(pc); psp_gpu_cmd(c, arg); continue; }
         if (c == 0x10) *gbase = (arg << 8) & 0xFF000000;
         else if (c != 0x01 && c != 0x12 && c != 0xFF) nf_dirty = true;
