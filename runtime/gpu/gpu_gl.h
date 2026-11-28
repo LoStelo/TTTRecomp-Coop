@@ -4367,8 +4367,8 @@ typedef void (__stdcall *T_grGbs)(GLenum, GLintptr, GLsizeiptr, void*);
 static T_grTfb gr_tfb = nullptr; static T_grTfe gr_tfe = nullptr; static T_grBbr gr_bbr = nullptr; static T_grGbs gr_gbs = nullptr;
 typedef void (__stdcall *T_grCbs)(GLenum, GLenum, GLintptr, GLintptr, GLsizeiptr);
 static T_grCbs gr_cbs = nullptr; static T_grTexb gr_texb = nullptr; static GLuint gr_sb = 0; static size_t gr_pbcap = 0; static int gr_safe_v = -1;
-static bool gr_safe() {   // TTT_GR_SAFE: meshes by GPU copy; prims 1 = copy into one buffer, 3 = ring of 8 written in place, 4 = ring of 8 by copy; 0 = old path (renamed: Intel lost it with early flush)
-    if (gr_safe_v < 0) { const char* e = getenv("TTT_GR_SAFE"); gr_safe_v = gr_cbs ? (e && *e ? atoi(e) : 3) : 0; printf("gpu_res: subida segura modo %d\n", gr_safe_v); }
+static bool gr_safe() {   // TTT_GR_SAFE: meshes by GPU copy; prims 4 = ring of 8 by copy (default), 1 = copy into one buffer, 3 = ring written by the CPU and 0 = renamed (both lost on Intel with early flush)
+    if (gr_safe_v < 0) { const char* e = getenv("TTT_GR_SAFE"); gr_safe_v = gr_cbs ? (e && *e ? atoi(e) : 4) : 0; printf("gpu_res: subida segura modo %d\n", gr_safe_v); }
     return gr_safe_v > 0;
 }
 static GLuint gr_prog = 0, gr_vao = 0, gr_mb = 0, gr_pb = 0, gr_tx[2] = {0, 0};
