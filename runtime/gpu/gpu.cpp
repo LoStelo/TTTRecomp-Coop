@@ -7888,6 +7888,90 @@ std::string psp_gpu_bm_cpu(bool reset) {
 }
 
 // native fighter bodies (EBOOT_TTT 161): the CALL into [ent + 0x16C0] is consumed here instead of by the list walker
+// fighter model read once (pMdl parts at +0x60, submesh blocks: count, then 16-byte entries: vertices, bones, 4 bone ids, VTYPE, vertex offset)
+struct NfSub { uint32_t va, vt; uint16_t n, nb; uint8_t bone[4]; int part; };
+struct NfMdl { uint32_t sig = 0; int parts = 0, faces = 0, maxb = 0, strip = 0; uint32_t nv = 0; std::vector<NfSub> sub; std::unordered_map<uint32_t, int> by_va; };
+static std::unordered_map<uint32_t, NfMdl> nf_mdls;
+static uint64_t nf_ck_n[8];
+static inline bool nf_gp(uint32_t a) { return a >= 0x08000000u && a < 0x10000000u; }
+static int nf_read(uint32_t hdr, int part0, NfMdl& M) {
+    uint32_t mg = psp_l32(hdr);
+    if (mg != 0x6C644D70u && mg != 0x46644D70u) return -1;
+    uint32_t n = psp_l32(hdr + 0x5C), pt = psp_l32(hdr + 0x60);
+    if (nf_gp(pt)) pt -= hdr;
+    if (!n || n > 256 || pt > 0x100000u) return -2;
+    for (uint32_t i = 0; i < n; i++) {
+        uint32_t e = hdr + pt + 0x20 * i, off = psp_l32(e + 4);
+        if (nf_gp(off)) off -= hdr;
+        if (off > 0x200000u) return -3;
+        uint32_t t7 = hdr + off, c = psp_l32(t7);
+        if (c > 512) return -4;
+        for (uint32_t j = 0; j < c; j++) {
+            uint32_t s = t7 + 4 + 16 * j, vo = psp_l32(s + 12);
+            NfSub b;
+            b.n = (uint16_t)psp_l16(s); b.nb = (uint16_t)psp_l16(s + 2);
+            for (int k = 0; k < 4; k++) b.bone[k] = (uint8_t)psp_l8(s + 4 + k);
+            b.vt = psp_l32(s + 8); b.va = (nf_gp(vo) ? vo : t7 + vo) & 0x0FFFFFFFu; b.part = part0 + (int)i;
+            if (b.nb > 4) return -5;
+            M.maxb = std::max(M.maxb, (int)b.nb); M.nv += b.n;
+            M.by_va[b.va] = (int)M.sub.size(); M.sub.push_back(b);
+        }
+    }
+    return (int)n;
+}
+static NfMdl* nf_model(uint32_t ent) {
+    uint32_t hdr = psp_l32(ent + 0x14);
+    if (!nf_gp(hdr)) return nullptr;
+    uint32_t sig = psp_l32(hdr) ^ psp_l32(hdr + 4) * 31u ^ psp_l32(hdr + 0x5C) * 131u ^ psp_l32(hdr + 0x60) * 7919u;
+    for (int i = 1; i < 9; i++) sig = sig * 16777619u ^ psp_l32(ent + 0x50 + 4 * i);
+    NfMdl& M = nf_mdls[hdr];
+    if (M.sig == sig) return M.parts > 0 ? &M : nullptr;
+    M = NfMdl(); M.sig = sig;
+    int r = nf_read(hdr, 0, M);
+    M.parts = r; M.strip = psp_l32(hdr + 4) == 6;
+    for (int i = 1; i < 9 && r > 0; i++) { uint32_t f = psp_l32(ent + 0x50 + 4 * i); if (nf_gp(f) && nf_read(f, 200 + 8 * i, M) > 0) M.faces++; }
+    static int logs = 0;
+    if (logs++ < 40) printf("nativo: modelo 0x%08X: %d partes, %d bloques de caras, %zu submallas, %u vertices, hasta %d huesos por submalla, %s\n", hdr, r, M.faces, M.sub.size(), M.nv, M.maxb, M.strip ? "tiras" : "triangulos");
+    return r > 0 ? &M : nullptr;
+}
+static void nf_check(uint32_t ent, const NfMdl* M, uint32_t arg) {   // the prim the game sent against the model and the fighter's bone table
+    nf_ck_n[0]++;
+    if (!M) { nf_ck_n[1]++; return; }
+    auto it = M->by_va.find(v_addr & 0x0FFFFFFFu);
+    if (it == M->by_va.end()) {
+        nf_ck_n[1]++;
+        static int lg = 0;
+        if (lg++ < 8) {   // whose header holds these vertices, and which field of the fighter points to it
+            uint32_t va = v_addr & 0x0FFFFFFCu, h = 0, fo = 0xFFFF;
+            for (uint32_t a = va; a >= 0x08000000u && a + 0x100000u > va; a -= 4) { uint32_t m = psp_l32(a); if (m == 0x6C644D70u || m == 0x46644D70u) { h = a; break; } }
+            for (uint32_t o = 0; h && o < 0x2000u; o += 4) if (psp_l32(ent + o) == h) { fo = o; break; }
+            printf("nativo: verificacion: vertices 0x%08X no estan en el modelo 0x%08X; cabecera %s 0x%08X (%u partes), campo del luchador %s0x%X, cuenta %u, formato 0x%06X\n", v_addr, psp_l32(ent + 0x14),
+                   h ? (psp_l32(h) == 0x46644D70u ? "pMdF" : "pMdl") : "no hallada", h, h ? psp_l32(h + 0x5C) : 0, fo == 0xFFFF ? "no hallado " : "+", fo == 0xFFFF ? 0 : fo, arg & 0xFFFF, R[0x12] & 0xFFFFFF);
+        }
+        return;
+    }
+    const NfSub& b = M->sub[it->second];
+    if ((b.vt & 0xFFFFFF) != (R[0x12] & 0xFFFFFF)) nf_ck_n[2]++;
+    if (b.n != (arg & 0xFFFF)) nf_ck_n[3]++;
+    uint32_t tb = psp_l32(ent + 0x16B0); tb = nf_gp(tb) ? psp_l32(tb + 4 * psp_l32(ent + 0x16B4) + 0xC) : 0;
+    if (!nf_gp(tb)) { nf_ck_n[6]++; return; }
+    for (int j = 0; j < b.nb && j < 4; j++) {
+        if (b.bone[j] == 0xFF) continue;
+        bool eq = true;
+        for (int h = 0; h < 2 && eq; h++)
+            for (int r = 0; r < 4 && eq; r++)
+                for (int c = 0; c < 3; c++) {
+                    uint32_t u = psp_l32(tb + b.bone[j] * 0x80u + h * 0x40u + r * 0x10u + c * 4u) & 0xFFFFFF00u, m; memcpy(&m, &m_bone[2 * j + h][r * 3 + c], 4);
+                    if (u != m) { eq = false; break; }
+                }
+        if (eq) nf_ck_n[4]++;
+        else {
+            nf_ck_n[5]++;
+            static int lg = 0;
+            if (lg++ < 6) { FReg f; f.u = psp_l32(tb + b.bone[j] * 0x80u); printf("nativo: verificacion: hueso %d (posicion %d) distinto: tabla %.4f, enviado %.4f\n", b.bone[j], j, f.f, m_bone[2 * j][0]); }
+        }
+    }
+}
 static int nf_mode() {
     static int v = -1;
     if (v < 0) { const char* e = getenv("TTT_NATIVE_FIGHTERS"); v = e && *e ? atoi(e) : 0; printf("nativo: luchadores %s\n", v > 0 ? "activo" : "inactivo, ruta de la lista"); fflush(stdout); }
@@ -7898,19 +7982,19 @@ static void nf_report() {
     if (sc_frame < f0 + 300) return;
     if (f0) {
         double f = (double)(sc_frame - f0);
-        printf("nativo: por cuadro %.1f cuerpos nativos (%.0f primitivas, %.0f directas, %.0f estados reusados, %.0f cajas por ejes), %.2f M ciclos | %.1f cuerpos por la lista, %.2f M ciclos | rechazos: GL %.1f, pantalla dividida %.1f, destino chico %.1f, captura o panel %.1f, movimiento suave %.1f, depuracion %.1f, orden desconocida %.1f, parada dentro %.1f, estado GE %.1f, sin fin %.1f\n",
+        printf("nativo: por cuadro %.1f cuerpos nativos (%.0f primitivas, %.0f directas, %.0f estados reusados, %.0f cajas por ejes), %.2f M ciclos | %.1f cuerpos por la lista, %.2f M ciclos | rechazos: GL %.1f, pantalla dividida %.1f, destino chico %.1f, captura o panel %.1f, movimiento suave %.1f, depuracion %.1f, orden desconocida %.1f, parada dentro %.1f, estado GE %.1f, sin fin %.1f | verificacion: %.0f prims, %.0f fuera del modelo, %.0f formato distinto, %.0f cuenta distinta, huesos iguales %.0f, distintos %.0f, sin tabla %.0f\n",
                nf_n[0] / f, nf_n[1] / f, nf_n[2] / f, nf_n[6] / f, nf_n[8] / f, nf_n[4] / f / 1e6, nf_n[5] / f, nf_n[7] / f / 1e6,
-               nf_rj[1] / f, nf_rj[2] / f, nf_rj[3] / f, nf_rj[4] / f, nf_rj[5] / f, nf_rj[6] / f, nf_rj[7] / f, nf_rj[8] / f, nf_rj[9] / f, nf_rj[10] / f);
+               nf_rj[1] / f, nf_rj[2] / f, nf_rj[3] / f, nf_rj[4] / f, nf_rj[5] / f, nf_rj[6] / f, nf_rj[7] / f, nf_rj[8] / f, nf_rj[9] / f, nf_rj[10] / f, nf_ck_n[0] / f, nf_ck_n[1] / f, nf_ck_n[2] / f, nf_ck_n[3] / f, nf_ck_n[4] / f, nf_ck_n[5] / f, nf_ck_n[6] / f);
         fflush(stdout);
     }
     f0 = sc_frame;
-    memset(nf_n, 0, sizeof nf_n); memset(nf_rj, 0, sizeof nf_rj);
+    memset(nf_n, 0, sizeof nf_n); memset(nf_rj, 0, sizeof nf_rj); memset(nf_ck_n, 0, sizeof nf_ck_n);
 }
 void psp_gpu_fig_time(int native, uint64_t cyc) {
     if (native > 0) { nf_n[0]++; nf_n[4] += cyc; } else { nf_n[5] += native == 0; nf_n[7] += cyc; }
     nf_report();
 }
-int psp_gpu_fig_body(uint32_t pc0, uint32_t stop, uint32_t* gbase, uint32_t* words) {
+int psp_gpu_fig_body(uint32_t pc0, uint32_t stop, uint32_t* gbase, uint32_t* words, uint32_t ent) {
 #ifdef _WIN32
     if (nf_mode() <= 0) return 0;
     static int lg = -1;
@@ -7941,6 +8025,8 @@ int psp_gpu_fig_body(uint32_t pc0, uint32_t stop, uint32_t* gbase, uint32_t* wor
     }
     if (why >= 0) { nf_rj[why]++; return 0; }
     nf_in = true; nf_dirty = true; nf_ev = false; nf_sun = 0; nf_atm = 0;
+    bool ck = nf_mode() >= 2 && nf_gp(ent);
+    const NfMdl* md = ck ? nf_model(ent) : nullptr;
     uint32_t nw = 0;
     for (uint32_t pc = pc0; pc < end; pc += 4) {
         uint32_t w = psp_l32(pc), arg = w & 0xFFFFFF;
@@ -7948,7 +8034,7 @@ int psp_gpu_fig_body(uint32_t pc0, uint32_t stop, uint32_t* gbase, uint32_t* wor
         nw++;
         if (c == 0x2B) { tc_gen++; if (i_bone < 96) { m_bone[i_bone / 12][i_bone % 12] = f24(arg); i_bone++; } continue; }
         if (c == 0x2A) { tc_gen++; i_bone = arg & 0x7F; continue; }
-        if (c == 0x04) { nf_n[1]++; psp_gpu_prim_addr(pc); psp_gpu_cmd(c, arg); continue; }
+        if (c == 0x04) { nf_n[1]++; if (ck) nf_check(ent, md, arg); psp_gpu_prim_addr(pc); psp_gpu_cmd(c, arg); continue; }
         if (c == 0x10) *gbase = (arg << 8) & 0xFF000000;
         else if (c != 0x01 && c != 0x12 && c != 0xFF) nf_dirty = true;
         psp_gpu_cmd(c, arg);
@@ -7958,7 +8044,7 @@ int psp_gpu_fig_body(uint32_t pc0, uint32_t stop, uint32_t* gbase, uint32_t* wor
     *words = nw + 1;
     return 1;
 #else
-    (void)pc0; (void)stop; (void)gbase; (void)words;
+    (void)pc0; (void)stop; (void)gbase; (void)words; (void)ent;
     return 0;
 #endif
 }

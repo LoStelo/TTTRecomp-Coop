@@ -225,14 +225,14 @@ static void hud_check() {
 
 void psp_gpu_nop_pc(uint32_t pc);
 // fighter bodies (EBOOT_TTT 161) registered by the draw wrapper: their CALL is offered to the port first; cycles of the ones walked here
-int psp_gpu_fig_body(uint32_t pc, uint32_t stop, uint32_t* base, uint32_t* words);
+int psp_gpu_fig_body(uint32_t pc, uint32_t stop, uint32_t* base, uint32_t* words, uint32_t ent);
 void psp_gpu_fig_time(int native, uint64_t cyc);
-static uint32_t fb_a[16];
+static uint32_t fb_a[16], fb_e[16];
 static uint64_t fb_at[16];
 static int fb_i = 0, fb_sp = 0;
 static uint64_t fb_t0 = 0;
-void psp_ge_fig_body(uint32_t a) { a &= 0x0FFFFFFC; if (!a) return; fb_a[fb_i] = a; fb_at[fb_i] = lists; fb_i = (fb_i + 1) & 15; }
-static bool fb_find(uint32_t a) { for (int i = 0; i < 16; i++) if (fb_a[i] == a && lists - fb_at[i] <= 6) return true; return false; }
+void psp_ge_fig_body(uint32_t a, uint32_t ent) { a &= 0x0FFFFFFC; if (!a) return; for (auto& x : fb_a) if (x == a) x = 0; fb_a[fb_i] = a; fb_e[fb_i] = ent; fb_at[fb_i] = lists; fb_i = (fb_i + 1) & 15; }
+static int fb_find(uint32_t a) { for (int i = 0; i < 16; i++) if (fb_a[i] == a && lists - fb_at[i] <= 6) return i; return -1; }
 #if TTT_PERF
 // TTT_PICO_GE=1: the pico lines split the ge zone by command class
 static int ge_sub_on() { static int v = -1; if (v < 0) { const char* e = getenv("TTT_PICO_GE"); v = e && *e ? atoi(e) : 0; } return v; }
@@ -284,9 +284,10 @@ static void ge_advance() {
             if (L.sp == 1 && p > 0 && p <= 4 && p != split_cur) psp_gpu_cmd(0xFC, (uint32_t)split_skip[split_slot]);
             if (L.sp == 1 && p >= 0) split_set(p);
             if (split_dbg_lists > 0 && L.sp <= 2 && split_dbg_lines < 600) { split_dbg_lines++; printf("GE split: %*scall 0x%08X pasada %d\n", 2 * L.sp, "", L.pc, split_cur); }
-            if (pushed && !fb_sp && fb_find(L.pc)) {
+            int fk = pushed && !fb_sp ? fb_find(L.pc) : -1;
+            if (fk >= 0) {
                 uint32_t nw = 0; uint64_t t = perf_clock();
-                if (psp_gpu_fig_body(L.pc, L.stop, &L.base, &nw)) { L.pc = L.stack[--L.sp]; commands += nw; psp_gpu_fig_time(1, perf_clock() - t); continue; }
+                if (psp_gpu_fig_body(L.pc, L.stop, &L.base, &nw, fb_e[fk])) { L.pc = L.stack[--L.sp]; commands += nw; psp_gpu_fig_time(1, perf_clock() - t); continue; }
                 fb_sp = L.sp; fb_t0 = perf_clock();
             }
             continue;

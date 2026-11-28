@@ -10,8 +10,11 @@
 // port-side copy of the GL state the passes save and restore (a glGet stalls the driver thread)
 struct GlShadow { uint32_t en = 0; bool vpk = false; GLint vp[4] = {0, 0, 0, 0}; GLboolean cm[4] = {1, 1, 1, 1}; GLboolean dm = 1; GLuint sm = 0xFFFFFFFFu, prog = 0, vao = 0; GLenum at = 0x84C0, df = 0x0201; };
 static uint64_t gx_n[4]; static GLuint gx_fb_last = 0xFFFFFFFFu;   // target changes, repeated binds, clears, program changes
-static inline void gx_bfb(GLenum t, GLuint f) { if (f != gx_fb_last) { gx_n[0]++; gx_fb_last = f; } else gx_n[1]++; glBindFramebuffer(t, f); }
-static inline void gx_clr(GLbitfield m) { gx_n[2]++; glClear(m); }
+static void gq_seg(int tag);   // detail mode: GPU timestamps around each target change, clear, barrier and copy (tag 8 = the draws before it)
+static inline void gx_bfb(GLenum t, GLuint f) { if (f != gx_fb_last) { gx_n[0]++; gx_fb_last = f; gq_seg(8); glBindFramebuffer(t, f); gq_seg(9); return; } gx_n[1]++; glBindFramebuffer(t, f); }
+static inline void gx_clr(GLbitfield m) { gx_n[2]++; gq_seg(8); glClear(m); gq_seg(10); }
+static inline void gx_blit(GLint a, GLint b, GLint c, GLint d, GLint e, GLint f, GLint g, GLint h, GLbitfield m, GLenum fl) { gq_seg(8); glBlitFramebuffer(a, b, c, d, e, f, g, h, m, fl); gq_seg(12); }
+static inline void gx_copy(GLenum t, GLint l, GLint a, GLint b, GLint x, GLint y, GLsizei w, GLsizei h) { gq_seg(8); glCopyTexSubImage2D(t, l, a, b, x, y, w, h); gq_seg(12); }
 static thread_local GlShadow gls;
 static inline int gls_bit(GLenum c) { return c == GL_SCISSOR_TEST ? 1 : c == GL_DEPTH_TEST ? 2 : c == GL_BLEND ? 4 : c == GL_STENCIL_TEST ? 8 : c == GL_CULL_FACE ? 16 : 0; }
 static inline void gls_enable(GLenum c) { gls.en |= gls_bit(c); glEnable(c); }
@@ -222,8 +225,8 @@ struct GqSpan {   // GPU timeline of one GL flush (draws, uploads, clears, binds
     GqSpan() { if (!gq_samp || !gq_ready() || !gq_cnt) return; int s = gq_slot; if (gq_spn[s] >= 126) return; gq_cnt(gq_sp[s][gq_spn[s]++], 0x8E28); sl = s; }
     ~GqSpan() { if (sl >= 0 && sl == gq_slot) gq_cnt(gq_sp[sl][gq_spn[sl]++], 0x8E28); else if (sl >= 0 && gq_spn[sl] > 0) gq_spn[sl]--; }
 };
-static GLuint gq_sg[16][384]; static uint8_t gq_sgt[16][384]; static int gq_sgn[16]; static double gq_sgms[8]; static long gq_sgf = 0;   // GPU segments inside each flush
-static void gq_seg(int tag) { if (!gq_samp || !gq_ready() || !gq_cnt) return; int s = gq_slot; if (gq_sgn[s] >= 382) return; if (!gq_sg[s][0]) gq_gen(384, gq_sg[s]); gq_cnt(gq_sg[s][gq_sgn[s]], 0x8E28); gq_sgt[s][gq_sgn[s]++] = (uint8_t)tag; }
+static GLuint gq_sg[16][1024]; static uint8_t gq_sgt[16][1024]; static int gq_sgn[16]; static double gq_sgms[16]; static long gq_sgf = 0;   // GPU segments inside each flush
+static void gq_seg(int tag) { if (!gq_samp || !gq_ready() || !gq_cnt) return; int s = gq_slot; if (gq_sgn[s] >= 1022) return; if (!gq_sg[s][0]) gq_gen(1024, gq_sg[s]); gq_cnt(gq_sg[s][gq_sgn[s]], 0x8E28); gq_sgt[s][gq_sgn[s]++] = (uint8_t)tag; }
 struct GqSegFl { GqSegFl() { gq_seg(0); } ~GqSegFl() { gq_seg(5); } };
 struct GqZone {
     bool own = false;
@@ -237,6 +240,7 @@ struct GqZone {
 // glTextureBarrier: a full-screen pass that reads only its own pixel samples the target directly, no copy (TTT_TBAR=0 = always copy)
 typedef void(__stdcall* T_tbar)();
 static T_tbar gl_tbar_fn = nullptr; static int gl_tbar_ok = -1, gl_tbar_n = 0;
+static inline void gx_tbar() { gq_seg(8); gl_tbar_fn(); gq_seg(11); }
 static bool gl_tbar() {
     if (gl_tbar_ok < 0) {
         gl_tbar_ok = 0;
@@ -301,7 +305,7 @@ static void glr_resolve(DestGL* d, const int* box = nullptr) {
     glDisable(GL_SCISSOR_TEST);
     glBindFramebuffer(GL_READ_FRAMEBUFFER, d->mfbo);
     glBindFramebuffer(GL_DRAW_FRAMEBUFFER, d->fbo);
-    if (!box) glBlitFramebuffer(0, 0, d->w, d->mh, 0, 0, d->w, d->mh, GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT, GL_NEAREST);
+    if (!box) gx_blit(0, 0, d->w, d->mh, 0, 0, d->w, d->mh, GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT, GL_NEAREST);
     glBindFramebuffer(GL_FRAMEBUFFER, d->fbo);
     if (box) glViewport(box[0], box[1], box[2] - box[0], box[3] - box[1]);   // the fullscreen triangle covers only the box; texelFetch uses window coordinates
     else glViewport(0, 0, d->w, d->mh);
@@ -770,7 +774,7 @@ static GLuint glr_copy_fb(DestGL* d) {
     }
     int cw = d->w, ch = d->h, ke = scale_int();
     if (glr_copy_part() && d->w >= 480 * ke) { cw = std::min(cw, 480 * ke); ch = std::min(ch, 272 * ke); }   // the displayed part: rows below 272 are never shown
-    glCopyTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 0, 0, cw, ch);
+    gx_copy(GL_TEXTURE_2D, 0, 0, 0, 0, 0, cw, ch);
     if (d->mfbo) glBindFramebuffer(GL_READ_FRAMEBUFFER, glr_current ? dfbo(glr_current) : d->mfbo);
     glr_copies++;
     glr_copy_px += (long long)cw * ch;
@@ -791,7 +795,7 @@ static void glr_copy_box(DestGL* d, float x0, float y0, float x1, float y1) {
     }
     glActiveTexture((GL_TEXTURE0 + 7));
     glBindTexture(GL_TEXTURE_2D, glr_copy);
-    glCopyTexSubImage2D(GL_TEXTURE_2D, 0, ix0, iy0, ix0, iy0, ix1 - ix0, iy1 - iy0);
+    gx_copy(GL_TEXTURE_2D, 0, ix0, iy0, ix0, iy0, ix1 - ix0, iy1 - iy0);
     glActiveTexture(GL_TEXTURE0);
     if (d->mfbo) glBindFramebuffer(GL_READ_FRAMEBUFFER, glr_current ? dfbo(glr_current) : d->mfbo);
     glr_copies++;
@@ -1334,7 +1338,7 @@ static void glr_copy_rect(DestGL* d, int x, int y, int w, int h) {
     if (x + w > d->w) w = d->w - x;
     if (y + h > d->h) h = d->h - y;
     if (w <= 0 || h <= 0) return;
-    glCopyTexSubImage2D(GL_TEXTURE_2D, 0, x, y, x, y, w, h);
+    gx_copy(GL_TEXTURE_2D, 0, x, y, x, y, w, h);
     glr_copies++;
     glr_copy_px += (long long)w * h;
 }
@@ -1641,7 +1645,7 @@ static void glr_alpha_keep(bool save) {
         glr_resolve(d);
         glBindFramebuffer(GL_READ_FRAMEBUFFER, d->fbo);
         glBindFramebuffer(GL_DRAW_FRAMEBUFFER, ak_fbo);
-        glBlitFramebuffer(0, 0, d->w, d->h, 0, 0, d->w, d->h, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+        gx_blit(0, 0, d->w, d->h, 0, 0, d->w, d->h, GL_COLOR_BUFFER_BIT, GL_NEAREST);
         glBindFramebuffer(GL_FRAMEBUFFER, dfbo(d));
         glEnable(GL_SCISSOR_TEST);
         ak_saved = true;
@@ -1702,7 +1706,7 @@ static bool glr_view_copy(uint32_t dir, int width, int x0, int y0, int x1, int y
     else {
         glBindFramebuffer(GL_READ_FRAMEBUFFER, save ? d->fbo : glr_sv_fbo);
         glBindFramebuffer(GL_DRAW_FRAMEBUFFER, save ? glr_sv_fbo : d->fbo);
-        glBlitFramebuffer(x0, y0, x1, y1, x0, y0, x1, y1, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+        gx_blit(x0, y0, x1, y1, x0, y0, x1, y1, GL_COLOR_BUFFER_BIT, GL_NEAREST);
     }
     glBindFramebuffer(GL_FRAMEBUFFER, glr_current ? dfbo(glr_current) : 0);
     glEnable(GL_SCISSOR_TEST);
@@ -1757,7 +1761,7 @@ static void glr_m3d_copy(int k, int x0, int y0, int x1, int y1, bool cur = false
     glr_resolve(d);
     glBindFramebuffer(GL_READ_FRAMEBUFFER, d->fbo);
     glBindFramebuffer(GL_DRAW_FRAMEBUFFER, m3_fbo[k]);
-    glBlitFramebuffer(x0, y0, x1, y1, x0, y0, x1, y1, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+    gx_blit(x0, y0, x1, y1, x0, y0, x1, y1, GL_COLOR_BUFFER_BIT, GL_NEAREST);
     glBindFramebuffer(GL_FRAMEBUFFER, dfbo(glr_current ? glr_current : d));
     glEnable(GL_SCISSOR_TEST);
 }
@@ -1772,7 +1776,7 @@ static bool glr_m3d_paste(int k, int x0, int y0, int x1, int y1, bool pin = fals
     else {
         glBindFramebuffer(GL_READ_FRAMEBUFFER, m3_fbo[k]);
         glBindFramebuffer(GL_DRAW_FRAMEBUFFER, d->fbo);
-        glBlitFramebuffer(x0, y0, x1, y1, x0, y0, x1, y1, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+        gx_blit(x0, y0, x1, y1, x0, y0, x1, y1, GL_COLOR_BUFFER_BIT, GL_NEAREST);
     }
     glBindFramebuffer(GL_FRAMEBUFFER, dfbo(glr_current ? glr_current : d));
     glEnable(GL_SCISSOR_TEST);
@@ -1872,7 +1876,7 @@ static void wk_save(DestGL* d) {
     glr_resolve(d);
     glBindFramebuffer(GL_READ_FRAMEBUFFER, d->fbo);
     glBindFramebuffer(GL_DRAW_FRAMEBUFFER, wk_fbo);
-    glBlitFramebuffer(0, 0, d->w, d->h, 0, 0, d->w, d->h, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+    gx_blit(0, 0, d->w, d->h, 0, 0, d->w, d->h, GL_COLOR_BUFFER_BIT, GL_NEAREST);
     glBindFramebuffer(GL_FRAMEBUFFER, dfbo(d));
     if (sc) glEnable(GL_SCISSOR_TEST);
     wk_f = toon_fno;
@@ -2735,14 +2739,14 @@ static void atm_pass(DestGL* d, int w, int h) {
     glBindFramebuffer(GL_READ_FRAMEBUFFER, dfbo(d));
     glBindFramebuffer(GL_DRAW_FRAMEBUFFER, at_dfbo);
     { int bw = d->w, bh = sh, ke_ = scale_int(); if (glr_copy_part() && d->w >= 480 * ke_) { bw = std::min(bw, 480 * ke_); bh = std::min(bh, 272 * ke_); }   // the displayed part only
-      glBlitFramebuffer(0, 0, bw, bh, 0, 0, bw, bh, GL_DEPTH_BUFFER_BIT, GL_NEAREST); }
+      gx_blit(0, 0, bw, bh, 0, 0, bw, bh, GL_DEPTH_BUFFER_BIT, GL_NEAREST); }
     }
     apt_.cut(2);
     if (wenh && wk_put(d)) { static int kl = 0; if (kl < 2) { kl++; printf("agua: mascara del agua repuesta antes del pase (%dx%d)\n", d->w, d->h); } }
     glActiveTexture(GL_TEXTURE0 + 4);
     bool atb = conly && gl_tbar();
     GLuint src = atb ? d->tex : glr_copy_fb(d);
-    if (atb) gl_tbar_fn();
+    if (atb) gx_tbar();
     glBindTexture(GL_TEXTURE_2D, src);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
     glActiveTexture(GL_TEXTURE0 + 6); glBindTexture(GL_TEXTURE_2D, dd ? d->dtex : at_dtex);
@@ -2920,7 +2924,7 @@ static void atm_pass(DestGL* d, int w, int h) {
         if (ix1 <= ix0 || iy1 <= iy0) md3 = false; else glScissor(ix0, iy0, ix1 - ix0, iy1 - iy0);
         atb_n++; if (md3) atb_px += (double)(ix1 - ix0) * (iy1 - iy0);
     }
-    if (md3) { if (atb) gl_tbar_fn(); glDrawArrays(GL_TRIANGLES, 0, 3); if (atb) gl_tbar_fn(); }
+    if (md3) { if (atb) gx_tbar(); glDrawArrays(GL_TRIANGLES, 0, 3); if (atb) gx_tbar(); }
     if (wenh) { glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_TRUE); glUniform4f(at_u[5], 5, gx, fa, 0); glDrawArrays(GL_TRIANGLES, 0, 3); glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_FALSE); }
     if (wenh || sson) wse_frame(d, w, h, sfar);
     if (dd) glBindFramebuffer(GL_FRAMEBUFFER, dfbo(d));
@@ -2991,7 +2995,7 @@ static bool cdk_pass(DestGL* d, int w, int h) {
     dd_n[1]++;
     glBindFramebuffer(GL_READ_FRAMEBUFFER, dfbo(d)); glBindFramebuffer(GL_DRAW_FRAMEBUFFER, at_dfbo);
     { int bw = d->w, bh = sh, ke_ = scale_int(); if (glr_copy_part() && d->w >= 480 * ke_) { bw = std::min(bw, 480 * ke_); bh = std::min(bh, 272 * ke_); }   // the displayed part only
-      glBlitFramebuffer(0, 0, bw, bh, 0, 0, bw, bh, GL_DEPTH_BUFFER_BIT, GL_NEAREST); }
+      gx_blit(0, 0, bw, bh, 0, 0, bw, bh, GL_DEPTH_BUFFER_BIT, GL_NEAREST); }
     }
     bool tb = !d->mfbo && gl_tbar();
     glActiveTexture(GL_TEXTURE0 + 4); GLuint src = tb ? d->tex : glr_copy_fb(d); glBindTexture(GL_TEXTURE_2D, src);
@@ -3010,9 +3014,9 @@ static bool cdk_pass(DestGL* d, int w, int h) {
     glDisable(GL_DEPTH_TEST); glDepthMask(GL_FALSE); glDisable(GL_BLEND); glDisable(GL_STENCIL_TEST); glStencilMask(0);
     glEnable(GL_SCISSOR_TEST); glScissor(0, 0, w, h);
     glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_FALSE);
-    if (tb) { gl_tbar_fn(); gl_tbar_n++; }
+    if (tb) { gx_tbar(); gl_tbar_n++; }
     glDrawArrays(GL_TRIANGLES, 0, 3);
-    if (tb) gl_tbar_fn();
+    if (tb) gx_tbar();
     glActiveTexture(GL_TEXTURE0 + 9); glBindTexture(GL_TEXTURE_2D, (GLuint)b9);
     glActiveTexture(GL_TEXTURE0 + 6); glBindTexture(GL_TEXTURE_2D, (GLuint)b6);
     glActiveTexture(GL_TEXTURE0 + 4); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST); glBindTexture(GL_TEXTURE_2D, (GLuint)b4);
@@ -4085,7 +4089,7 @@ static void ol_pass(DestGL* d, DestGL* b) {
     dd_n[1]++;
     glBindFramebuffer(GL_READ_FRAMEBUFFER, d->fbo);
     glBindFramebuffer(GL_DRAW_FRAMEBUFFER, ol_dfbo);
-    glBlitFramebuffer(0, 0, d->w, d->h, 0, 0, d->w, d->h, GL_DEPTH_BUFFER_BIT, GL_NEAREST);
+    gx_blit(0, 0, d->w, d->h, 0, 0, d->w, d->h, GL_DEPTH_BUFFER_BIT, GL_NEAREST);
     }
     glBindFramebuffer(GL_FRAMEBUFFER, b->fbo);
     glActiveTexture(GL_TEXTURE0 + 6);
@@ -4167,7 +4171,7 @@ static void sm_scene_copy(DestGL* d) {
     glDisable(GL_SCISSOR_TEST);
     glBindFramebuffer(GL_READ_FRAMEBUFFER, d->fbo);
     glBindFramebuffer(GL_DRAW_FRAMEBUFFER, sm_scn_fbo);
-    glBlitFramebuffer(0, 0, w, h, 0, 0, w, h, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+    gx_blit(0, 0, w, h, 0, 0, w, h, GL_COLOR_BUFFER_BIT, GL_NEAREST);
     glBindFramebuffer(GL_FRAMEBUFFER, glr_current ? dfbo(glr_current) : 0);
     if (sc) glEnable(GL_SCISSOR_TEST);
     sm_scn_dst = (int)(d - glr_dest); sm_scn_f = toon_fno;
@@ -5215,7 +5219,7 @@ static void bk_grab(DestGL* d, int k) {
     glr_resolve(d);
     glBindFramebuffer(GL_READ_FRAMEBUFFER, d->fbo);
     glBindFramebuffer(GL_DRAW_FRAMEBUFFER, bk_fbo[k]);
-    glBlitFramebuffer(0, 0, d->w, d->h, 0, 0, d->w, d->h, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+    gx_blit(0, 0, d->w, d->h, 0, 0, d->w, d->h, GL_COLOR_BUFFER_BIT, GL_NEAREST);
     glBindFramebuffer(GL_FRAMEBUFFER, dfbo(d));
     if (sc) glEnable(GL_SCISSOR_TEST);
 }
@@ -5249,7 +5253,7 @@ static bool kk_begin(DestGL* d) {
     glDisable(GL_SCISSOR_TEST);
     glBindFramebuffer(GL_READ_FRAMEBUFFER, d->fbo);
     glBindFramebuffer(GL_DRAW_FRAMEBUFFER, kk_fbo);
-    glBlitFramebuffer(0, 0, d->w, d->h, 0, 0, d->w, d->h, GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT, GL_NEAREST);
+    gx_blit(0, 0, d->w, d->h, 0, 0, d->w, d->h, GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT, GL_NEAREST);
     glBindFramebuffer(GL_FRAMEBUFFER, kk_fbo);
     glViewport(0, 0, d->w, d->h);
     glDisable(GL_DEPTH_TEST); glDisable(GL_BLEND); glDisable(GL_STENCIL_TEST);
@@ -5764,7 +5768,7 @@ static void gq_frame() {
         }
         printf("gpu: delineado en caja %.1f pasadas por cuadro, %.1f a pantalla completa | borrados rapidos %.1f, omitidos alfa 0: %.2f Mpx por cuadro | pase final de efectos omitido %.2f, oscuridad sin copia %.2f, carga sola %.2f (%.2f Mpx) por cuadro\n", olb_n / grf, olb_full / grf, glr_clr_n / grf, glr_a0_px / 1e6 / grf, wat_skip_n / grf, gl_tbar_n / grf, atb_n / grf, atb_px / 1e6 / grf);
         printf("gpu: profundidad leida directa %.1f veces por cuadro, copiada %.1f\n", dd_n[0] / grf, dd_n[1] / grf); dd_n[0] = dd_n[1] = 0;
-        if (gq_sgf) { double f = (double)gq_sgf; printf("gpu: tramos de los vaciados ms por cuadro: subida de texturas %.2f, preparacion %.2f, subida de vertices %.2f, bucle de dibujos %.2f, pases finales %.2f | entre vaciados %.2f (%ld cuadros) | por cuadro: cambios de destino %.1f, repetidos %.1f, borrados %.1f, cambios de programa %.1f\n", gq_sgms[1] / f, gq_sgms[2] / f, gq_sgms[3] / f, gq_sgms[4] / f, gq_sgms[5] / f, gq_sgms[6] / f, gq_sgf, gx_n[0] / grf, gx_n[1] / grf, gx_n[2] / grf, gx_n[3] / grf); memset(gx_n, 0, sizeof gx_n); for (auto& x : gq_sgms) x = 0; gq_sgf = 0; }
+        if (gq_sgf) { double f = (double)gq_sgf; printf("gpu: tramos de los vaciados ms por cuadro: subida de texturas %.2f, preparacion %.2f, subida de vertices %.2f, bucle de dibujos %.2f, pases finales %.2f | entre vaciados %.2f (%ld cuadros) | por cuadro: cambios de destino %.1f, repetidos %.1f, borrados %.1f, cambios de programa %.1f | dentro de los tramos: dibujos %.2f, cambios de destino %.2f, borrados %.2f, barreras %.2f, copias %.2f\n", gq_sgms[1] / f, gq_sgms[2] / f, gq_sgms[3] / f, gq_sgms[4] / f, gq_sgms[5] / f, gq_sgms[6] / f, gq_sgf, gx_n[0] / grf, gx_n[1] / grf, gx_n[2] / grf, gx_n[3] / grf, gq_sgms[8] / f, gq_sgms[9] / f, gq_sgms[10] / f, gq_sgms[11] / f, gq_sgms[12] / f); memset(gx_n, 0, sizeof gx_n); for (auto& x : gq_sgms) x = 0; gq_sgf = 0; }
         olb_n = olb_full = 0; glr_clr_n = 0; glr_a0_px = 0; wat_skip_n = 0; gl_tbar_n = 0; atb_n = 0; atb_px = 0;
         gq_big_n = 0; for (auto& x : gq_px) x = 0; for (auto& x : gq_dn) x = 0;
         fflush(stdout); glr_lite_n = glr_draw_n = 0;

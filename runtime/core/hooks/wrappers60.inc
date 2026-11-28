@@ -867,7 +867,7 @@ static int cel_phase(int ty) {   // aura types with a permanent tint (TTT_CEL_PH
     char k[8]; snprintf(k, sizeof(k), ",%d,", ty);
     return ty && strstr(list, k) ? 1 : 0;
 }
-void psp_ge_fig_body(uint32_t a);
+void psp_ge_fig_body(uint32_t a, uint32_t ent);
 static int cel_b(uint32_t a) { FReg f; f.u = psp_l32(a); float v = f.f * 255.0f + 0.5f; return !(v > 0.0f) ? 0 : v > 255.0f ? 255 : (int)v; }
 static bool cel_wrap(Ctx& c, void (*orig)(Ctx&)) {
     int cv = cel_on();   // 0 off, 1/2 every fighter, 3/4 Mixed: still marked, the GPU applies it only to BT3 models (they carry normals)
@@ -893,7 +893,7 @@ static bool cel_wrap(Ctx& c, void (*orig)(Ctx&)) {
     c.r[5] = p + 12;
     orig(c);
     uint32_t e = c.r[2], bd = psp_l32(ent + 0x16C0);
-    if (bd > p && bd < e) psp_ge_fig_body(bd);   // the body sublist of this draw (EBOOT_TTT 161)
+    if (bd > p && bd < e) psp_ge_fig_body(bd, ent);   // the body sublist of this draw (EBOOT_TTT 161)
     if (e && e < 0x10000000u) { psp_s32(e, 0x00E40000u); c.r[2] = e + 4; }
     static int logs = 0; static uint32_t last[8];
     uint32_t key = (uint32_t)(r << 16 | g << 8 | b) ^ (uint32_t)((in > 128) << 24) ^ (uint32_t)(ty << 25);
