@@ -5561,6 +5561,15 @@ static void gv_report() {
                cp_vq[0] / d / 1e6, cp_vq[10] / d, cp_vq[1] / d / 1e6, cp_vq[2] / d / 1e6, cp_vq[3] / d / 1e6, cp_vq[4] / d / 1e6, cp_vq[5] / d / 1e6, cp_vq[6] / d / 1e6, cp_vq[7] / d / 1e6, cp_vq[8] / d / 1e6, cp_vq[11] / d, cp_vq[9] / d / 1e6);
         printf("cpu: dibujos GPU M ciclos por cuadro (%.1f dibujos, %.1f unidos, %.1f cambios de estado): cambio de estado %.2f, caja del borde %.2f, sumas de luchador %.2f, lote previo %.2f, copia pendiente %.2f, revision ligera %.2f, area %.2f, llamada de dibujo %.2f | marcas antes de subir %.2f%s\n",
                cp_gj[7] / d, cp_gj[8] / d, cp_gj[10] / d, cp_gj[9] / d / 1e6, cp_gj[0] / d / 1e6, cp_gj[1] / d / 1e6, cp_gj[6] / d / 1e6, cp_gj[2] / d / 1e6, cp_gj[3] / d / 1e6, cp_gj[4] / d / 1e6, cp_gj[5] / d / 1e6, cp_gj[11] / d / 1e6, gv_ag_on() ? ", sumas en hilos" : "");
+        {
+            static const char* gn[4] = {"luchadores", "mapa", "efectos 3D", "destinos chicos"};
+            std::string o = "cpu: cambios de estado 3D por cuadro (destino, recorte, mezcla, profundidad, estencil, alfa, funcion, textura | solo textura):";
+            char b[200];
+            for (int k = 0; k < 4; k++) { snprintf(b, sizeof b, " %s %.1f (%.1f %.1f %.1f %.1f %.1f %.1f %.1f %.1f | %.1f);", gn[k], cp_g3[k][8] / d, cp_g3[k][0] / d, cp_g3[k][1] / d, cp_g3[k][2] / d, cp_g3[k][3] / d, cp_g3[k][4] / d, cp_g3[k][5] / d, cp_g3[k][6] / d, cp_g3[k][7] / d, cp_g3[k][9] / d); o += b; }
+            snprintf(b, sizeof b, " residentes %.1f", cp_g3[4][8] / d); o += b;
+            printf("%s\n", o.c_str());
+            memset(cp_g3, 0, sizeof cp_g3);
+        }
         printf("cpu: prim fuera de gv_prim M ciclos por cuadro (%.0f prims, %.0f por GPU): cabecera %.2f, piel y puntos %.2f, partes del luchador %.2f, camara atm %.2f, sol cel %.2f, resto %.2f | gv_prim %.2f | comando 04 total %.2f\n",
                cp_pr[8] / d, cp_pr[7] / d, cp_pr[0] / d / 1e6, cp_pr[1] / d / 1e6, cp_pr[2] / d / 1e6, cp_pr[3] / d / 1e6, cp_pr[4] / d / 1e6, cp_pr[5] / d / 1e6, cp_pr[6] / d / 1e6, cp_op[4][0] / d / 1e6);
         printf("cpu: 2D al encolar M ciclos por cuadro: triangulos %.2f (%.0f, estado %.2f: reusado %.0f, armado %.0f, de destino %.0f) | sprites %.2f (%.0f) | prims 2D %.0f\n",

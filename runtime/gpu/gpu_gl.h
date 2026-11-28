@@ -4198,6 +4198,26 @@ static void lj_cmp(uint32_t a, uint32_t b) {   // probe: what differs between co
     if (other) cp_lj[7]++; else if (g[7]) cp_lj[6]++; else cp_lj[5]++;
 }
 
+static uint64_t cp_g3[5][10];   // probe: 3D state changes by class (fighter, map, effects, small target, resident), what differs, texture only
+static void g3_cmp(uint32_t a, uint32_t b, const Job& t, int mainw) {
+    if (a >= states.size() || b >= states.size()) return;
+    const TexState& x = states[a]; const TexState& y = states[b];
+    int k = y.f.width < mainw ? 3 : (t.fig || t.toon) ? 0 : y.zwrite ? 1 : 2;
+    bool g[8];
+    g[0] = x.f.dir != y.f.dir || x.f.width != y.f.width || x.f.fmt != y.f.fmt;
+    g[1] = x.sx0 != y.sx0 || x.sy0 != y.sy0 || x.sx1 != y.sx1 || x.sy1 != y.sy1;
+    g[2] = x.blend != y.blend || x.bmode != y.bmode || x.fixed_a != y.fixed_a || x.fixed_b != y.fixed_b;
+    g[3] = x.ztest != y.ztest || x.zwrite != y.zwrite || x.zfun != y.zfun;
+    g[4] = x.stest != y.stest || x.sfail != y.sfail || x.szfail != y.szfail || x.szpass != y.szpass || x.stst != y.stst || x.mrgb != y.mrgb || x.ma != y.ma || x.sbits != y.sbits || x.modo != y.modo || x.cleared != y.cleared;
+    g[5] = x.atest != y.atest || x.atst != y.atst;
+    g[6] = x.tf != y.tf || x.texture != y.texture;
+    g[7] = memcmp(&x.t, &y.t, sizeof(Tex)) != 0 || x.gltex != y.gltex || x.glpal != y.glpal || x.gltex_clut != y.gltex_clut;
+    bool other = false;
+    for (int i = 0; i < 8; i++) { if (g[i]) cp_g3[k][i]++; if (i < 7) other |= g[i]; }
+    cp_g3[k][8]++;
+    if (!other && g[7]) cp_g3[k][9]++;
+    if (t.gr >= 0) cp_g3[4][8]++;
+}
 static uint64_t glr_mt_rs[8];   // refusals: base, no texture, palette, not decoded, soft, other state, outline, sampling
 static int glr_mt_why(const TexState& e) { int cm = (e.clutf >> 8) & 0xFF; if (!e.texture || e.cleared || !e.gltex) return 1; if (e.gltex_clut) return 2; if (!e.chain) return 3; if (cm == 1 && e.t.fmt >= 4 && e.t.w == 64 && e.t.h == 64) return 4; return 0; }
 static bool glr_mt_ok(const TexState& e) { return glr_mt_why(e) == 0; }
@@ -4917,6 +4937,7 @@ static void glr_flush_queue() {
         if (t.st_tex != st_prev && glr_mt_try(st_prev, t.st_tex, t, mainw, battle)) st_prev = t.st_tex;
         if (t.st_tex != st_prev) {
             if (ljt_.t0) lj_cmp(st_prev, t.st_tex);
+            else if (cpe && t.d3) g3_cmp(st_prev, t.st_tex, t, mainw);
             uint64_t da[4]; memcpy(da, glr_db_acc, sizeof da);
             uint64_t cs0 = perf_clock();
             glr_draw_batch();
