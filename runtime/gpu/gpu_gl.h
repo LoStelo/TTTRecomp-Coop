@@ -151,8 +151,8 @@ static bool glr_dtex_on() { if (glr_dtex_var < 0) { const char* e = getenv("TTT_
 static inline bool ddirect(const DestGL* d) { return d->dtex && d->cfbo && !d->mfbo; }   // the passes read the target depth directly
 static long dd_n[2];   // depth blits skipped, done
 // GPU time per zone (GL_TIME_ELAPSED, read 3 frames later; optional functions): TTT_GPU_PROF=0 turns it off
-enum { GQ_DRAW, GQ_FX, GQ_CDK, GQ_OL, GQ_COPY, GQ_RES, GQ_FXAA, GQ_SM, GQ_VIEW, GQ_FIG, GQ_MAP, GQ_FX3, GQ_2D, GQ_ATM, GQ_N };
-static const char* GQ_NOM[GQ_N] = {"dibujos", "efectos de pantalla", "oscuridad de carga", "borde", "copias", "resolucion msaa", "fxaa", "suave", "vistas", "luchadores", "mapa", "efectos 3D", "2D", "atmosfera y carga"};
+enum { GQ_DRAW, GQ_FX, GQ_CDK, GQ_OL, GQ_COPY, GQ_RES, GQ_FXAA, GQ_SM, GQ_VIEW, GQ_FIG, GQ_MAP, GQ_FX3, GQ_2D, GQ_ATM, GQ_FIGR, GQ_FIGRC, GQ_FIGP, GQ_SMALL, GQ_N };
+static const char* GQ_NOM[GQ_N] = {"dibujos", "efectos de pantalla", "oscuridad de carga", "borde", "copias", "resolucion msaa", "fxaa", "suave", "vistas", "luchadores cel", "mapa", "efectos 3D", "2D", "atmosfera y carga", "luchadores residentes", "luchadores residentes cel", "luchadores", "destinos pequenos"};
 static int gq_cat = GQ_DRAW, gq_next = GQ_DRAW;   // category of the draws being batched (set per job in the flush loop)
 typedef void(__stdcall* T_gqGen)(GLsizei, GLuint*);
 typedef void(__stdcall* T_gqBegin)(GLenum, GLuint);
@@ -225,17 +225,17 @@ struct GqSpan {   // GPU timeline of one GL flush (draws, uploads, clears, binds
     GqSpan() { if (!gq_samp || !gq_ready() || !gq_cnt) return; int s = gq_slot; if (gq_spn[s] >= 126) return; gq_cnt(gq_sp[s][gq_spn[s]++], 0x8E28); sl = s; }
     ~GqSpan() { if (sl >= 0 && sl == gq_slot) gq_cnt(gq_sp[sl][gq_spn[sl]++], 0x8E28); else if (sl >= 0 && gq_spn[sl] > 0) gq_spn[sl]--; }
 };
-static GLuint gq_sg[16][1024]; static uint8_t gq_sgt[16][1024]; static int gq_sgn[16]; static double gq_sgms[16]; static long gq_sgf = 0;   // GPU segments inside each flush
-static void gq_seg(int tag) { if (!gq_samp || !gq_ready() || !gq_cnt) return; int s = gq_slot; if (gq_sgn[s] >= 1022) return; if (!gq_sg[s][0]) gq_gen(1024, gq_sg[s]); gq_cnt(gq_sg[s][gq_sgn[s]], 0x8E28); gq_sgt[s][gq_sgn[s]++] = (uint8_t)tag; }
+static GLuint gq_sg[16][2048]; static uint8_t gq_sgt[16][2048]; static int gq_sgn[16]; static double gq_sgms[64]; static long gq_sgc[64], gq_sglost = 0; static long gq_sgf = 0;   // GPU segments inside each flush
+static void gq_seg(int tag) { if (!gq_samp || !gq_ready() || !gq_cnt) return; int s = gq_slot; if (gq_sgn[s] >= 2046) { gq_sglost++; return; } if (!gq_sg[s][0]) gq_gen(2048, gq_sg[s]); gq_cnt(gq_sg[s][gq_sgn[s]], 0x8E28); gq_sgt[s][gq_sgn[s]++] = (uint8_t)tag; }
 struct GqSegFl { GqSegFl() { gq_seg(0); } ~GqSegFl() { gq_seg(5); } };
 struct GqZone {
-    bool own = false;
+    bool own = false; int zn = 0;
     explicit GqZone(int z) {
         if (gq_active >= 0 || !gq_samp || !gq_ready()) return;
         int s = gq_slot; if (gq_n[s] >= 768) return;
-        gq_z[s][gq_n[s]] = (uint8_t)z; gq_beg(0x88BF, gq_ids[s][gq_n[s]]); gq_active = gq_n[s]++; own = true;
+        gq_seg(16 + z); gq_z[s][gq_n[s]] = (uint8_t)z; gq_beg(0x88BF, gq_ids[s][gq_n[s]]); gq_active = gq_n[s]++; own = true; zn = z;
     }
-    ~GqZone() { if (own) { gq_endf(0x88BF); gq_active = -1; if (gq_flush()) glFlush(); } }   // flushed at once: a later flush would add the emulation time in between to the zone
+    ~GqZone() { if (own) { gq_endf(0x88BF); gq_seg(40 + zn); gq_active = -1; if (gq_flush()) glFlush(); } }   // flushed at once: a later flush would add the emulation time in between to the zone
 };
 // glTextureBarrier: a full-screen pass that reads only its own pixel samples the target directly, no copy (TTT_TBAR=0 = always copy)
 typedef void(__stdcall* T_tbar)();
@@ -1037,7 +1037,7 @@ static long glr_lite_n = 0, glr_draw_n = 0, glr_clr_n = 0; static double glr_a0_
 static int glr_clr_var = -1, glr_a0_var = -1;
 static bool glr_clr_on() { if (glr_clr_var < 0) { const char* e = getenv("TTT_GL_CLEAR"); glr_clr_var = e && *e ? atoi(e) : 1; } return glr_clr_var > 0; }   // clear-mode sprites covering the scissor become glClear
 static bool glr_a0_on() { if (glr_a0_var < 0) { const char* e = getenv("TTT_SKIP_A0"); glr_a0_var = e && *e ? atoi(e) : 1; } return glr_a0_var > 0; }   // alpha-blended 2D draws with alpha 0 everywhere are not drawn
-static double gq_px[16]; static long gq_dn[16];   // fragments (Mpx, before depth/alpha test) and draws per zone
+static double gq_px[GQ_N]; static long gq_dn[GQ_N];   // fragments (Mpx, before depth/alpha test) and draws per zone
 static uint32_t glr_st_tdir = 0; static int glr_st_tw = 0, glr_st_th = 0, glr_st_bl = 0;
 // 2D with several textures per draw (TTT_GL_MULTITEX): slot 0 = unit 0, slots 1..7 = units 24..30, slot per vertex in wpad
 static float glr_mt_slot = 0.0f; static int glr_mt_n = 0, glr_mt_max = -1; static GLuint glr_mt_tex[8]; static uint32_t glr_mt_key[8]; static uint64_t glr_mt_st[3];
@@ -4472,6 +4472,19 @@ static void gr_end() {
     gr_refok = false; gr_ref.clear(); gr_smp.clear(); gr_so.clear(); gr_sn.clear(); gr_ft.clear();
     if (gr_reset) { gr_reset = false; gr_mtop = 0; gr_st[6]++; gr_clear_draws(); }
 }
+static int glr_ef_var = -1; static size_t glr_ef_p = 0;   // TTT_GL_EARLY_FLUSH: hand the GL work to the GPU during the frame, not only at the present (0 = old path)
+static void glr_early_flush(size_t n) {
+    if (glr_ef_var < 0) { const char* e = getenv("TTT_GL_EARLY_FLUSH"); glr_ef_var = e && *e ? atoi(e) : 1; printf("gl: envio temprano a la GPU %s\n", glr_ef_var > 0 ? "activo" : "inactivo"); }
+    if (glr_ef_var <= 0) return;
+    glr_ef_p += n;
+    if (glr_ef_p >= 64) { glr_ef_p = 0; glFlush(); }
+}
+static inline int gq_cls(const Job& t, const TexState& e, int mainw, bool res) {
+    if (!t.d3 || t.cls == 1) return GQ_2D;
+    if (e.f.width < mainw) return GQ_SMALL;
+    if (t.fig || t.toon) return res ? (t.toon ? GQ_FIGRC : GQ_FIGR) : (t.toon ? GQ_FIG : GQ_FIGP);
+    return e.zwrite ? GQ_MAP : GQ_FX3;
+}
 static void glr_flush_queue() {
     GqSpan gqs_;
     GqSegFl gqf_;
@@ -4870,7 +4883,7 @@ static void glr_flush_queue() {
         float scene3d = (t.d3 && e.f.width >= 480 * scale_int()) ? 1.0f : 0.0f;   // map/scene draw on the main target (lightning flash)
         bool kmap = mon && scene3d > 0 && !t.toon && !t.cls && t.vh == mvh && !(e.blend && ((e.bmode >> 4) & 15) == 10);
         bool kdk = scene3d > 0 && !t.toon && !t.cls && !(e.blend && ((e.bmode >> 4) & 15) == 10);   // scenery for the charge darkening (additive effects and auras stay bright)
-        gq_next = t.toon ? GQ_FIG : (!t.d3 || t.cls == 1) ? GQ_2D : e.zwrite ? GQ_MAP : GQ_FX3;
+        gq_next = gq_cls(t, e, mainw, false);
         auto olbj = [&](const Job& t) {   // outline box: every draw of an outlined layer, merged GPU jobs included
         if (olb_on() && t.d3 && t.cls != 1 && !e.cleared && e.f.width >= mainw && (t.fig || (e.stest && (ol_ids[((e.stst >> 8) & 0x7F) >> 4] >> (((e.stst >> 8) & 0x7F) & 15)) & 1))) {
             float bw = (float)e.f.width, bh = (float)(512 * scale_int());
@@ -5027,7 +5040,7 @@ static void glr_flush_queue() {
             else glr_pend_copy(gv_vtx.data(), gv_idx.data() + ib, ni);
             fl_cp += perf_clock() - dc0;
             if (cpe) cg[4] = perf_clock();
-            gq_cat = gq_next;
+            gq_cat = gq_cls(t, e, mainw, hgr);
             GqZone gqz_(gq_cat);
             bool lite = glr_st_lite && glr_lite_on() && !hgr && glr_vtx_plain(gv_vtx.data() + t.x0, (size_t)(queue[i].x0 + queue[i].x1 - t.x0));
             if (cpe) cg[5] = perf_clock();
@@ -5197,6 +5210,7 @@ static void glr_flush_queue() {
     gv_vtx.clear(); gv_idx.clear(); gv_x.clear(); gv_agv.clear();
     gr_end();
     gv_tn_fit();
+    glr_early_flush(queue.size());
 }
 
 // bars behind the fighters: screen before (0) and after (1) the bars' packet, and before the screen effects (2); after the effects the
@@ -5697,7 +5711,7 @@ std::string psp_gpu_bm(bool reset) {
     for (double x : bm_gq_ms) t += x;
     snprintf(b, sizeof b, "gpu_n=%ld\ngpu_ms=%.2f\ngpu_worst=%.1f\n", bm_gq_n, t / bm_gq_n, bm_gq_worst); o += b;
     if (bm_ts_n) { snprintf(b, sizeof b, "gpu_ts=%.2f\ngpu_ts_worst=%.1f\ngpu_ts_n=%ld\n", bm_ts_ms / bm_ts_n, bm_ts_worst, bm_ts_n); o += b; }
-    if (bm_sp_n) { double dz = 0; for (int z : {GQ_DRAW, GQ_FIG, GQ_MAP, GQ_FX3, GQ_2D}) dz += bm_gq_ms[z]; snprintf(b, sizeof b, "gpu_sp=%.2f\ngpu_sp_draw=%.2f\n", bm_sp_ms / bm_sp_n, bm_gq_n ? dz / bm_gq_n : 0.0); o += b; }
+    if (bm_sp_n) { double dz = 0; for (int z : {GQ_DRAW, GQ_FIG, GQ_MAP, GQ_FX3, GQ_2D, GQ_FIGR, GQ_FIGRC, GQ_FIGP, GQ_SMALL}) dz += bm_gq_ms[z]; snprintf(b, sizeof b, "gpu_sp=%.2f\ngpu_sp_draw=%.2f\n", bm_sp_ms / bm_sp_n, bm_gq_n ? dz / bm_gq_n : 0.0); o += b; }
     double pr = psp_window_present_gpu(false); if (pr >= 0) { snprintf(b, sizeof b, "gpu_pres=%.2f\n", pr); o += b; }
     for (int z = 0; z < GQ_N; z++) if (bm_gq_ms[z] > 0) { snprintf(b, sizeof b, "gpu_z=%s|%.2f\n", GQ_NOM[z], bm_gq_ms[z] / bm_gq_n); o += b; }
     return o;
@@ -5740,7 +5754,7 @@ static void gq_frame() {
         GLint av = 0; gq_getiv(gq_sg[s][gq_sgn[s] - 1], 0x8867, &av);
         if (av) {
             unsigned long long p = 0;
-            for (int i = 0; i < gq_sgn[s]; i++) { unsigned long long t = 0; gq_get64(gq_sg[s][i], 0x8866, &t); if (i && t > p) gq_sgms[gq_sgt[s][i] ? gq_sgt[s][i] : 6] += (t - p) / 1e6; p = t; }
+            for (int i = 0; i < gq_sgn[s]; i++) { unsigned long long t = 0; gq_get64(gq_sg[s][i], 0x8866, &t); if (i && t > p) gq_sgms[gq_sgt[s][i] ? gq_sgt[s][i] : 6] += (t - p) / 1e6; if (i) gq_sgc[gq_sgt[s][i]]++; p = t; }
             gq_sgf++;
         }
     }
@@ -5768,7 +5782,11 @@ static void gq_frame() {
         }
         printf("gpu: delineado en caja %.1f pasadas por cuadro, %.1f a pantalla completa | borrados rapidos %.1f, omitidos alfa 0: %.2f Mpx por cuadro | pase final de efectos omitido %.2f, oscuridad sin copia %.2f, carga sola %.2f (%.2f Mpx) por cuadro\n", olb_n / grf, olb_full / grf, glr_clr_n / grf, glr_a0_px / 1e6 / grf, wat_skip_n / grf, gl_tbar_n / grf, atb_n / grf, atb_px / 1e6 / grf);
         printf("gpu: profundidad leida directa %.1f veces por cuadro, copiada %.1f\n", dd_n[0] / grf, dd_n[1] / grf); dd_n[0] = dd_n[1] = 0;
-        if (gq_sgf) { double f = (double)gq_sgf; printf("gpu: tramos de los vaciados ms por cuadro: subida de texturas %.2f, preparacion %.2f, subida de vertices %.2f, bucle de dibujos %.2f, pases finales %.2f | entre vaciados %.2f (%ld cuadros) | por cuadro: cambios de destino %.1f, repetidos %.1f, borrados %.1f, cambios de programa %.1f | dentro de los tramos: dibujos %.2f, cambios de destino %.2f, borrados %.2f, barreras %.2f, copias %.2f\n", gq_sgms[1] / f, gq_sgms[2] / f, gq_sgms[3] / f, gq_sgms[4] / f, gq_sgms[5] / f, gq_sgms[6] / f, gq_sgf, gx_n[0] / grf, gx_n[1] / grf, gx_n[2] / grf, gx_n[3] / grf, gq_sgms[8] / f, gq_sgms[9] / f, gq_sgms[10] / f, gq_sgms[11] / f, gq_sgms[12] / f); memset(gx_n, 0, sizeof gx_n); for (auto& x : gq_sgms) x = 0; gq_sgf = 0; }
+        if (gq_sgf) { double f = (double)gq_sgf; printf("gpu: tramos de los vaciados ms por cuadro: subida de texturas %.2f, preparacion %.2f, subida de vertices %.2f, bucle de dibujos %.2f, pases finales %.2f | entre vaciados %.2f (%ld cuadros) | por cuadro: cambios de destino %.1f, repetidos %.1f, borrados %.1f, cambios de programa %.1f | dentro de los tramos: dibujos %.2f, cambios de destino %.2f, borrados %.2f, barreras %.2f, copias %.2f\n", gq_sgms[1] / f, gq_sgms[2] / f, gq_sgms[3] / f, gq_sgms[4] / f, gq_sgms[5] / f, gq_sgms[6] / f, gq_sgf, gx_n[0] / grf, gx_n[1] / grf, gx_n[2] / grf, gx_n[3] / grf, gq_sgms[8] / f, gq_sgms[9] / f, gq_sgms[10] / f, gq_sgms[11] / f, gq_sgms[12] / f); double zb = 0, zg = 0; for (int z = 0; z < GQ_N; z++) { zb += gq_sgms[40 + z]; zg += gq_sgms[16 + z]; }
+            printf("gpu: por clase (marcas de tiempo) ms por cuadro: dentro de zonas %.2f, huecos antes de zonas %.2f, marcas perdidas %ld |", zb / f, zg / f, gq_sglost);
+            for (int z = 0; z < GQ_N; z++) if (gq_sgc[40 + z]) printf(" %s %.2f (%.1f dibujos, hueco antes %.2f)", GQ_NOM[z], gq_sgms[40 + z] / f, gq_sgc[40 + z] / f, gq_sgms[16 + z] / f);
+            printf("\n");
+            memset(gx_n, 0, sizeof gx_n); for (auto& x : gq_sgms) x = 0; for (auto& x : gq_sgc) x = 0; gq_sgf = 0; gq_sglost = 0; }
         olb_n = olb_full = 0; glr_clr_n = 0; glr_a0_px = 0; wat_skip_n = 0; gl_tbar_n = 0; atb_n = 0; atb_px = 0;
         gq_big_n = 0; for (auto& x : gq_px) x = 0; for (auto& x : gq_dn) x = 0;
         fflush(stdout); glr_lite_n = glr_draw_n = 0;
