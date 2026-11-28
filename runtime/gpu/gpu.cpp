@@ -6560,7 +6560,8 @@ static void surf_draw(const LyBlk& b, uint32_t scr, uint32_t scr_end) {
         memcpy(psp_p(o), tmp, 72);
         at[r] = o;
     }
-    psp_gpu_flush_by(PC_VDEST, __LINE__);
+    static int sfl = -1; if (sfl < 0) { const char* e = getenv("TTT_SURF_FLUSH"); sfl = e && *e ? atoi(e) : 0; printf("agua: superficies BT3 %s\n", sfl ? "con vaciados propios" : "en el vaciado del cuadro"); }   // TTT_SURF_FLUSH=1: old path, two GL flushes per frame
+    if (sfl) psp_gpu_flush_by(PC_VDEST, __LINE__);
     static GeKeep keep;
     keep.save();
     ly_map.load();
@@ -6591,7 +6592,7 @@ static void surf_draw(const LyBlk& b, uint32_t scr, uint32_t scr_end) {
     }
     flush_run();
     ptcl_upto(0x7FFFFFFF);
-    psp_gpu_flush_by(PC_VDEST, __LINE__);
+    if (sfl) psp_gpu_flush_by(PC_VDEST, __LINE__);
     keep.load();
     static int logs = 0;
     if (logs < 3) { logs++; printf("agua: superficies BT3 dibujadas, %d triangulos de %u, camara (%.0f, %.0f, %.0f)\n", drawn, total, cam[0], cam[1], cam[2]); }

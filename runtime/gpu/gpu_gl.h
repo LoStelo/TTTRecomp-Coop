@@ -164,7 +164,7 @@ static T_gqCounter gq_cnt = nullptr; static GLuint gq_sp[16][128]; static int gq
 static T_gqGen gq_gen = nullptr; static T_gqBegin gq_beg = nullptr; static T_gqEnd gq_endf = nullptr; static T_gqGetiv gq_getiv = nullptr; static T_gqGet64 gq_get64 = nullptr;
 static int gq_ok = -1, gq_slot = 0, gq_active = -1;
 static int gq_every = -1; static bool gq_samp = true; static long gq_rf = 0, gq_rf0 = 0;   // GPU timing in 1 frame of TTT_GPU_PROF_N (4): queries and areas cost CPU in the driver
-static GLuint gq_ids[16][768]; static uint8_t gq_z[16][768]; static int gq_n[16]; static uint8_t gq_ab[16];
+static GLuint gq_ids[16][768]; static uint8_t gq_z[16][768]; static int16_t gq_zb[16][768]; static int gq_n[16]; static uint8_t gq_ab[16];
 static double gq_ms[GQ_N], gq_max = 0; static long gq_frames = 0, gq_lost = 0; static long long gq_cp0 = 0, gq_px0 = 0;
 static std::thread::id gq_tid; static bool gq_tid_set = false;   // queries belong to one GL context: the one that presents (gq_frame)
 static bool gq_ready() {
@@ -233,7 +233,7 @@ struct GqZone {
     explicit GqZone(int z) {
         if (gq_active >= 0 || !gq_samp || !gq_ready()) return;
         int s = gq_slot; if (gq_n[s] >= 768) return;
-        gq_seg(16 + z); gq_z[s][gq_n[s]] = (uint8_t)z; gq_beg(0x88BF, gq_ids[s][gq_n[s]]); gq_active = gq_n[s]++; own = true; zn = z;
+        gq_seg(16 + z); gq_z[s][gq_n[s]] = (uint8_t)z; gq_zb[s][gq_n[s]] = -1; gq_beg(0x88BF, gq_ids[s][gq_n[s]]); gq_active = gq_n[s]++; own = true; zn = z;
     }
     ~GqZone() { if (own) { gq_endf(0x88BF); gq_seg(40 + zn); gq_active = -1; if (gq_flush()) glFlush(); } }   // flushed at once: a later flush would add the emulation time in between to the zone
 };
@@ -1042,7 +1042,7 @@ static uint32_t glr_st_tdir = 0; static int glr_st_tw = 0, glr_st_th = 0, glr_st
 // 2D with several textures per draw (TTT_GL_MULTITEX): slot 0 = unit 0, slots 1..7 = units 24..30, slot per vertex in wpad
 static float glr_mt_slot = 0.0f; static int glr_mt_n = 0, glr_mt_max = -1; static GLuint glr_mt_tex[8]; static uint32_t glr_mt_key[8]; static uint64_t glr_mt_st[3];
 static int glr_mt_on() { static int v = -1; if (v < 0) { const char* e = getenv("TTT_GL_MULTITEX"); v = e && *e ? atoi(e) : 1; } return v; }
-struct BigDraw { uint32_t dir; int w, h, bl; double px; long n; };
+struct BigDraw { uint32_t dir; int w, h, bl; double px; long n; double ms; long nl; };
 static BigDraw gq_big[64]; static int gq_big_n = 0;
 static int glr_lite_var = -1;
 static bool glr_lite_on() {
@@ -1071,8 +1071,10 @@ static void gq_area(int cat, const VtxGL* v, const uint32_t* idx, size_t n) {
     }
     gq_px[cat] += a; gq_dn[cat]++;
     if (cat != GQ_2D) return;
-    for (int i = 0; i < gq_big_n; i++) if (gq_big[i].dir == glr_st_tdir && gq_big[i].w == glr_st_tw && gq_big[i].h == glr_st_th && gq_big[i].bl == glr_st_bl) { gq_big[i].px += a; gq_big[i].n++; return; }
-    if (gq_big_n < 64) gq_big[gq_big_n++] = {glr_st_tdir, glr_st_tw, glr_st_th, glr_st_bl, a, 1};
+    int bi = -1; bool lt = glr_lite && gls.prog == glr_lite;
+    for (int i = 0; i < gq_big_n; i++) if (gq_big[i].dir == glr_st_tdir && gq_big[i].w == glr_st_tw && gq_big[i].h == glr_st_th && gq_big[i].bl == glr_st_bl) { gq_big[i].px += a; gq_big[i].n++; gq_big[i].nl += lt; bi = i; break; }
+    if (bi < 0 && gq_big_n < 64) { bi = gq_big_n; gq_big[gq_big_n++] = {glr_st_tdir, glr_st_tw, glr_st_th, glr_st_bl, a, 1, 0.0, (long)lt}; }
+    if (bi >= 0 && gq_active >= 0) gq_zb[gq_slot][gq_active] = (int16_t)bi;
 }
 static bool glr_vtx_plain(const VtxGL* v, size_t n) {
     for (size_t i = 0; i < n; i++) {
@@ -5783,7 +5785,7 @@ static void gq_frame() {
         else {
             double t = 0;
             double ta = 0;
-            for (int i = 0; i < gq_n[s]; i++) { unsigned long long ns = 0; gq_get64(gq_ids[s][i], 0x8866, &ns); gq_ms[gq_z[s][i]] += ns / 1e6; bm_gq_ms[gq_z[s][i]] += ns / 1e6; t += ns / 1e6; if (gq_z[s][i] == GQ_ATM) ta += ns / 1e6; }
+            for (int i = 0; i < gq_n[s]; i++) { unsigned long long ns = 0; gq_get64(gq_ids[s][i], 0x8866, &ns); gq_ms[gq_z[s][i]] += ns / 1e6; bm_gq_ms[gq_z[s][i]] += ns / 1e6; if (gq_zb[s][i] >= 0 && gq_zb[s][i] < gq_big_n) gq_big[gq_zb[s][i]].ms += ns / 1e6; t += ns / 1e6; if (gq_z[s][i] == GQ_ATM) ta += ns / 1e6; }
             if (ta > 0) { atab_ms[gq_ab[s]] += ta; atab_n[gq_ab[s]]++; }
             gq_max = std::max(gq_max, t); gq_frames++;
             bm_gq_worst = std::max(bm_gq_worst, t); bm_gq_n++;
@@ -5818,9 +5820,9 @@ static void gq_frame() {
         static int bigl = 0;
         if (bigl < 20 && gq_big_n) {
             bigl++;
-            std::sort(gq_big, gq_big + gq_big_n, [](const BigDraw& a, const BigDraw& b) { return a.px > b.px; });
+            std::sort(gq_big, gq_big + gq_big_n, [](const BigDraw& a, const BigDraw& b) { return a.ms > b.ms; });
             printf("gpu: 2D grandes por cuadro:");
-            for (int i = 0; i < gq_big_n && i < 6; i++) printf(" | tex 0x%08X %dx%d mezcla %d: %.2f Mpx en %.1f dibujos", gq_big[i].dir, gq_big[i].w, gq_big[i].h, gq_big[i].bl, gq_big[i].px / 1e6 / gq_frames, gq_big[i].n / (double)gq_frames);
+            for (int i = 0; i < gq_big_n && i < 12; i++) printf(" | tex 0x%08X %dx%d mezcla %d: %.3f ms, %.3f Mpx en %.1f dibujos (%.1f ligeros)", gq_big[i].dir, gq_big[i].w, gq_big[i].h, gq_big[i].bl, gq_big[i].ms / gq_frames, gq_big[i].px / 1e6 / gq_frames, gq_big[i].n / (double)gq_frames, gq_big[i].nl / (double)gq_frames);
             printf("\n");
         }
         printf("gpu: delineado en caja %.1f pasadas por cuadro, %.1f a pantalla completa | borrados rapidos %.1f, omitidos alfa 0: %.2f Mpx por cuadro | pase final de efectos omitido %.2f, oscuridad sin copia %.2f, carga sola %.2f (%.2f Mpx) por cuadro\n", olb_n / grf, olb_full / grf, glr_clr_n / grf, glr_a0_px / 1e6 / grf, wat_skip_n / grf, gl_tbar_n / grf, atb_n / grf, atb_px / 1e6 / grf);
