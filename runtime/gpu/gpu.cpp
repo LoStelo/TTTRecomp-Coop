@@ -4597,7 +4597,7 @@ static void prepare_tex_state_gv(TexState& e, bool texture) {
 // native fighter bodies (TTT_NATIVE_FIGHTERS): the body sublist is walked by the port, the texture state is computed once per state run
 static bool nf_in = false, nf_dirty = true, nf_ev = false;
 static bool nf_grp = false, nf_grp_ok = false, nf_grp_hit = false;   // native body: this PRIM opens a run of submeshes drawn as one resident group
-static uint64_t nf_g[8];
+static uint64_t nf_g[16];
 static int nf_sun = 0;
 static float nf_lv[3];
 static uint64_t nf_atm = 0, nf_ck = 0;
@@ -7984,7 +7984,7 @@ static void nf_check(uint32_t ent, const NfMdl* M, uint32_t arg) {   // the prim
 #ifdef _WIN32
 // native groups: every PRIM of a state run (no state word between them) drawn as ONE resident draw; vertices keep global bone
 // matrix ids (submesh bone j -> matrices 2 id, 2 id + 1) and the shader reads the fighter's bone table once per body
-struct NfRun { const NfMdl* M = nullptr; uint32_t ent = 0; std::vector<int> sub; std::vector<uint8_t> ty; };
+struct NfRun { const NfMdl* M = nullptr; uint32_t ent = 0; std::vector<int> sub; std::vector<uint8_t> ty; std::vector<int16_t> sl; };   // sl: per submesh the 8 GE slots as global matrix ids (slots it does not load keep the previous ones)
 static NfRun nf_run;
 static std::vector<float> nf_bt;
 static uint32_t nf_bt_ent = 0, nf_bt_gen = 0, nf_bt_off = 0;
@@ -8005,8 +8005,8 @@ static bool gr_grp_build(GrGrp& g, const NfMdl& M) {
     uint32_t nu = 0;
     for (int k : sub) nu += M.sub[(size_t)k].n;
     int nm = 2 * (M.maxid + 1);
-    if (!nu || nm <= 0 || nm > 1024) return false;
-    if (gr_mtop + nu > gr_mcap) { gr_reset = true; return false; }
+    if (!nu || nm <= 0 || nm > 1024) { nf_g[14]++; return false; }
+    if (gr_mtop + nu > gr_mcap) { gr_reset = true; nf_g[13]++; return false; }
     static std::vector<int> map; map.assign((size_t)nm, -1);
     g.idx.clear(); g.id.clear(); g.bb.clear(); g.bc.clear();
     size_t off = gr_mstage.size();
@@ -8015,7 +8015,7 @@ static bool gr_grp_build(GrGrp& g, const NfMdl& M) {
     for (size_t r = 0; r < sub.size(); r++) {
         const NfSub& b = M.sub[(size_t)sub[r]];
         Fmt fm = format(b.vt & 0xFFFFFF);
-        if (!fm.wt || !fm.pos || fm.idx || fm.through) { gr_mstage.resize(off); return false; }
+        if (!fm.wt || !fm.pos || fm.idx || fm.through) { nf_g[15]++; gr_mstage.resize(off); return false; }
         int tp = fm.pos == 3 ? 4 : fm.pos, tn = fm.nrm == 3 ? 4 : fm.nrm, tw = fm.wt == 3 ? 4 : fm.wt;
         uint32_t j0 = j;
         for (uint32_t i = 0; i < b.n; i++, j++) {
@@ -8034,9 +8034,9 @@ static bool gr_grp_build(GrGrp& g, const NfMdl& M) {
                 float w = s < fm.nw ? read_weight(d + fm.o_wt + s * tw, fm.wt) : 0.0f;
                 o[8 + s] = w;
                 if (w == 0.0f) continue;
-                int bj = s >> 1;
-                if (bj >= b.nb || b.bone[bj] == 0xFF) { nf_g[6]++; gr_mstage.resize(off); return false; }
-                int gid = b.bone[bj] * 2 + (s & 1); ids[s] = gid;
+                int gid = nf_run.sl[8 * r + (size_t)s];
+                if (gid < 0 || gid >= nm) { nf_g[6]++; gr_mstage.resize(off); return false; }
+                ids[s] = gid;
                 int& q = map[(size_t)gid];
                 if (q < 0) { q = (int)g.id.size(); g.id.push_back((uint16_t)gid); g.bc.push_back(0.0f); for (int c = 0; c < 3; c++) g.bb.push_back(1e30f); for (int c = 0; c < 3; c++) g.bb.push_back(-1e30f); }
                 float* bx = g.bb.data() + 6 * (size_t)q; g.bc[(size_t)q] += 1.0f;
@@ -8076,29 +8076,30 @@ static bool nf_bones() {   // the fighter's bone table as the body sends it: two
 static bool gr_try_grp(TexState& e, float sw, float sh, float tw, float th, bool tf_) {
     nf_grp_hit = true;
     const NfMdl* Mp = nf_run.M;
-    if (!Mp || surf_now || (R[0xC0] & 3) == 2 || gr_ok == 0 || !gr_gl() || gr_np >= gr_pcap) { nf_g[2]++; return false; }
+    if (!Mp || surf_now || (R[0xC0] & 3) == 2 || gr_ok == 0 || !gr_gl() || gr_np >= gr_pcap) { nf_g[8]++; return false; }
     if (!gr_np) gr_cnow = gr_chk_var > 0 && gr_cn < 6 && sc_frame >= gr_cnext;
-    if (gr_cnow) { nf_g[2]++; return false; }
+    if (gr_cnow) { nf_g[9]++; return false; }
     uint64_t t0 = perf_clock();
     const NfMdl& M = *Mp;
     uint64_t key = (uint64_t)M.sig * 0x9E3779B97F4A7C15ull ^ psp_l32(nf_run.ent + 0x14);
     for (int k : nf_run.sub) key = (key ^ (uint64_t)k) * 0x100000001B3ull;
     for (uint8_t t : nf_run.ty) key = (key ^ t) * 0x100000001B3ull;
+    for (int16_t t : nf_run.sl) key = (key ^ (uint16_t)t) * 0x100000001B3ull;
     uint32_t fr = (uint32_t)sc_frame;
     auto it = gr_grps.find(key);
     GrGrp* g = it != gr_grps.end() ? &it->second : nullptr;
-    if (g && g->bad) { nf_g[2]++; return false; }
+    if (g && g->bad) { nf_g[10]++; return false; }
     if (!g) {
         GrGrp ng;
-        if (!gr_grp_build(ng, M)) { if (!gr_reset) { ng.bad = true; gr_grps.emplace(key, std::move(ng)); } nf_g[2]++; return false; }
+        if (!gr_grp_build(ng, M)) { if (!gr_reset) { ng.bad = true; gr_grps.emplace(key, std::move(ng)); } nf_g[11]++; return false; }
         ng.h = nf_grp_sig(M, nf_run.sub); ng.last = fr;
         g = &gr_grps.emplace(key, std::move(ng)).first->second;
     } else if (g->last != fr) {
         uint64_t h = nf_grp_sig(M, nf_run.sub);
-        if (h != g->h) { gr_st[4]++; if (!gr_grp_build(*g, M)) { if (!gr_reset) g->bad = true; nf_g[2]++; return false; } g->h = h; }
+        if (h != g->h) { gr_st[4]++; if (!gr_grp_build(*g, M)) { if (!gr_reset) g->bad = true; nf_g[11]++; return false; } g->h = h; }
         g->last = fr;
     }
-    if (!nf_bones()) { nf_g[2]++; return false; }
+    if (!nf_bones()) { nf_g[12]++; return false; }
     if (nf_bt_gen != gr_gen) { nf_bt_off = (uint32_t)(gr_bt.size() / 4); gr_bt.insert(gr_bt.end(), nf_bt.begin(), nf_bt.end()); nf_bt_gen = gr_gen; }
     size_t ni = g->idx.size();
     if (gv_idx.size() + ni > gv_idx.capacity()) { if (gv_dqn) gv_defer_run(); gv_idx.reserve(gv_idx.capacity() * 2 + ni); gv_tn_fit(); }
@@ -8213,8 +8214,10 @@ static void nf_report() {
     }
     if (f0 && nf_grp_var > 0) {
         double f = (double)(sc_frame - f0);
-        printf("nativo: grupos por cuadro %.1f (%.0f primitivas, %.3f M ciclos) | sin grupo: rechazados %.1f, cel u otra ruta %.1f, tramos de 1 %.1f, pesos fuera de los huesos %.1f, motivos de rechazo %.1f\n",
-               nf_g[0] / f, nf_g[1] / f, nf_g[4] / f / 1e6, nf_g[3] / f, nf_g[5] / f, nf_g[7] / f, nf_g[6] / f, nf_g[2] / f);
+        printf("nativo: grupos por cuadro %.1f (%.0f primitivas, %.3f M ciclos) | sin grupo: rechazados %.1f, cel u otra ruta %.1f, tramos de 1 %.1f, pesos fuera de los huesos %.1f\n",
+               nf_g[0] / f, nf_g[1] / f, nf_g[4] / f / 1e6, nf_g[3] / f, nf_g[5] / f, nf_g[7] / f, nf_g[6] / f);
+        printf("nativo: motivos de grupo: estado %.1f, verificacion %.1f, ya rechazado %.1f, construccion %.1f (formato %.1f, huesos %.1f, almacen lleno %.1f), tabla de huesos %.1f\n",
+               nf_g[8] / f, nf_g[9] / f, nf_g[10] / f, nf_g[11] / f, nf_g[15] / f, nf_g[14] / f, nf_g[13] / f, nf_g[12] / f);
         fflush(stdout);
     }
     f0 = sc_frame;
@@ -8259,23 +8262,31 @@ int psp_gpu_fig_body(uint32_t pc0, uint32_t stop, uint32_t* gbase, uint32_t* wor
     const NfMdl* md = ck || gp ? nf_model(ent) : nullptr;
     if (!md) gp = false;
     nf_bt_ent = 0;
-    uint32_t nw = 0, g_end = 0, g_no = 0, g_st = 0;
+    uint32_t nw = 0, g_end = 0, g_no = 0;
+    int16_t sl[8] = {-1, -1, -1, -1, -1, -1, -1, -1};   // which global matrix each GE bone slot holds in this body
+    auto sl_set = [&](int16_t* t, const NfSub& b) { for (int j = 0; j < b.nb && j < 4; j++) if (b.bone[j] != 0xFF) { t[2 * j] = (int16_t)(b.bone[j] * 2); t[2 * j + 1] = (int16_t)(b.bone[j] * 2 + 1); } };
     for (uint32_t pc = pc0; pc < end; pc += 4) {
         uint32_t w = psp_l32(pc), arg = w & 0xFFFFFF;
         int c = (int)(w >> 24);
         nw++;
         if (c == 0x2B) { tc_gen++; if (i_bone < 96) { m_bone[i_bone / 12][i_bone % 12] = f24(arg); i_bone++; } continue; }
         if (c == 0x2A) { tc_gen++; i_bone = arg & 0x7F; continue; }
-        if (c == 0x04 && pc < g_end) { nf_n[1]++; nf_atm += arg & 0xFFFF; v_addr += (arg & 0xFFFF) * g_st; continue; }   // covered by the group drawn at the run's first PRIM
+        if (c == 0x04 && pc < g_end) { nf_n[1]++; nf_atm += arg & 0xFFFF; v_addr += (arg & 0xFFFF) * (uint32_t)format(R[0x12] & 0xFFFFFF).stride; continue; }   // covered by the group drawn at the run's first PRIM
         if (c == 0x04 && gp && pc >= g_no) {   // the run of PRIMs up to the next state word, every one a submesh of the model
-            nf_run.M = md; nf_run.ent = ent; nf_run.sub.clear(); nf_run.ty.clear();
+            nf_run.M = md; nf_run.ent = ent; nf_run.sub.clear(); nf_run.ty.clear(); nf_run.sl.clear();
+            int16_t ts[8]; memcpy(ts, sl, sizeof ts);
             uint32_t va = v_addr & 0x0FFFFFFFu, r10 = R[0x10], vt = R[0x12] & 0xFFFFFF, last = pc;
+            Fmt f0 = format(vt);
             for (uint32_t q = pc; q < end; q += 4) {
                 uint32_t qw = psp_l32(q), qa = qw & 0xFFFFFF; int qc = (int)(qw >> 24);
                 if (qc == 0x2A || qc == 0x2B || qc == 0xFF) continue;
                 if (qc == 0x10) { r10 = qa; continue; }
                 if (qc == 0x01) { va = (offset_addr + (((r10 & 0x000F0000) << 8) | qa)) & 0x0FFFFFFF; continue; }
-                if (qc == 0x12 && qa == vt) continue;
+                if (qc == 0x12) {   // a new submesh format of the same kind (weights, normals, uv, colour) stays in the run
+                    Fmt f1 = format(qa);
+                    if (!f1.wt || f1.through || f1.idx || !f1.nrm != !f0.nrm || !f1.tc != !f0.tc || !f1.col != !f0.col) break;
+                    vt = qa; continue;
+                }
                 if (qc != 0x04) break;
                 auto f = md->by_va.find(va);
                 if (f == md->by_va.end()) break;
@@ -8283,6 +8294,7 @@ int psp_gpu_fig_body(uint32_t pc0, uint32_t stop, uint32_t* gbase, uint32_t* wor
                 int ty = (int)((qa >> 16) & 7);
                 if ((b.vt & 0xFFFFFF) != vt || b.n != (qa & 0xFFFF) || ty < 3 || ty > 5) break;
                 nf_run.sub.push_back(f->second); nf_run.ty.push_back((uint8_t)ty); last = q;
+                sl_set(ts, b); nf_run.sl.insert(nf_run.sl.end(), ts, ts + 8);
                 va += (qa & 0xFFFF) * b.st;
             }
             g_no = last + 4;
@@ -8290,13 +8302,16 @@ int psp_gpu_fig_body(uint32_t pc0, uint32_t stop, uint32_t* gbase, uint32_t* wor
                 nf_grp = true; nf_grp_ok = false; nf_grp_hit = false;
                 nf_n[1]++; psp_gpu_prim_addr(pc); psp_gpu_cmd(c, arg);
                 nf_grp = false;
-                if (nf_grp_ok) { g_end = last + 4; g_st = (uint32_t)format(vt).stride; }
-                else nf_g[nf_grp_hit ? 3 : 5]++;
+                if (nf_grp_ok) { g_end = last + 4; memcpy(sl, ts, sizeof sl); }
+                else { sl_set(sl, md->sub[(size_t)nf_run.sub[0]]); nf_g[nf_grp_hit ? 3 : 5]++; }
                 continue;
             }
             nf_g[7]++;
         }
-        if (c == 0x04) { nf_n[1]++; if (ck) nf_check(ent, md, arg); psp_gpu_prim_addr(pc); psp_gpu_cmd(c, arg); continue; }
+        if (c == 0x04) {
+            if (gp) { auto f = md->by_va.find(v_addr & 0x0FFFFFFFu); if (f != md->by_va.end()) sl_set(sl, md->sub[(size_t)f->second]); else for (auto& x : sl) x = -1; }
+            nf_n[1]++; if (ck) nf_check(ent, md, arg); psp_gpu_prim_addr(pc); psp_gpu_cmd(c, arg); continue;
+        }
         if (c == 0x10) *gbase = (arg << 8) & 0xFF000000;
         else if (c != 0x01 && c != 0x12 && c != 0xFF) nf_dirty = true;
         psp_gpu_cmd(c, arg);
