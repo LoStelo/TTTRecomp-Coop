@@ -1759,6 +1759,26 @@ void psp_mattex_live(uint32_t sig, int mat, const uint32_t* px, int w, int h) {
 }
 
 
+static bool cp_on();
+static uint64_t cp_tv[8];   // probe: texture state of loose 2D: variant cycles, variant calls, chain, average, target, states
+static int tv_var = -1;
+static uint32_t tex_variant_memo(uint32_t dir) {   // the mod texture variant once per frame per texture (TTT_TEX_VARIANT_MEMO, 0 = every call)
+    if (tv_var < 0) { const char* e = getenv("TTT_TEX_VARIANT_MEMO"); tv_var = e && *e ? atoi(e) : 1; printf("texture: variante por cuadro %s\n", tv_var > 0 ? "activa" : "inactiva"); }
+    const uint8_t* d = psp_p(dir);
+    uint64_t c0 = cp_on() ? perf_clock() : 0;
+    uint32_t v;
+    if (tv_var <= 0) v = psp_tex_variant(d);
+    else {
+        struct E { uint64_t fr; uint32_t id, v; };
+        static std::unordered_map<uint32_t, E> m;
+        uint32_t id; memcpy(&id, d + 8, 4);
+        auto it = m.find(dir);
+        if (it != m.end() && it->second.fr == frames_drawn && it->second.id == id) v = it->second.v;
+        else { v = psp_tex_variant(d); if (m.size() > 8192) m.clear(); m[dir] = {frames_drawn, id, v}; }
+    }
+    if (c0) { cp_tv[0] += perf_clock() - c0; cp_tv[1]++; }
+    return v;
+}
 static uint64_t tex_key(const Tex& t) {
     uint64_t k = t.dir;
     k = k * 1000003u + (uint64_t)t.fmt * 131 + (uint64_t)t.w * 17 + (uint64_t)t.h * 7 + t.stride * 3 + t.swz;
@@ -1767,7 +1787,7 @@ static uint64_t tex_key(const Tex& t) {
     int bpp = bpp_tex(t.fmt);
     uint32_t bytes = (uint32_t)t.stride * t.h * bpp / 8;
     for (int i = 0; i < 24; i++) k = k * 1000003u + psp_l32(t.dir + (bytes / 24) * i);   // content signature
-    if (psp_tex_variant) k = k * 1000003u + psp_tex_variant(psp_p(t.dir));
+    if (psp_tex_variant) k = k * 1000003u + tex_variant_memo(t.dir);
     return k;
 }
 
@@ -1938,7 +1958,9 @@ std::string psp_gpu_bm_tex() {
 }
 static const Chain* chain_of(const Tex& t) {
     if (forget_n.load(std::memory_order_relaxed)) forget_run();
+    uint64_t q0 = ((R[0x12] >> 23) & 1) && cp_on() ? perf_clock() : 0;
     uint64_t k = tex_key(t);
+    if (q0) { cp_tv[4] += perf_clock() - q0; cp_tv[6]++; }
     uint32_t force = prim_mat >= 0 && psp_tex_matid ? psp_tex_matid(psp_p(t.dir), prim_blink ? prim_mat | 0x1000 : prim_mat) : 0;
     if (toon_dmg1 && toon_who && psp_tex_dmg1) {
         uint32_t d1 = psp_tex_dmg1(psp_p(t.dir), force);
@@ -1970,6 +1992,7 @@ static const Chain* chain_of(const Tex& t) {
         if (it != cache_map.end() && cache[it->second].nn && cache[it->second].key == k) {
             Chain& h = cache[it->second];
             cache_viva[it->second] = 1; h.stamp = ++cache_clock;
+            if (q0) cp_tv[7] += perf_clock() - q0;
             return &h;
         }
         auto ia = cache_alias.find(k);
@@ -2234,10 +2257,13 @@ static void prepare_tex_state(TexState& e, bool texture, bool cleared, bool gour
             if (e.gltex_clut) e.glpal = glr_palette();
             if (!is_twin(e.t.dir)) e.avg = tex_avg(e.t);
         } else {
+            uint64_t c0 = ((R[0x12] >> 23) & 1) && cp_on() ? perf_clock() : 0;
             e.chain = chain_of(e.t);
+            uint64_t c1 = c0 ? perf_clock() : 0;
             e.gltex = e.chain ? e.chain->gl : 0;
             e.gltex_w = e.t.w; e.gltex_h = e.t.h;
             e.avg = tex_avg(e.t);
+            if (c0) { cp_tv[2] += c1 - c0; cp_tv[3] += perf_clock() - c1; cp_tv[5]++; }
         }
     }
 }
@@ -2671,7 +2697,7 @@ static void check_signatures() {
     }
 }
 
-static uint64_t cp_2d[10]; static uint64_t cp_box[3], cp_job[4][2], cp_op[256][2], cp_em[2][5], cp_st[4], cp_gj[12], cp_vq[12], cp_tj[8], cp_lj[12], cp_lg[8], cp_db[5], cp_at[4], cp_ap[9], cp_pr[9], cp_mk[256][2]; static int cp_var = -1;
+static uint64_t cp_pc[4][3]; static uint64_t cp_2d[10]; static uint64_t cp_box[3], cp_job[4][2], cp_op[256][2], cp_em[2][5], cp_st[4], cp_gj[12], cp_vq[12], cp_tj[8], cp_lj[12], cp_lg[8], cp_db[5], cp_at[4], cp_ap[9], cp_pr[9], cp_mk[256][2]; static int cp_var = -1;
 static bool cp_on() { if (cp_var < 0) { const char* e = getenv("TTT_CPU_PROBE"); cp_var = e && *e ? atoi(e) : 0; } return cp_var > 0; }
 struct LjT { uint64_t t0, ex = 0; LjT(bool on) : t0(on ? perf_clock() : 0) {} ~LjT() { if (t0) { cp_lj[0] += perf_clock() - t0 - ex; cp_lj[1]++; } } };
 struct CpJob { uint64_t t0; int k; CpJob(int c) : t0(cp_on() ? perf_clock() : 0), k(c < 0 || c > 3 ? 3 : c) {} ~CpJob() { if (t0) { cp_job[k][0] += perf_clock() - t0; cp_job[k][1]++; } } };
@@ -5576,6 +5602,12 @@ static void gv_report() {
         }
         printf("cpu: prim fuera de gv_prim M ciclos por cuadro (%.0f prims, %.0f por GPU): cabecera %.2f, piel y puntos %.2f, partes del luchador %.2f, camara atm %.2f, sol cel %.2f, resto %.2f | gv_prim %.2f | comando 04 total %.2f\n",
                cp_pr[8] / d, cp_pr[7] / d, cp_pr[0] / d / 1e6, cp_pr[1] / d / 1e6, cp_pr[2] / d / 1e6, cp_pr[3] / d / 1e6, cp_pr[4] / d / 1e6, cp_pr[5] / d / 1e6, cp_pr[6] / d / 1e6, cp_op[4][0] / d / 1e6);
+        printf("cpu: primitivas por clase por cuadro (M ciclos, primitivas, vertices): luchadores %.2f %.0f %.0f | mapa %.2f %.0f %.0f | efectos 3D %.2f %.0f %.0f | 2D %.2f %.0f %.0f\n",
+               cp_pc[0][0] / d / 1e6, cp_pc[0][1] / d, cp_pc[0][2] / d, cp_pc[1][0] / d / 1e6, cp_pc[1][1] / d, cp_pc[1][2] / d, cp_pc[2][0] / d / 1e6, cp_pc[2][1] / d, cp_pc[2][2] / d, cp_pc[3][0] / d / 1e6, cp_pc[3][1] / d, cp_pc[3][2] / d);
+        memset(cp_pc, 0, sizeof cp_pc);
+        printf("cpu: estado de textura por cuadro: variante de mods %.2f M (%.0f llamadas, %s), en el 2D: cadena %.2f M (clave %.2f M en %.0f, hasta el acierto %.2f M), color promedio %.2f M (%.0f estados) | HUD %d\n",
+               cp_tv[0] / d / 1e6, cp_tv[1] / d, tv_var > 0 ? "una vez por cuadro" : "cada llamada", cp_tv[2] / d / 1e6, cp_tv[4] / d / 1e6, cp_tv[6] / d, cp_tv[7] / d / 1e6, cp_tv[3] / d / 1e6, cp_tv[5] / d, getenv("TTT_HUD_BT3") ? atoi(getenv("TTT_HUD_BT3")) : 0);
+        memset(cp_tv, 0, sizeof cp_tv);
         printf("cpu: 2D al encolar M ciclos por cuadro: triangulos %.2f (%.0f, estado %.2f: reusado %.0f, armado %.0f, de destino %.0f) | sprites %.2f (%.0f) | prims 2D %.0f\n",
                cp_2d[0] / d / 1e6, cp_2d[1] / d, cp_2d[2] / d / 1e6, cp_2d[3] / d, cp_2d[4] / d, cp_2d[5] / d, cp_2d[6] / d / 1e6, cp_2d[7] / d, cp_2d[8] / d);
         memset(cp_2d, 0, sizeof cp_2d);
@@ -7289,6 +7321,10 @@ void psp_gpu_cmd(int c, uint32_t arg) {
     psp_gpu_cmd_(c, arg);
     uint64_t dt = perf_clock() - t0;
     uint64_t* o = cp_op[c & 255]; o[0] += dt; o[1]++;
+    if (c == 4) {   // prims by class: fighters (skinned), map (3D with depth write), effects 3D, 2D
+        uint32_t vt = R[0x12]; int k = (vt >> 23) & 1 ? 3 : ((vt >> 9) & 3) ? 0 : !(R[0xE7] & 1) ? 1 : 2;
+        cp_pc[k][0] += dt; cp_pc[k][1]++; cp_pc[k][2] += arg & 0xFFFF;
+    }
     if (c == 0) { uint64_t* m = cp_mk[(arg >> 16) & 255]; m[0] += dt; m[1]++; }
     if (c == 0 && dt > 6000000) {   // a marker that took over ~2 ms: which one and what it did (TTT_CPU_PROBE)
         static int logs = 0;
