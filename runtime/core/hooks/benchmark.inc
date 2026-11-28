@@ -129,6 +129,7 @@ static void bm_start_run() {
     perf_frame_hook = bm_frame;
     bm.tr = std::chrono::steady_clock::now(); bm.st = BM_RUN;
     printf("benchmark: medicion iniciada\n");
+    perf_pico_lines = 0; perf_pico_big = 0;   // the peak lines go to the measured window
 }
 
 static std::string bm_cpu() {

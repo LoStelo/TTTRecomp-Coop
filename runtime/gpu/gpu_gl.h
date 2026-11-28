@@ -4367,8 +4367,8 @@ typedef void (__stdcall *T_grGbs)(GLenum, GLintptr, GLsizeiptr, void*);
 static T_grTfb gr_tfb = nullptr; static T_grTfe gr_tfe = nullptr; static T_grBbr gr_bbr = nullptr; static T_grGbs gr_gbs = nullptr;
 typedef void (__stdcall *T_grCbs)(GLenum, GLenum, GLintptr, GLintptr, GLsizeiptr);
 static T_grCbs gr_cbs = nullptr; static T_grTexb gr_texb = nullptr; static GLuint gr_sb = 0; static size_t gr_pbcap = 0; static int gr_safe_v = -1;
-static bool gr_safe() {   // TTT_GR_SAFE: meshes by GPU copy; prims 4 = ring of 8 by copy (default), 1 = copy into one buffer, 3 = ring written by the CPU and 0 = renamed (both lost on Intel with early flush)
-    if (gr_safe_v < 0) { const char* e = getenv("TTT_GR_SAFE"); gr_safe_v = gr_cbs ? (e && *e ? atoi(e) : 4) : 0; printf("gpu_res: subida segura modo %d\n", gr_safe_v); }
+static bool gr_safe() {   // TTT_GR_SAFE: meshes by GPU copy; prims 6 = new buffer each flush and vertex buffer ring (default), 5 = only the new prim buffer, 4 = ring of 8 by copy, 1 = copy into one buffer, 3 = ring written by the CPU and 0 = renamed (both lost on Intel with early flush)
+    if (gr_safe_v < 0) { const char* e = getenv("TTT_GR_SAFE"); gr_safe_v = gr_cbs ? (e && *e ? atoi(e) : 6) : 0; printf("gpu_res: subida segura modo %d\n", gr_safe_v); }
     return gr_safe_v > 0;
 }
 static GLuint gr_prog = 0, gr_vao = 0, gr_mb = 0, gr_pb = 0, gr_tx[2] = {0, 0};
@@ -4422,10 +4422,18 @@ static bool gr_gl() {
     return true;
 }
 // at the flush, CPU vertices already in gv_vtx: indices and bases of the resident jobs move after them, then one TF pass fills the tail
-static GLuint gr_pr[8], gr_txr[8]; static size_t gr_prcap[8]; static int gr_ri = -1;
+static GLuint gr_pr[8], gr_txr[8]; static size_t gr_prcap[8] = {0, 0, 0, 0, 0, 0, 0, 0}; static int gr_ri = -1;
 static void gr_pb_up() {   // prims + constants of this flush; Intel loses a renamed buffer texture once the GPU runs during the frame
     size_t nb = gr_pt.size() * 4;
     if (!gr_safe()) { glBindBuffer(GL_TEXTURE_BUFFER, gr_pb); glBufferData(GL_TEXTURE_BUFFER, (GLsizeiptr)nb, gr_pt.data(), GL_STREAM_DRAW); return; }
+    if (gr_safe_v >= 5) {   // fresh buffer and buffer texture each flush: nothing in flight is ever written or renamed; GL frees the old pair once the GPU is done
+        gr_ri = (gr_ri + 1) & 7;
+        if (gr_prcap[gr_ri]) { glDeleteTextures(1, &gr_txr[gr_ri]); glDeleteBuffers(1, &gr_pr[gr_ri]); }
+        glGenBuffers(1, &gr_pr[gr_ri]); glGenTextures(1, &gr_txr[gr_ri]); gr_prcap[gr_ri] = 1;
+        glBindBuffer(GL_TEXTURE_BUFFER, gr_pr[gr_ri]); glBufferData(GL_TEXTURE_BUFFER, (GLsizeiptr)nb, gr_pt.data(), GL_STREAM_DRAW);
+        GLenum pa = gls.at; gls_unit(GL_TEXTURE0 + 21); glBindTexture(GL_TEXTURE_BUFFER, gr_txr[gr_ri]); gr_texb(GL_TEXTURE_BUFFER, GL_RGBA32F, gr_pr[gr_ri]); gls_unit(pa);
+        return;
+    }
     GLuint b = gr_pb, tx = gr_tx[1]; size_t* cap = &gr_pbcap;
     if (gr_safe_v >= 3) {   // ring: each buffer is written again only 8 flushes later
         if (gr_ri < 0) { glGenBuffers(8, gr_pr); glGenTextures(8, gr_txr); for (auto& c : gr_prcap) c = 0; gr_ri = 0; }
@@ -4438,6 +4446,12 @@ static void gr_pb_up() {   // prims + constants of this flush; Intel loses a ren
     if (gr_safe_v == 3) glBufferSubData(GL_TEXTURE_BUFFER, 0, (GLsizeiptr)nb, gr_pt.data());
     else { glBindBuffer(0x8F36, gr_sb); glBufferData(0x8F36, (GLsizeiptr)nb, gr_pt.data(), GL_STREAM_DRAW); gr_cbs(0x8F36, GL_TEXTURE_BUFFER, 0, 0, (GLsizeiptr)nb); glBindBuffer(0x8F36, 0); }
     gls_unit(pa);
+}
+static GLuint gv_ring[8]; static int gv_ri = -1;
+static void gv_next_vbo() {   // the vertex buffer the transform feedback writes is renamed only 8 flushes later (Intel reused a renamed one still in flight)
+    if (gv_ri < 0) { glGenBuffers(8, gv_ring); gv_ri = 0; }
+    gv_ri = (gv_ri + 1) & 7; gv_vbo = gv_ring[gv_ri];
+    glBindVertexArray(gv_vao); glBindBuffer(GL_ARRAY_BUFFER, gv_vbo); glr_layout(); glBindVertexArray(glr_vao);
 }
 static void gr_run(size_t S) {
     uint64_t t0 = perf_clock();
@@ -4817,6 +4831,7 @@ static void glr_flush_queue() {
             for (int k = 0; k < t.x1; k++) { VtxGL& g = gv_vtx[t.x0 + k]; g.tf = scene3d; g.pf = pf; }
         }
         if (cpe) cp_gj[11] += perf_clock() - gvu0;
+        if (gr_ok > 0 && gr_safe() && gr_safe_v >= 6) gv_next_vbo();
         glBindBuffer(GL_ARRAY_BUFFER, gv_vbo);
         if (gr_nv) {
             glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)((gv_vtx.size() + gr_nv) * sizeof(VtxGL)), nullptr, GL_STREAM_DRAW);
@@ -5813,6 +5828,7 @@ static void gq_frame() {
         if (gq_sgf) { double f = (double)gq_sgf; printf("gpu: tramos de los vaciados ms por cuadro: subida de texturas %.2f, preparacion %.2f, subida de vertices %.2f, bucle de dibujos %.2f, pases finales %.2f | entre vaciados %.2f (%ld cuadros) | por cuadro: cambios de destino %.1f, repetidos %.1f, borrados %.1f, cambios de programa %.1f | dentro de los tramos: dibujos %.2f, cambios de destino %.2f, borrados %.2f, barreras %.2f, copias %.2f\n", gq_sgms[1] / f, gq_sgms[2] / f, gq_sgms[3] / f, gq_sgms[4] / f, gq_sgms[5] / f, gq_sgms[6] / f, gq_sgf, gx_n[0] / grf, gx_n[1] / grf, gx_n[2] / grf, gx_n[3] / grf, gq_sgms[8] / f, gq_sgms[9] / f, gq_sgms[10] / f, gq_sgms[11] / f, gq_sgms[12] / f); double zb = 0, zg = 0; for (int z = 0; z < GQ_N; z++) { zb += gq_sgms[40 + z]; zg += gq_sgms[16 + z]; }
             printf("gpu: por clase (marcas de tiempo) ms por cuadro: dentro de zonas %.2f, huecos antes de zonas %.2f, marcas perdidas %ld |", zb / f, zg / f, gq_sglost);
             for (int z = 0; z < GQ_N; z++) if (gq_sgc[40 + z]) printf(" %s %.2f (%.1f dibujos, hueco antes %.2f)", GQ_NOM[z], gq_sgms[40 + z] / f, gq_sgc[40 + z] / f, gq_sgms[16 + z] / f);
+            printf(" | todas las marcas:"); for (int k = 0; k < 64; k++) if (gq_sgms[k] / f >= 0.02) printf(" %d=%.2f", k, gq_sgms[k] / f);
             printf("\n");
             memset(gx_n, 0, sizeof gx_n); for (auto& x : gq_sgms) x = 0; for (auto& x : gq_sgc) x = 0; gq_sgf = 0; gq_sglost = 0; }
         olb_n = olb_full = 0; glr_clr_n = 0; glr_a0_px = 0; wat_skip_n = 0; gl_tbar_n = 0; atb_n = 0; atb_px = 0;
@@ -5835,6 +5851,7 @@ static bool glr_present(uint32_t dir) {
     GLuint mid = sm_on && !pb ? sm_present(d, pt, ke) : 0;
     void* v = nullptr;
     gq_frame();
+    { static long ef = 0; static int en = 0; if ((++ef & 31) == 0 && en < 20) { GLenum er = glGetError(); if (er) { en++; printf("gl: error 0x%X visto en el cuadro %ld\n", er, ef); } } }
     if (glr_fence_var) { v = (void*)glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0); glFlush(); }
     else glFinish();
     psp_window_texture(pt, d->w, d->h, 480 * ke, 272 * ke, v);
