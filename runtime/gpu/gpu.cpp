@@ -8197,9 +8197,11 @@ static bool gr_try_grp(TexState& e, float sw, float sh, float tw, float th, bool
     return true;
 }
 #endif
+static int nf_sh_var = -1;
+static bool nf_shadow_on() { if (nf_sh_var < 0) { const char* e = getenv("TTT_NF_SHADOW"); nf_sh_var = e && *e ? atoi(e) : 1; printf("nativo: siluetas de sombra %s\n", nf_sh_var > 0 ? "por grupos" : "por la lista"); fflush(stdout); } return nf_sh_var > 0; }
 static int nf_mode() {
     static int v = -1;
-    if (v < 0) { const char* e = getenv("TTT_NATIVE_FIGHTERS"); v = e && *e ? atoi(e) : 0; printf("nativo: luchadores %s\n", v > 0 ? "activo" : "inactivo, ruta de la lista"); fflush(stdout); }
+    if (v < 0) { const char* e = getenv("TTT_NATIVE_FIGHTERS"); v = e && *e ? atoi(e) : 1; printf("nativo: luchadores %s\n", v > 0 ? "activo" : "inactivo, ruta de la lista"); fflush(stdout); }
     return v;
 }
 static void nf_report() {
@@ -8235,7 +8237,7 @@ int psp_gpu_fig_body(uint32_t pc0, uint32_t stop, uint32_t* gbase, uint32_t* wor
     int why = -1;
     if (!glr_enabled() || gr_mode() <= 0 || !gv_on() || !defer()) why = 1;
     else if (dual2() || split_pass || split_hud || hud_code || view2d_on) why = 2;
-    else if (fb().width < 480) why = 3;
+    else if (fb().width < 480 && !(nf_shadow_on() && nf_grp_on())) why = 3;
     else if (cap_on || cap_zoom || rm_zoom || rm_fit || pnl_on || m3_mode) why = 4;
     else if (sm_on) why = 5;
     else if (lt_drop || bf_side >= 0 || sz_dbg || cap_dg || lg) why = 6;
@@ -8316,7 +8318,7 @@ int psp_gpu_fig_body(uint32_t pc0, uint32_t stop, uint32_t* gbase, uint32_t* wor
         else if (c != 0x01 && c != 0x12 && c != 0xFF) nf_dirty = true;
         psp_gpu_cmd(c, arg);
     }
-    if (nf_atm) atm_note((int)nf_atm);
+    if (nf_atm && fb().width >= 480) atm_note((int)nf_atm);
     nf_in = false;
     *words = nw + 1;
     return 1;
