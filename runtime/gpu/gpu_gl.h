@@ -4218,6 +4218,8 @@ static void g3_cmp(uint32_t a, uint32_t b, const Job& t, int mainw) {
     if (!other && g[7]) cp_g3[k][9]++;
     if (t.gr >= 0) cp_g3[4][8]++;
 }
+static uint64_t glr_mt_rb[5];   // base refusals by the bound state's reason (0 = another texture bound)
+static int glr_mtb_var = -1;   // TTT_GL_MT_BASE: a bound texture without a decode chain can still be slot 0
 static uint64_t glr_mt_rs[8];   // refusals: base, no texture, palette, not decoded, soft, other state, outline, sampling
 static int glr_mt_why(const TexState& e) { int cm = (e.clutf >> 8) & 0xFF; if (!e.texture || e.cleared || !e.gltex) return 1; if (e.gltex_clut) return 2; if (!e.chain) return 3; if (cm == 1 && e.t.fmt >= 4 && e.t.w == 64 && e.t.h == 64) return 4; return 0; }
 static bool glr_mt_ok(const TexState& e) { return glr_mt_why(e) == 0; }
@@ -4225,7 +4227,9 @@ static bool glr_mt_try(uint32_t a, uint32_t b, const Job& t, int mainw, bool bat
     if (!glr_mt_on() || glr_mt_max <= 0 || glr_mt_n <= 0 || t.d3 || t.cls == 2 || a >= states.size() || b >= states.size() || glr_verlod()) return false;
     const TexState& x = states[a]; const TexState& y = states[b];
     if (int w = glr_mt_why(y)) { glr_mt_st[1]++; glr_mt_rs[w]++; return false; }
-    if (!glr_mt_ok(x) || glr_mt_tex[0] != x.gltex) { glr_mt_st[1]++; glr_mt_rs[0]++; return false; }
+    if (glr_mtb_var < 0) { const char* ev = getenv("TTT_GL_MT_BASE"); glr_mtb_var = ev && *ev ? atoi(ev) : 1; }
+    int xw = glr_mt_why(x);
+    if ((xw && !(xw == 3 && glr_mtb_var > 0)) || glr_mt_tex[0] != x.gltex) { glr_mt_st[1]++; glr_mt_rs[0]++; glr_mt_rb[glr_mt_tex[0] != x.gltex ? 0 : xw]++; return false; }
     if (x.f.dir != y.f.dir || x.f.width != y.f.width || x.f.fmt != y.f.fmt || x.sx0 != y.sx0 || x.sy0 != y.sy0 || x.sx1 != y.sx1 || x.sy1 != y.sy1) { glr_mt_st[1]++; glr_mt_rs[5]++; return false; }
     if (x.blend != y.blend || x.bmode != y.bmode || x.fixed_a != y.fixed_a || x.fixed_b != y.fixed_b || x.ztest != y.ztest || x.zwrite != y.zwrite || x.zfun != y.zfun) { glr_mt_st[1]++; glr_mt_rs[5]++; return false; }
     if (x.stest != y.stest || x.sfail != y.sfail || x.szfail != y.szfail || x.szpass != y.szpass || x.stst != y.stst || x.mrgb != y.mrgb || x.ma != y.ma || x.sbits != y.sbits || x.modo != y.modo) { glr_mt_st[1]++; glr_mt_rs[5]++; return false; }

@@ -5543,6 +5543,8 @@ static void gv_report() {
                cp_lj[0] / d / 1e6, cp_lj[1] / d, cp_lj[2] / d / 1e6, cp_lj[3] / d, cp_lj[8] / d / 1e6, cp_lj[9] / d / 1e6, cp_lj[10] / d / 1e6, cp_lj[4] / d, cp_lj[5] / d, cp_lj[6] / d, cp_lj[7] / d,
                cp_lg[0] / d, cp_lg[1] / d, cp_lg[2] / d, cp_lg[3] / d, cp_lg[4] / d, cp_lg[5] / d, cp_lg[6] / d, cp_lg[7] / d);
         printf("cpu: 2D con varias texturas: %.1f cambios de textura sin dibujo nuevo, %.1f no aptos, %.1f sin ranura por cuadro | no aptos por: base %.1f, sin textura %.1f, paleta %.1f, no decodificada %.1f, suave %.1f, otro estado %.1f, delineado %.1f, muestreo %.1f\n", glr_mt_st[0] / d, glr_mt_st[1] / d, glr_mt_st[2] / d, glr_mt_rs[0] / d, glr_mt_rs[1] / d, glr_mt_rs[2] / d, glr_mt_rs[3] / d, glr_mt_rs[4] / d, glr_mt_rs[5] / d, glr_mt_rs[6] / d, glr_mt_rs[7] / d);
+        printf("cpu: 2D base no apta por: otra textura enlazada %.1f, sin textura %.1f, paleta %.1f, no decodificada %.1f, suave %.1f | base sin cadena %s\n", glr_mt_rb[0] / d, glr_mt_rb[1] / d, glr_mt_rb[2] / d, glr_mt_rb[3] / d, glr_mt_rb[4] / d, glr_mtb_var > 0 ? "aceptada" : "rechazada");
+        memset(glr_mt_rb, 0, sizeof glr_mt_rb);
         memset(glr_mt_st, 0, sizeof glr_mt_st); memset(glr_mt_rs, 0, sizeof glr_mt_rs);
         printf("cpu: lotes GL %.0f por cuadro, %.1f vertices cada uno, M ciclos: preparar %.2f, subida %.2f, dibujo %.2f | pase efectos/atm M ciclos: brillo %.2f, atm %.2f, copia %.2f, final %.2f\n",
                cp_db[0] / d, cp_db[0] ? (double)cp_db[1] / cp_db[0] : 0.0, cp_db[2] / d / 1e6, cp_db[3] / d / 1e6, cp_db[4] / d / 1e6, cp_at[0] / d / 1e6, cp_at[1] / d / 1e6, cp_at[2] / d / 1e6, cp_at[3] / d / 1e6);
