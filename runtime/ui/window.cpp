@@ -1264,8 +1264,10 @@ void psp_window_paint() {
             mark();
             double tot = (t[k - 1] - t[0]) * 1000.0;
             static int logs = 0;
-            if (tot < 100.0 || logs >= 20) return;
-            logs++;
+            static int mids = 0;
+            bool mid = tot >= 8.0 && tot < 100.0 && perf_frames > 760 && mids < 40;
+            if (mid) mids++;
+            else { if (tot < 100.0 || logs >= 20) return; logs++; }
             static const char* P[5] = {"mensajes", "aviso y editores", "teclado y cursor", "pintar", "titulo"};
             printf("ventana: gancho lento %.0f ms, cuadro %llu |", tot, (unsigned long long)perf_frames);
             for (int i = 1; i < k; i++) printf(" %s %.0f", P[i - 1], (t[i] - t[i - 1]) * 1000.0);
@@ -1375,7 +1377,13 @@ bool psp_window_clock_requested() { bool p = reloj_pedido; reloj_pedido = false;
 bool psp_window_rate_requested() { bool p = ritmo_pedido; ritmo_pedido = false; return p; }
 bool psp_window_pos_requested() { bool p = pos_pedida; pos_pedida = false; return p; }
 
-void psp_window_sleep(int ms) { if (ms > 0) Sleep(ms); }
+void psp_window_sleep(int ms) {   // high resolution timer when the system has it: Sleep can overshoot the frame deadline
+    if (ms <= 0) return;
+    static thread_local HANDLE t = nullptr; static thread_local bool tried = false;
+    if (!tried) { tried = true; const char* e = getenv("TTT_HR_SLEEP"); if (!(e && *e == '0')) t = CreateWaitableTimerExW(nullptr, nullptr, 0x00000002, TIMER_ALL_ACCESS); }
+    if (t) { LARGE_INTEGER d; d.QuadPart = -(LONGLONG)ms * 10000; if (SetWaitableTimer(t, &d, 0, nullptr, nullptr, FALSE) && WaitForSingleObject(t, INFINITE) == WAIT_OBJECT_0) return; }
+    Sleep(ms);
+}
 // benchmark end: its report opens in the default text viewer and the game closes
 void psp_window_bm_end(const char* path) { if (path && *path) ShellExecuteA(nullptr, "open", path, nullptr, nullptr, SW_SHOWNORMAL); abierta = false; }
 uint32_t psp_window_ram_mb() { MEMORYSTATUSEX m; m.dwLength = sizeof m; return GlobalMemoryStatusEx(&m) ? (uint32_t)(m.ullTotalPhys >> 20) : 0; }

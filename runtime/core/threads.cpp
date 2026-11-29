@@ -236,8 +236,10 @@ static void fb_hook() {
 }
 static unsigned long fb_tid = 0;
 unsigned long psp_game_os_tid() { return fb_tid; }
+static bool th_prio() { static int v = -1; if (v < 0) { const char* e = getenv("TTT_THREAD_PRIO"); v = e && *e ? atoi(e) : 1; } return v > 0; }
 static void fb_loop() {
     fb_tid = GetCurrentThreadId();
+    if (th_prio()) SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);   // the frame wait wakes on time even with the workers busy
     fb_sched = ConvertThreadToFiber(nullptr);
     if (!fb_sched) { std::lock_guard<std::mutex> g(FM); fb_end = "no se pudo crear la fibra del planificador"; FCV.notify_all(); return; }
     for (GuestThread* h : threads) if (h->state == 1 && !h->fiber) fb_make(h);
@@ -278,7 +280,8 @@ const char* psp_schedule() {
 #ifdef _WIN32
     if (fb_wanted()) {
         fb_on = true;
-        printf("hilos: fibras (un hilo del sistema para el juego)\n"); fflush(stdout);
+        if (th_prio()) SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
+        printf("hilos: fibras (un hilo del sistema para el juego)%s\n", th_prio() ? ", prioridad alta para juego y ventana" : ""); fflush(stdout);
         std::thread(fb_loop).detach();
         for (;;) {
             std::unique_lock<std::mutex> lk(FM);
