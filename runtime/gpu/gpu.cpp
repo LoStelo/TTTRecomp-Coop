@@ -4510,6 +4510,8 @@ static bool gv_ainit() {
     return true;
 }
 static bool gv_pnl_on() { static int v = -1; if (v < 0) { const char* e = getenv("TTT_GPU_PANEL"); v = e && *e ? atoi(e) : 1; } return v > 0; }
+static bool np_on() { static int v = -1; if (v < 0) { const char* e = getenv("TTT_NATIVE_PANEL"); v = e && *e ? atoi(e) : 1; } return v > 0; }   // menus 3D (select panel, map select) through the native paths
+static uint64_t pn_c[6], pn_f = 0;   // per panel frame: native bodies, refused bodies, map groups, unweighted prims by the list, of them inside the map list, face groups
 static bool gv_ag_on() { static int v = -1; if (v < 0) { const char* e = getenv("TTT_GPU_AGG"); v = e && *e ? atoi(e) : 1; } return v > 0; }
 static bool gv_df_ok() { return gv_df_on() && !gv_mt_on() && !skc_on() && (R[0xC0] & 3) != 2 && gv_ainit(); }
 static bool gs_on();
@@ -4575,9 +4577,11 @@ static int tsm_mode() {
     }
     return m;
 }
+// a memo hit still checks the mod texture variant once per frame: icon pages (title "press start", input device) change it
+static bool tsm_variant_ok(const TexState& le, uint64_t& fr, uint32_t tv) { if (!psp_tex_variant || !le.texture || fr == frames_drawn) return true; fr = frames_drawn; return tex_variant_memo(le.t.dir) == tv; }
 static void prepare_tex_state_gv(TexState& e, bool texture) {
     struct In { uint32_t r1[13], r2[112]; int g[24]; uint32_t ep; };
-    static In last; static TexState last_e; static bool have = false; static uint64_t last_key = 0;
+    static In last; static TexState last_e; static bool have = false; static uint64_t last_key = 0, vfr = 0; static uint32_t vtv = 0;
     int m = tsm_mode();
     uint64_t c0 = perf_clock();
     tsm_st[m][0]++;
@@ -4593,7 +4597,7 @@ static void prepare_tex_state_gv(TexState& e, bool texture) {
         if (have && !dual_side && !memcmp(&in, &last, sizeof(in))) {
             const Chain* ch = last_e.chain;
             int i = ch ? (int)(ch - cache) : -1;
-            if (!ch || (i >= 0 && i < N_CACHE && cache[i].nn && cache[i].key == last_key)) {
+            if ((!ch || (i >= 0 && i < N_CACHE && cache[i].nn && cache[i].key == last_key)) && tsm_variant_ok(last_e, vfr, vtv)) {
                 memcpy((void*)&e, (const void*)&last_e, sizeof(e));
                 if (ch) { cache_viva[i] = 1; cache[i].stamp = ++cache_clock; e.gltex = ch->gl; }   // the async upload may have finished since
                 tsm_st[1][2]++;
@@ -4618,13 +4622,14 @@ static void prepare_tex_state_gv(TexState& e, bool texture) {
         bool vram = texture && (is_vram(e.t.dir) || is_vram_high(e.t.dir) || is_twin(e.t.dir));
         have = !vram && !dual_side;
         last = in; memcpy((void*)&last_e, (const void*)&e, sizeof(e)); last_key = e.chain ? e.chain->key : 0;
+        vtv = have && e.texture && psp_tex_variant ? tex_variant_memo(e.t.dir) : 0; vfr = frames_drawn;
     }
     tsm_st[m][1] += perf_clock() - c0;
 }
 static uint64_t sp_st[3];   // sprites, reused, differences
 static void prepare_tex_state_sp(TexState& e, bool texture, bool cleared) {   // sprites: the same register snapshot memo as the vertex path (TTT_SPRITE_MEMO, 0 = old path)
     struct In { uint32_t r1[13], r2[112]; int g[25]; uint32_t ep; };
-    static In last; static TexState last_e; static bool have = false; static uint64_t last_key = 0; static int on = -1;
+    static In last; static TexState last_e; static bool have = false; static uint64_t last_key = 0, vfr = 0; static int on = -1; static uint32_t vtv = 0;
     if (on < 0) { const char* x = getenv("TTT_SPRITE_MEMO"); on = x && *x ? atoi(x) : 1; }
     sp_st[0]++;
     if (on <= 0 || dual_side) { prepare_tex_state(e, texture, cleared, false); return; }
@@ -4639,7 +4644,7 @@ static void prepare_tex_state_sp(TexState& e, bool texture, bool cleared) {   //
     if (have && !memcmp(&in, &last, sizeof(in))) {
         const Chain* ch = last_e.chain;
         int i = ch ? (int)(ch - cache) : -1;
-        if (!ch || (i >= 0 && i < N_CACHE && cache[i].nn && cache[i].key == last_key)) {
+        if ((!ch || (i >= 0 && i < N_CACHE && cache[i].nn && cache[i].key == last_key)) && tsm_variant_ok(last_e, vfr, vtv)) {
             memcpy((void*)&e, (const void*)&last_e, sizeof(e));
             if (ch) { cache_viva[i] = 1; cache[i].stamp = ++cache_clock; e.gltex = ch->gl; }
             sp_st[1]++;
@@ -4661,6 +4666,7 @@ static void prepare_tex_state_sp(TexState& e, bool texture, bool cleared) {   //
     bool vram = texture && (is_vram(e.t.dir) || is_vram_high(e.t.dir) || is_twin(e.t.dir));
     have = !vram;
     last = in; memcpy((void*)&last_e, (const void*)&e, sizeof(e)); last_key = e.chain ? e.chain->key : 0;
+    vtv = have && e.texture && psp_tex_variant ? tex_variant_memo(e.t.dir) : 0; vfr = frames_drawn;
 }
 // native fighter bodies (TTT_NATIVE_FIGHTERS): the body sublist is walked by the port, the texture state is computed once per state run
 static bool nf_in = false, nf_dirty = true, nf_ev = false;
@@ -5256,7 +5262,7 @@ static size_t mg_i = 0;
 static uint32_t mg_no0 = 0, mg_no1 = 0;
 static bool mg_elig(const Fmt& fm) {   // a static prim of the battle map list (0x041E0100): drawn from a resident mesh
     if (fm.wt || fm.through || !fm.pos || nf_in || !psp_ge_map_scope() || !mg_on() || gr_mode() <= 0) return false;
-    const bool c[19] = {dual2(), split_pass != 0, split_hud != 0, hud_code != 0, view2d_on, pnl_on, m3_mode, cap_on, cap_zoom, rm_zoom, rm_fit, sm_on, lt_drop, bf_side >= 0, sz_dbg != 0, cap_dg != 0, surf_now != 0, false, (R[0xC0] & 3) == 2};
+    const bool c[19] = {dual2(), split_pass != 0, split_hud != 0, hud_code != 0, view2d_on, pnl_on && (pnl_hide || !np_on()), m3_mode && !np_on(), cap_on, cap_zoom, rm_zoom, rm_fit, sm_on, lt_drop, bf_side >= 0, sz_dbg != 0, cap_dg != 0, surf_now != 0, false, (R[0xC0] & 3) == 2};
     for (int k = 0; k < 19; k++) if (c[k]) { mg_rs[k]++; return false; }
     if (fb().width < 480) { mg_rs[19]++; return false; }
     mg_rs[20]++;
@@ -5459,7 +5465,7 @@ static bool gr_try_map(const Fmt& fm, int type, int n, TexState& e, float sw, fl
     float* K = P + 148;
     float pys = (R[0x43] >> 23) & 1 ? 1.0f : -1.0f;
     K[0] = asp_x; K[1] = asp_y; K[2] = sp_sx; K[3] = sp_sy;
-    K[4] = sp_ox; K[5] = sp_oy; K[6] = split_now ? 1.0f : 0.0f; K[7] = 0.0f;
+    K[4] = sp_ox; K[5] = sp_oy; K[6] = split_now ? 1.0f : 0.0f; K[7] = pnl_on ? 1.0f : 0.0f;
     K[8] = pnl_s; K[9] = pnl_ox; K[10] = pnl_dy; K[11] = pys;
     K[12] = sw; K[13] = sh; K[14] = tw; K[15] = th;
     K[16] = (float)itw; K[17] = (float)ith; K[18] = 0.0f; K[19] = (float)(gr_nc - 1);
@@ -5482,6 +5488,7 @@ static bool gr_try_map(const Fmt& fm, int type, int n, TexState& e, float sw, fl
         gr_smp.push_back(vi[0]); gr_smp.push_back(vi[1]); gr_smp.push_back(vi[2]); gr_smp.push_back(g->nu * 0.125f);
         mat44(m_proj, vi[0], vi[1], vi[2], o);
         o[0] *= asp_x; o[1] *= asp_y;
+        if (pnl_on) { o[0] = o[0] * pnl_s + pnl_ox * o[3]; o[1] = o[1] * pnl_s + pnl_dy * pys * o[3]; }
         float vz = std::fabs(vi[2]); a.z0 = std::min(a.z0, vz); a.z1 = std::max(a.z1, vz);
         if (!(o[3] > 1e-4f)) { a.big = true; continue; }
         float iw = 1.0f / o[3], x = (C.vx + C.sx * o[0] * iw - C.ox) * C.ke, y = (C.vy + C.sy * o[1] * iw - C.oy) * C.ke;
@@ -5512,12 +5519,12 @@ static bool gr_try_map(const Fmt& fm, int type, int n, TexState& e, float sw, fl
     if (ty0 < 0) ty0 = 0;
     if (ty0 <= ty1) note_target(e, ty0, ty1);
     uint32_t rest = 0; for (size_t k = 1; k < mg_sub.size(); k++) rest += mg_sub[k].n;
-    if (rest) atm_note((int)rest);
+    if (rest && !pnl_on) atm_note((int)rest);
     gv_n[2] += g->nu; gv_n[3] += ni / 3;
     gr_st[0]++; gr_st[1] += g->nu; gr_st[9] += perf_clock() - t0;
     mg_tc[3] += perf_clock() - t3;
     if (fx) { fx_n[0]++; fx_n[1] += g->nu; }
-    else { mg_n[0]++; mg_n[1] += mg_sub.size(); mg_n[2] += g->nu; mg_n[3] += perf_clock() - t0; if (mg_sub.size() == 1) mg_n[9]++; }
+    else { mg_n[0]++; mg_n[1] += mg_sub.size(); mg_n[2] += g->nu; mg_n[3] += perf_clock() - t0; if (mg_sub.size() == 1) mg_n[9]++; if (pnl_on) pn_c[2]++; }
     mg_i = 0;
     return true;
 }
@@ -5533,7 +5540,7 @@ static bool gv_prim(const Fmt& fm, int type, int n, bool texture) {
     if (!gv_on()) return false;
     static int gskin = -1;
     if (gskin < 0) { const char* e = getenv("TTT_GPU_SKIN"); gskin = e && *e ? atoi(e) : 1; }
-    int why = (fm.wt && !gskin) ? 0 : (R[0x1D] & 1) ? 1 : !(R[0x50] & 1) ? 2 : ((toon_now || fig_now) && !gskin) ? 3 : sm_rec ? 4 : ((psp_map_water && !gv_water_on()) || (surf_now && !gv_surf_on())) ? 5 : ((pnl_on && (cap_face_prim || !gv_pnl_on())) || cap_on || cap_zoom || rm_zoom) ? 6 :
+    int why = (fm.wt && !gskin) ? 0 : (R[0x1D] & 1) ? 1 : !(R[0x50] & 1) ? 2 : ((toon_now || fig_now) && !gskin) ? 3 : sm_rec ? 4 : ((psp_map_water && !gv_water_on()) || (surf_now && !gv_surf_on())) ? 5 : ((pnl_on && ((cap_face_prim && !(nf_grp && np_on())) || !gv_pnl_on())) || cap_on || cap_zoom || rm_zoom) ? 6 :
               (fm.through || n < 3 || !glr_enabled() || !defer() || (R[0xD3] & 1) || in_2d || tint() || watch_tex() || batch_cap()) ? 7 : -1;
     if (why >= 0) { gv_old[why] += (uint64_t)n; gv_why_last = why; return false; }
     static int cull = -1;
@@ -5541,6 +5548,7 @@ static bool gv_prim(const Fmt& fm, int type, int n, bool texture) {
     uint64_t pc0 = perf_clock();
     bool outside;
     bool mg = !fm.wt && mg_elig(fm), fxr = !fm.wt && !mg && fx_elig(fm, n);
+    if (pnl_on && !fm.wt && !mg && !fm.through) { pn_c[3]++; if (psp_ge_map_scope()) pn_c[4]++; }
     { GSUB("prim: caja fuera"); outside = cull && fm.pos && !fm.wt && !mg && prim_outside(fm, n); }
     if (outside) { gv_n[5]++; gv_p[0] += perf_clock() - pc0; return true; }   // whole box outside the view: no decode
     uint64_t pc1 = perf_clock(); gv_p[0] += pc1 - pc0;
@@ -5571,6 +5579,7 @@ static bool gv_prim(const Fmt& fm, int type, int n, bool texture) {
     if (mg) { if (gr_try_map(fm, type, n, e, sw, sh, tw, th)) { gv_p[1] += perf_clock() - pc1; return true; } mg_n[4]++; }
     if (fxr && gr_try_map(fm, type, n, e, sw, sh, tw, th, true)) { gv_p[1] += perf_clock() - pc1; return true; }
     if (fm.wt && gr_mode() > 0 && (!tt || grc_on()) && gr_try(fm, type, n, e, sw, sh, tw, th, tf_, tt)) { gv_p[1] += perf_clock() - pc1; return true; }
+    if (pnl_on && cap_face_prim) { gv_old[6] += (uint64_t)n; gv_why_last = 6; gv_p[1] += perf_clock() - pc1; return false; }
     const bool cpe = cp_on();
     uint64_t* cpm = cp_em[fm.wt ? 1 : 0];
     auto emit = [&](uint32_t d) {
@@ -6048,6 +6057,7 @@ static void primitive_one(uint32_t arg) {
         glow_now = 0;
         if (fig_now && glow_opt()) { int mt = -1, fl = 0; if (tpart(&mt, &fl) >= 0 && mt >= 0) glow_now = toon_glow(toon_last_hdr, mt); }
         cap_face_prim = false;
+        if (pnl_on && !cap_zoom) { int mt = -1, fl = 0; cap_face_prim = tpart(&mt, &fl) >= 0 && fl == 6; }
         prim_mat = -1; prim_blink = false;
         if (patch_char_textures.val && psp_tex_matid && toon_who && (!toon_only_nrm || fm.nrm)) { int mt = -1, fl = 0; if (tpart(&mt, &fl) >= 0 && mt >= 0) { prim_mat = mt; prim_blink = fl == 6 && (toon_eyes || blink_now(toon_who - 1)); } }
         pqk(2);
@@ -7731,6 +7741,15 @@ static void psp_gpu_cmd_(int c, uint32_t arg) {
         }
         else if (tag == 0xE9) {
             rm_fit = false; rm_zoom = false; rm_show = false; pnl_face_age++; if (pnl_on && pnl_face[2] - pnl_face[0] >= 8.0f && pnl_face[3] - pnl_face[1] >= 8.0f) { memcpy(pnl_face_last, pnl_face, sizeof pnl_face); pnl_face_age = 0; } if (pnl_on) { psp_gpu_flush_by(PC_VDEST, __LINE__); memcpy(R, pnl_R, sizeof R); }
+            if (pnl_on) {
+                static int pl = 0;
+                if (++pn_f >= 300) {
+                    double k = 1.0 / pn_f;
+                    if (pl++ < 20) { printf("nativo: panel 3D por panel: luchadores nativos %.1f, por la lista %.1f, grupos de rostro %.1f | mapa: grupos %.1f, prims sin pesos por la lista %.1f (%.1f dentro de la lista del mapa)\n", pn_c[0] * k, pn_c[1] * k, pn_c[5] * k, pn_c[2] * k, pn_c[3] * k, pn_c[4] * k); fflush(stdout); }
+                    for (auto& v : pn_c) v = 0;
+                    pn_f = 0;
+                }
+            }
             if (pnl_on && m3_mode) {
                 static int lg = 0;
                 if (pnl_np_last > 40 && pnl_np * 2 < pnl_np_last && lg++ < 40) printf("gpu: panel 3D casi vacio: %d primitivas (antes %d)\n", pnl_np, pnl_np_last);
@@ -8587,6 +8606,11 @@ static bool gr_try_grp(TexState& e, float sw, float sh, float tw, float th, bool
     gr_sn.push_back(ns);
     gr_ft.insert(gr_ft.end(), ft, ft + 4);
     if (g->id.empty()) a.big = true;
+    if (pnl_on && cap_face_prim && !cap_zoom && !a.big && a.b[0] <= a.b[2]) {
+        float ik = 1.0f / (float)scale_int();
+        pnl_face[0] = std::min(pnl_face[0], a.b[0] * ik); pnl_face[1] = std::min(pnl_face[1], a.b[1] * ik); pnl_face[2] = std::max(pnl_face[2], a.b[2] * ik); pnl_face[3] = std::max(pnl_face[3], a.b[3] * ik);
+        pn_c[5]++;
+    }
     if (a.b[0] <= a.b[2]) {
         float px = (a.b[2] - a.b[0]) * 0.01f + 1.0f, py = (a.b[3] - a.b[1]) * 0.01f + 1.0f; a.b[0] -= px; a.b[2] += px; a.b[1] -= py; a.b[3] += py;
         double n = (double)ni, cx = 0.5 * (a.b[0] + a.b[2]), cy = 0.5 * (a.b[1] + a.b[3]), wx = a.b[2] - a.b[0], wy = a.b[3] - a.b[1];
@@ -8673,7 +8697,7 @@ int psp_gpu_fig_body(uint32_t pc0, uint32_t stop, uint32_t* gbase, uint32_t* wor
     if (!glr_enabled() || gr_mode() <= 0 || !gv_on() || !defer()) why = 1;
     else if (dual2() || split_pass || split_hud || hud_code || view2d_on) why = 2;
     else if (fb().width < 480 && !(nf_shadow_on() && nf_grp_on())) why = 3;
-    else if (cap_on || cap_zoom || rm_zoom || rm_fit || pnl_on || m3_mode) why = 4;
+    else if (cap_on || cap_zoom || rm_zoom || rm_fit || ((pnl_on || m3_mode) && !np_on()) || (pnl_on && pnl_hide)) why = 4;
     else if (sm_on) why = 5;
     else if (lt_drop || bf_side >= 0 || sz_dbg || cap_dg || lg) why = 6;
     else if ((R[0x1D] & 1) || !(R[0x50] & 1) || (R[0xD3] & 1) || in_2d || (psp_map_water && !gv_water_on())) why = 9;
@@ -8693,7 +8717,8 @@ int psp_gpu_fig_body(uint32_t pc0, uint32_t stop, uint32_t* gbase, uint32_t* wor
         if (why < 0 && !end) why = 10;
         else if (why < 0 && st && st >= pc0 && st <= end + 4) why = 8;
     }
-    if (why >= 0) { nf_rj[why]++; return 0; }
+    if (why >= 0) { nf_rj[why]++; if (pnl_on) pn_c[1]++; return 0; }
+    if (pnl_on) pn_c[0]++;
     nf_in = true; nf_dirty = true; nf_ev = false; nf_sun = 0; nf_atm = 0;
     bool ck = nf_mode() >= 2 && nf_gp(ent), gp = !ck && nf_gp(ent) && nf_grp_on();
     const NfMdl* md = ck || gp ? nf_model(ent) : nullptr;
@@ -8708,7 +8733,7 @@ int psp_gpu_fig_body(uint32_t pc0, uint32_t stop, uint32_t* gbase, uint32_t* wor
         nw++;
         if (c == 0x2B) { tc_gen++; if (i_bone < 96) { m_bone[i_bone / 12][i_bone % 12] = f24(arg); i_bone++; } continue; }
         if (c == 0x2A) { tc_gen++; i_bone = arg & 0x7F; continue; }
-        if (c == 0x04 && pc < g_end) { nf_n[1]++; nf_atm += arg & 0xFFFF; v_addr += (arg & 0xFFFF) * (uint32_t)format(R[0x12] & 0xFFFFFF).stride; continue; }   // covered by the group drawn at the run's first PRIM
+        if (c == 0x04 && pc < g_end) { nf_n[1]++; if (pnl_on) pnl_np++; nf_atm += arg & 0xFFFF; v_addr += (arg & 0xFFFF) * (uint32_t)format(R[0x12] & 0xFFFFFF).stride; continue; }   // covered by the group drawn at the run's first PRIM
         if (c == 0x04 && gp && pc >= g_no) {   // the run of PRIMs up to the next state word, every one a submesh of the model
             nf_run.M = md; nf_run.ent = ent; nf_run.sub.clear(); nf_run.ty.clear(); nf_run.sl.clear();
             int16_t ts[8]; memcpy(ts, sl, sizeof ts);
@@ -8753,7 +8778,7 @@ int psp_gpu_fig_body(uint32_t pc0, uint32_t stop, uint32_t* gbase, uint32_t* wor
         else if (c != 0x01 && c != 0x12 && c != 0xFF) nf_dirty = true;
         psp_gpu_cmd(c, arg);
     }
-    if (nf_atm && fb().width >= 480) atm_note((int)nf_atm);
+    if (nf_atm && fb().width >= 480 && !pnl_on) atm_note((int)nf_atm);
     nf_in = false;
     *words = nw + 1;
     return 1;
