@@ -16,17 +16,32 @@ static inline void gx_clr(GLbitfield m) { gx_n[2]++; gq_seg(8); glClear(m); gq_s
 static inline void gx_blit(GLint a, GLint b, GLint c, GLint d, GLint e, GLint f, GLint g, GLint h, GLbitfield m, GLenum fl) { gq_seg(8); glBlitFramebuffer(a, b, c, d, e, f, g, h, m, fl); gq_seg(12); }
 static inline void gx_copy(GLenum t, GLint l, GLint a, GLint b, GLint x, GLint y, GLsizei w, GLsizei h) { gq_seg(8); glCopyTexSubImage2D(t, l, a, b, x, y, w, h); gq_seg(12); }
 static thread_local GlShadow gls;
+// inside a flush every GL call comes from this file: a call that repeats the known state is dropped (TTT_GL_DEDUP, 0 = old path)
+static thread_local bool gls_f = false; static thread_local uint32_t gls_k = 0; static thread_local uint32_t gls_bf[4], gls_be, gls_sf[3], gls_so[3]; static thread_local float gls_bc[4];
+static int gls_dd = -1; static uint64_t gls_skip = 0, gls_pass = 0;
+static inline bool gls_dedup() { if (gls_dd < 0) { const char* e = getenv("TTT_GL_DEDUP"); gls_dd = e && *e ? atoi(e) : 1; printf("gl: filtro de estados repetidos %s\n", gls_dd > 0 ? "activo" : "inactivo"); } return gls_dd > 0; }
+static inline bool gls_known(uint32_t b) { if (gls_f && (gls_k & b)) { gls_skip++; return true; } gls_k |= b; gls_pass++; return false; }
 static inline int gls_bit(GLenum c) { return c == GL_SCISSOR_TEST ? 1 : c == GL_DEPTH_TEST ? 2 : c == GL_BLEND ? 4 : c == GL_STENCIL_TEST ? 8 : c == GL_CULL_FACE ? 16 : 0; }
-static inline void gls_enable(GLenum c) { gls.en |= gls_bit(c); glEnable(c); }
-static inline void gls_disable(GLenum c) { gls.en &= ~gls_bit(c); glDisable(c); }
+static inline void gls_enable(GLenum c) { int b = gls_bit(c); if (b && (gls.en & b) && gls_f && (gls_k & b)) { gls_skip++; return; } gls.en |= b; gls_k |= b; glEnable(c); }
+static inline void gls_disable(GLenum c) { int b = gls_bit(c); if (b && !(gls.en & b) && gls_f && (gls_k & b)) { gls_skip++; return; } gls.en &= ~b; gls_k |= b; glDisable(c); }
 static inline void gls_viewport(GLint x, GLint y, GLsizei w, GLsizei h) { gls.vpk = true; gls.vp[0] = x; gls.vp[1] = y; gls.vp[2] = w; gls.vp[3] = h; glViewport(x, y, w, h); }
-static inline void gls_cmask(GLboolean r, GLboolean g, GLboolean b, GLboolean a) { gls.cm[0] = r; gls.cm[1] = g; gls.cm[2] = b; gls.cm[3] = a; glColorMask(r, g, b, a); }
-static inline void gls_dmask(GLboolean m) { gls.dm = m; glDepthMask(m); }
-static inline void gls_smask(GLuint m) { gls.sm = m; glStencilMask(m); }
-static inline void gls_prog(GLuint p) { if (p != gls.prog) gx_n[3]++; gls.prog = p; glUseProgram(p); }
-static inline void gls_vao(GLuint v) { gls.vao = v; glBindVertexArray(v); }
-static inline void gls_unit(GLenum u) { gls.at = u; glActiveTexture(u); }
-static inline void gls_dfunc(GLenum f) { gls.df = f; glDepthFunc(f); }
+static inline void gls_cmask(GLboolean r, GLboolean g, GLboolean b, GLboolean a) { if (gls.cm[0] == r && gls.cm[1] == g && gls.cm[2] == b && gls.cm[3] == a && gls_known(32)) return; gls_k |= 32; gls.cm[0] = r; gls.cm[1] = g; gls.cm[2] = b; gls.cm[3] = a; glColorMask(r, g, b, a); }
+static inline void gls_dmask(GLboolean m) { if (gls.dm == m && gls_known(64)) return; gls_k |= 64; gls.dm = m; glDepthMask(m); }
+static inline void gls_smask(GLuint m) { if (gls.sm == m && gls_known(128)) return; gls_k |= 128; gls.sm = m; glStencilMask(m); }
+static inline void gls_prog(GLuint p) { if (p == gls.prog && gls_known(256)) return; gls_k |= 256; if (p != gls.prog) gx_n[3]++; gls.prog = p; glUseProgram(p); }
+static inline void gls_vao(GLuint v) { if (v == gls.vao && gls_known(512)) return; gls_k |= 512; gls.vao = v; glBindVertexArray(v); }
+static inline void gls_unit(GLenum u) { if (u == gls.at && gls_known(1024)) return; gls_k |= 1024; gls.at = u; glActiveTexture(u); }
+static inline void gls_dfunc(GLenum f) { if (f == gls.df && gls_known(2048)) return; gls_k |= 2048; gls.df = f; glDepthFunc(f); }
+static inline void gls_bfunc(GLenum a, GLenum b, GLenum c, GLenum d, bool sep) {
+    if (gls_bf[0] == a && gls_bf[1] == b && gls_bf[2] == c && gls_bf[3] == d && gls_known(4096)) return;
+    gls_k |= 4096; gls_bf[0] = a; gls_bf[1] = b; gls_bf[2] = c; gls_bf[3] = d;
+    if (sep) glBlendFuncSeparate(a, b, c, d); else glBlendFunc(a, b);
+}
+static inline void gls_beq(GLenum e) { if (gls_be == e && gls_known(8192)) return; gls_k |= 8192; gls_be = e; glBlendEquation(e); }
+static inline void gls_bcol(GLfloat r, GLfloat g, GLfloat b, GLfloat a) { if (gls_bc[0] == r && gls_bc[1] == g && gls_bc[2] == b && gls_bc[3] == a && gls_known(16384)) return; gls_k |= 16384; gls_bc[0] = r; gls_bc[1] = g; gls_bc[2] = b; gls_bc[3] = a; glBlendColor(r, g, b, a); }
+static inline void gls_sfunc(GLenum f, GLint r, GLuint m) { if (gls_sf[0] == f && gls_sf[1] == (uint32_t)r && gls_sf[2] == m && gls_known(32768)) return; gls_k |= 32768; gls_sf[0] = f; gls_sf[1] = (uint32_t)r; gls_sf[2] = m; glStencilFunc(f, r, m); }
+static inline void gls_sop(GLenum a, GLenum b, GLenum c) { if (gls_so[0] == a && gls_so[1] == b && gls_so[2] == c && gls_known(65536)) return; gls_k |= 65536; gls_so[0] = a; gls_so[1] = b; gls_so[2] = c; glStencilOp(a, b, c); }
+struct GlsFlush { bool on; GlsFlush() : on(!gls_f && gls_dedup()) { if (on) { gls_f = true; gls_k = 0; } } ~GlsFlush() { if (on) gls_f = false; } };
 #define glBindFramebuffer(t, f) gx_bfb(t, f)
 #define glClear(m) gx_clr(m)
 #define glEnable(c) gls_enable(c)
@@ -39,6 +54,12 @@ static inline void gls_dfunc(GLenum f) { gls.df = f; glDepthFunc(f); }
 #define glBindVertexArray(v) gls_vao(v)
 #define glActiveTexture(u) gls_unit(u)
 #define glDepthFunc(f) gls_dfunc(f)
+#define glBlendFunc(s, d) gls_bfunc(s, d, s, d, false)
+#define glBlendFuncSeparate(a, b, c, d) gls_bfunc(a, b, c, d, true)
+#define glBlendEquation(e) gls_beq(e)
+#define glBlendColor(r, g, b, a) gls_bcol(r, g, b, a)
+#define glStencilFunc(f, r, m) gls_sfunc(f, r, m)
+#define glStencilOp(a, b, c) gls_sop(a, b, c)
 static uint64_t gls_bad[12];   // shadow vs GL, counted where the old mode queries: viewport, program, vao, unit, stencil mask, colour mask, depth mask, scissor, depth, blend, stencil, cull
 static void gls_cmp(const GLint* vp, GLint prog, GLint vao, GLint at, const GLboolean* cm, GLboolean dm, bool sc, bool dt, bool bl, bool st, int sm = -1, int cf = -1) {
     if (gls.vpk && memcmp(vp, gls.vp, sizeof(gls.vp))) gls_bad[0]++;
@@ -1031,6 +1052,9 @@ typedef void(__stdcall* T_pu1i)(GLuint, GLint, GLint);
 typedef void(__stdcall* T_pu1f)(GLuint, GLint, GLfloat);
 static T_pu1i gl_pu1i = nullptr; static T_pu1f gl_pu1f = nullptr;
 static GLuint glr_lite = 0;
+static GLuint gd_prog = 0, gd_vao = 0; static GLint gd_map[256]; static int gd_ok = -1, gd_var = -1; static bool gd_act = false; static size_t gd_S = 0;
+static std::vector<uint8_t> gd_fl; static long gd_n[3] = {0, 0, 0};
+static inline bool gd_at(size_t k) { return gd_act && k < gd_fl.size() && gd_fl[k]; }
 static GLint gll_use, gll_mode, gll_alpha, gll_dbl, gll_aton, gll_atfn, gll_atref, gll_atmsk, gll_ston, gll_stref, gll_adouble;
 static bool glr_st_lite = false;   // the current state has no CLUT target, soft taps, ABSDIFF, pixel mask or LOD view
 static float glr_bolt_w = 0.0f, glr_chg_x = 0.0f;
@@ -1051,11 +1075,21 @@ static bool glr_lite_on() {
     return glr_lite_var > 0 && glr_lite != 0;
 }
 static bool glr_lite_keep = false;   // inside the job loop the light program stays bound between draws: glr_state writes by program
-static inline void glm_1i(GLint loc, int v) { if (gl_pu1i && glr_lite) gl_pu1i(glr_prog, loc, v); else glUniform1i(loc, v); }
-static inline void glm_1f(GLint loc, float v) { if (gl_pu1f && glr_lite) gl_pu1f(glr_prog, loc, v); else glUniform1f(loc, v); }
+struct UCache { GLuint p = 0; int32_t v[256]; uint8_t k[256]; };
+static UCache uc_m, uc_l, uc_d;
+static inline bool uc_same(UCache& c, GLuint p, GLint loc, int32_t v) {
+    if (gls_dd <= 0 || loc < 0 || loc >= 256) return false;
+    if (c.p != p) { c.p = p; memset(c.k, 0, sizeof(c.k)); }
+    if (c.k[loc] && c.v[loc] == v) { gls_skip++; return true; }
+    c.k[loc] = 1; c.v[loc] = v; return false;
+}
+static inline int32_t uc_fb(float v) { int32_t x; memcpy(&x, &v, 4); return x; }
+static inline void uc_reset() { uc_m.p = uc_l.p = uc_d.p = 0; }
+static inline void glm_1i(GLint loc, int v) { if (gl_pu1i && glr_lite) { if (!uc_same(uc_m, glr_prog, loc, v)) gl_pu1i(glr_prog, loc, v); } else glUniform1i(loc, v); }
+static inline void glm_1f(GLint loc, float v) { if (gl_pu1f && glr_lite) { if (!uc_same(uc_m, glr_prog, loc, uc_fb(v))) gl_pu1f(glr_prog, loc, v); } else glUniform1f(loc, v); }
 static inline void glr_use_draw(bool lite) { GLuint p = lite ? glr_lite : glr_prog; if (gls.prog != p) glUseProgram(p); }
-static inline void gll_1i(GLint loc, int v) { if (glr_lite && loc >= 0) gl_pu1i(glr_lite, loc, v); }
-static inline void gll_1f(GLint loc, float v) { if (glr_lite && loc >= 0) gl_pu1f(glr_lite, loc, v); }
+static inline void gll_1i(GLint loc, int v) { if (glr_lite && loc >= 0) { if (!uc_same(uc_l, glr_lite, loc, v)) gl_pu1i(glr_lite, loc, v); if (gd_prog && loc < 256 && gd_map[loc] >= 0 && !uc_same(uc_d, gd_prog, gd_map[loc], v)) gl_pu1i(gd_prog, gd_map[loc], v); } }
+static inline void gll_1f(GLint loc, float v) { if (glr_lite && loc >= 0) { int32_t b = uc_fb(v); if (!uc_same(uc_l, glr_lite, loc, b)) gl_pu1f(glr_lite, loc, v); if (gd_prog && loc < 256 && gd_map[loc] >= 0 && !uc_same(uc_d, gd_prog, gd_map[loc], b)) gl_pu1f(gd_prog, gd_map[loc], v); } }
 
 struct VtxGL { float x, y, z, w, u, v; uint32_t col; float tl, tf; uint32_t tint, ext, tp; float wd, wc, wet, wpad; uint32_t nrm, lgt; float px, py, pz, pf; };
 
@@ -4483,6 +4517,68 @@ static void gr_pb_up() {   // prims + constants of this flush; Intel loses a ren
     else { glBindBuffer(0x8F36, gr_sb); glBufferData(0x8F36, (GLsizeiptr)nb, gr_pt.data(), GL_STREAM_DRAW); gr_cbs(0x8F36, GL_TEXTURE_BUFFER, 0, 0, (GLsizeiptr)nb); glBindBuffer(0x8F36, 0); }
     gls_unit(pa);
 }
+static GLint gd_utmv = -1, gd_unp = -1, gd_ucb = -1, gd_utu = -1, gd_ubb = -1, gd_us = -1;
+static int gd_mode();
+static bool gd_init() {
+    if (gd_ok >= 0) return gd_ok > 0;
+    gd_ok = 0;
+    if (!glr_lite || !gl_pu1i || !gl_pu1f || !gr_prog) return false;
+    std::string v = GR_VS;
+    size_t a = v.find("void main(){\n  int id = gl_VertexID,"), h = v.find("#version 330 core\n");
+    if (a == std::string::npos || h != 0) { printf("gpu_res: dibujo directo sin fuente valida\n"); return false; }
+    v.replace(a, strlen("void main(){\n  int id = gl_VertexID,"), "void gr_main(){\n  int id = gl_VertexID - gd_s,");
+    v.insert(18, "uniform int gd_s;\nout vec2 vuv; out vec4 vcol; out vec4 vwat;\n");
+    v += "void main(){ gr_main(); gl_Position = o_pos; vuv = o_uv; vcol = vec4(float(o_col & 255u), float((o_col >> 8) & 255u), float((o_col >> 16) & 255u), float(o_col >> 24)) * (1.0 / 255.0); vwat = vec4(o_wd, o_wc, o_wet, o_wpad); }\n";
+    GLuint p = gl_program(v.c_str(), GLR_FS_LITE);
+    if (!p) { printf("gpu_res: dibujo directo no disponible (programa)\n"); return false; }
+    for (GLint& m : gd_map) m = -1;
+    typedef void (__stdcall *T_gfv)(GLuint, GLint, GLfloat*); typedef void (__stdcall *T_giv)(GLuint, GLint, GLint*);
+    T_gfv gfv = (T_gfv)gl_proc("glGetUniformfv"); T_giv giv = (T_giv)gl_proc("glGetUniformiv");
+    static const char* nm[] = {"usar_tex", "tf_modo", "tf_alfa", "tf_dbl", "at_on", "at_fn", "at_ref", "at_msk", "st_on", "st_ref", "alfa_doble"};
+    for (const char* n : nm) {
+        GLint l = glGetUniformLocation(glr_lite, n), d = glGetUniformLocation(p, n);
+        if (l < 0 || l >= 256) continue;
+        gd_map[l] = d;
+        if (d < 0) continue;
+        if (!strcmp(n, "st_ref")) { GLfloat f = 0; if (gfv) gfv(glr_lite, l, &f); gl_pu1f(p, d, f); }
+        else { GLint x = 0; if (giv) giv(glr_lite, l, &x); gl_pu1i(p, d, x); }
+    }
+    gl_pu1i(p, glGetUniformLocation(p, "tex0"), 0);
+    for (int k = 0; k < 7; k++) { char b[16]; snprintf(b, sizeof b, "texm[%d]", k); GLint l = glGetUniformLocation(p, b); if (l >= 0) gl_pu1i(p, l, 24 + k); }
+    gl_pu1i(p, glGetUniformLocation(p, "gm"), 20); gl_pu1i(p, glGetUniformLocation(p, "gp"), 21);
+    gd_utmv = glGetUniformLocation(p, "tmv"); gd_unp = glGetUniformLocation(p, "np"); gd_ucb = glGetUniformLocation(p, "cbase"); gd_utu = glGetUniformLocation(p, "tu"); gd_ubb = glGetUniformLocation(p, "bbase"); gd_us = glGetUniformLocation(p, "gd_s");
+    GLuint pv = gls.vao;
+    glGenVertexArrays(1, &gd_vao); glBindVertexArray(gd_vao); glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, gv_ibo); glBindVertexArray(pv);
+    gd_prog = p; gd_ok = 1;
+    printf("gpu_res: dibujo directo listo\n"); fflush(stdout);
+    return true;
+}
+static int gd_mgl = -1;
+static bool gr_row_plain(const Job& q) {   // a static resident row whose per-vertex flags allow the light program
+    if (q.gr < 0 || q.toon || q.fig) return false;
+    if (gd_mgl < 0) { const char* e = getenv("TTT_MG_LITE"); gd_mgl = e && *e ? atoi(e) : 1; }
+    if (gd_mgl <= 0) return false;
+    const float* P = gr_pt.data() + (size_t)q.gr * GR_PT * 4;
+    float tf = P[42 * 4 + 3], pf = P[43 * 4 + 3], wet = P[44 * 4], wu = P[44 * 4 + 1];
+    return !(wet > 0.0f || pf > 0.5f || (pf > 0.2f && glr_chg_x > 0.0f) || wu > 0.5f || (tf > 0.5f && glr_bolt_w != 0.0f));
+}
+static void gr_tf_range(size_t S, uint32_t a, uint32_t n) {
+    gr_bbr(GL_TRANSFORM_FEEDBACK_BUFFER, 0, gv_vbo, (GLintptr)((S + a) * sizeof(VtxGL)), (GLsizeiptr)(n * sizeof(VtxGL)));
+    gr_tfb(GL_POINTS); glDrawArrays(GL_POINTS, (GLint)a, (GLsizei)n); gr_tfe();
+}
+static void gd_late_tf(size_t i0, size_t i1) {   // a direct batch that needs the full program: its vertices through the transform pass now
+    GLuint pp = gls.prog, pv = gls.vao;
+    bool on = false;
+    for (size_t k = i0; k <= i1; k++) {
+        const Job& q = queue[k];
+        if (q.gr < 0 || !gd_at(k)) continue;
+        if (!on) { glUseProgram(gr_prog); glBindVertexArray(gr_vao); glEnable(GL_RASTERIZER_DISCARD); on = true; }
+        gr_tf_range(gd_S, (uint32_t)(q.x0 - (int)gd_S), (uint32_t)q.x1); gd_fl[k] = 0; gd_n[1]++;
+    }
+    if (!on) return;
+    gr_bbr(GL_TRANSFORM_FEEDBACK_BUFFER, 0, 0, 0, 0);
+    glDisable(GL_RASTERIZER_DISCARD); glBindVertexArray(pv); glUseProgram(pp); glBindBuffer(GL_ARRAY_BUFFER, gv_vbo);
+}
 static GLuint gv_ring[8]; static int gv_ri = -1;
 static void gv_next_vbo() {   // the vertex buffer the transform feedback writes is renamed only 8 flushes later (Intel reused a renamed one still in flight)
     if (gv_ri < 0) { glGenBuffers(8, gv_ring); gv_ri = 0; }
@@ -4515,11 +4611,30 @@ static void gr_run(size_t S) {
     glBindVertexArray(gr_vao);
     glUseProgram(gr_prog); glUniform1i(gr_utmv, tmap_variant()); glUniform1i(gr_unp, (GLint)gr_np); glUniform1i(gr_ucb, (GLint)(gr_np * GR_PT)); glUniform4fv(gr_utu, 6, gr_tu); glUniform1i(gr_ubb, bb0);
     uint64_t t2 = perf_clock(); gr_fs[1] += t2 - t1;
+    gd_act = false; gd_S = S;
+    if (gd_mode() > 0 && !gr_cnow && gd_init()) {
+        gd_fl.assign(queue.size(), 0);
+        for (int qi : gr_jobs) { const Job& q = queue[(size_t)qi]; const float* P = gr_pt.data() + (size_t)q.gr * GR_PT * 4; if (P[41 * 4 + 2] == 0.0f && gr_row_plain(q)) { gd_fl[(size_t)qi] = 1; gd_act = true; } }
+    }
     glEnable(GL_RASTERIZER_DISCARD);
-    gr_bbr(GL_TRANSFORM_FEEDBACK_BUFFER, 0, gv_vbo, (GLintptr)(S * sizeof(VtxGL)), (GLsizeiptr)(gr_nv * sizeof(VtxGL)));
-    gr_tfb(GL_POINTS); glDrawArrays(GL_POINTS, 0, (GLsizei)gr_nv); gr_tfe();
+    if (!gd_act) gr_tf_range(S, 0, gr_nv);
+    else {   // only the rows the raster shader cannot transform, contiguous output ranges in one pass each
+        uint32_t a = 0, n = 0;
+        for (int qi : gr_jobs) {
+            const Job& q = queue[(size_t)qi];
+            if (gd_fl[(size_t)qi]) { gd_n[0]++; continue; }
+            uint32_t b = (uint32_t)(q.x0 - (int)S);
+            if (n && a + n == b) n += (uint32_t)q.x1; else { if (n) gr_tf_range(S, a, n); a = b; n = (uint32_t)q.x1; }
+        }
+        if (n) gr_tf_range(S, a, n);
+    }
     gr_bbr(GL_TRANSFORM_FEEDBACK_BUFFER, 0, 0, 0, 0);
     glDisable(GL_RASTERIZER_DISCARD);
+    if (gd_act) {
+        static uint32_t gf = 0; static int gl_ = 0;
+        if (!gf) gf = toon_fno;
+        if (toon_fno - gf >= 600 && gl_ < 20) { double k = 1.0 / (toon_fno - gf); gl_++; printf("gpu_res: directo por cuadro: %.0f filas, %.0f dibujos, %.1f de respaldo\n", gd_n[0] * k, gd_n[2] * k, gd_n[1] * k); fflush(stdout); gd_n[0] = gd_n[1] = gd_n[2] = 0; gf = toon_fno; }
+        glUseProgram(gd_prog); glUniform1i(gd_utmv, tmap_variant()); glUniform1i(gd_unp, (GLint)gr_np); glUniform1i(gd_ucb, (GLint)(gr_np * GR_PT)); glUniform4fv(gd_utu, 6, gr_tu); glUniform1i(gd_ubb, bb0); glUniform1i(gd_us, (GLint)S); }
     glUseProgram(glr_prog);   // the flush draws with glr_prog from its start (no glGet: a sync point with threaded drivers)
     glBindBuffer(GL_ARRAY_BUFFER, gv_vbo);
     uint64_t t3 = perf_clock(); gr_fs[2] += t3 - t2;
@@ -4547,7 +4662,7 @@ static void gr_run(size_t S) {
     gr_st[10] += perf_clock() - t0;
 }
 static void gr_end() {
-    gr_nv = gr_np = gr_nc = 0; gr_cgen = 0;
+    gr_nv = gr_np = gr_nc = 0; gr_cgen = 0; gd_act = false;
     gr_pt.clear(); gr_ct.clear(); gr_mstage.clear(); gr_up.clear(); gr_jobs.clear(); gr_bt.clear(); gr_gen++;
     gr_refok = false; gr_ref.clear(); gr_smp.clear(); gr_so.clear(); gr_sn.clear(); gr_ft.clear();
     if (gr_reset) { gr_reset = false; gr_mtop = 0; gr_st[6]++; gr_clear_draws(); }
@@ -4566,6 +4681,8 @@ static inline int gq_cls(const Job& t, const TexState& e, int mainw, bool res) {
     return e.zwrite ? GQ_MAP : GQ_FX3;
 }
 static void glr_flush_queue() {
+    GlsFlush glsf_;
+    if (glsf_.on) uc_reset();
     GqSpan gqs_;
     GqSegFl gqf_;
     struct LiteEnd { ~LiteEnd() { if (glr_lite_keep) { glr_lite_keep = false; if (glr_lite && gls.prog == glr_lite) glUseProgram(glr_prog); } } } lte_;
@@ -5115,9 +5232,11 @@ static void glr_flush_queue() {
                 return !(wet > 0.0f || pf > 0.5f || (pf > 0.2f && glr_chg_x > 0.0f) || wu > 0.5f || (tf > 0.5f && glr_bolt_w != 0.0f));
             };
             bool gpl = hgr && gplain(t);
+            size_t gd_i0 = i; bool gdb = hgr && gd_at(i);
             while (i + 1 < queue.size() && i + 1 != cdk_at) {
                 const Job& q = queue[i + 1];
                 if (q.cls != 2 || q.st_tex != t.st_tex || q.sv != t.sv || (size_t)q.y0 != ib + ni) break;
+                if (gd_act && (q.gr >= 0 && gd_at(i + 1)) != gdb) break;
                 gpl = gpl && gplain(q);
                 hgr |= q.gr >= 0;
                 if (olb_merge()) olbj(q);
@@ -5136,6 +5255,7 @@ static void glr_flush_queue() {
             bool lite = glr_st_lite && glr_lite_on() && (hgr ? gpl : glr_vtx_plain(gv_vtx.data() + t.x0, (size_t)(queue[i].x0 + queue[i].x1 - t.x0)));
             if (cpe) cg[5] = perf_clock();
             glr_draw_n++; if (lite) glr_lite_n++;
+            if (gdb && !lite) { gd_late_tf(gd_i0, i); gdb = false; }
             if (glr_lite_keep) glr_use_draw(lite); else if (lite) glUseProgram(glr_lite);
             if (!hgr) gq_area(gq_cat, gv_vtx.data(), gv_idx.data() + ib, ni);
             if (cpe) cg[6] = perf_clock();
@@ -5143,10 +5263,12 @@ static void glr_flush_queue() {
             if (wmask) { gw_mask.push_back({ib, ni, (int)t.st_tex}); wsf_frame += (int)(ni / 3); }
             uint64_t dd0 = perf_clock();
             if (!(wmask && toon_fno - wat_enh_ok <= 2u)) {   // the shader draws the water: no BT3 normal-map surface
-                glBindVertexArray(gv_vao);
+                GLuint gdp = gls.prog;
+                if (gdb) { glUseProgram(gd_prog); glBindVertexArray(gd_vao); gd_n[2]++; } else glBindVertexArray(gv_vao);
                 glDrawElements(GL_TRIANGLES, (GLsizei)ni, GL_UNSIGNED_INT, (const void*)(ib * 4));
                 if (kk_rec && glr_current == kk_d) { glBindFramebuffer(GL_FRAMEBUFFER, kk_fbo); glDrawElements(GL_TRIANGLES, (GLsizei)ni, GL_UNSIGNED_INT, (const void*)(ib * 4)); glBindFramebuffer(GL_FRAMEBUFFER, dfbo(glr_current)); }
                 glBindVertexArray(glr_vao);
+                if (gdb) glUseProgram(gdp);
             }
             { uint64_t dd = perf_clock() - dd0; fl_dr += dd; if (dd > fl_mx) fl_mx = dd; }
             if (lite && !glr_lite_keep) glUseProgram(glr_prog);
@@ -5274,9 +5396,9 @@ static void glr_flush_queue() {
     if (!glr_wvtx.empty() && wst >= 0) {   // water mask: the BT3 surfaces again, alpha only, id 0x7E (depth tested, no writes)
         glr_state(states[wst]);
         glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_TRUE); glDisable(GL_BLEND); glDepthMask(GL_FALSE); glDisable(GL_STENCIL_TEST);
-        glUniform1i(glu_ston, 1); glUniform1f(glu_stref, 126.0f / 255.0f);
+        uc_reset(); glUniform1i(glu_ston, 1); glUniform1f(glu_stref, 126.0f / 255.0f);
         glr_vtx.swap(glr_wvtx); glr_draw_batch(); glr_wvtx.clear();
-        glUniform1i(glu_ston, 0); glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+        uc_reset(); glUniform1i(glu_ston, 0); glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
         ol_bg[0x7E >> 4] |= (uint16_t)(1u << (0x7E & 15));
     }
     if (!gw_mask.empty()) {   // the same mask for the surfaces that went through the GPU vertex path
@@ -5287,12 +5409,12 @@ static void glr_flush_queue() {
             if (m.st != cst) {
                 glr_state(states[m.st]); cst = m.st;
                 glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_TRUE); glDisable(GL_BLEND); glDepthMask(GL_FALSE); glDisable(GL_STENCIL_TEST);
-                glUniform1i(glu_ston, 1); glUniform1f(glu_stref, 126.0f / 255.0f);
+                uc_reset(); glUniform1i(glu_ston, 1); glUniform1f(glu_stref, 126.0f / 255.0f);
             }
             glDrawElements(GL_TRIANGLES, (GLsizei)m.ni, GL_UNSIGNED_INT, (const void*)(m.ib * 4));
         }
         glBindVertexArray(glr_vao);
-        glUniform1i(glu_ston, 0); glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+        uc_reset(); glUniform1i(glu_ston, 0); glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
         ol_bg[0x7E >> 4] |= (uint16_t)(1u << (0x7E & 15));
         gw_mask.clear();
     }
@@ -5794,6 +5916,16 @@ static void glr_prewarm() {
 // benchmark totals (psp_gpu_bm): GPU ms of the sampled frames by zone, kept apart from the 300-frame log windows
 double psp_window_present_gpu(bool reset);
 static double bm_gq_ms[GQ_N], bm_gq_worst = 0; static long bm_gq_n = 0; static char bm_gl_name[256];
+static int gd_mode() {   // TTT_GR_DIRECT: static resident meshes drawn by the raster shader itself; unset = on with Intel integrated
+    if (gd_var < 0) {
+        const char* e = getenv("TTT_GR_DIRECT");
+        if (e && *e) gd_var = atoi(e);
+        else if (bm_gl_name[0]) gd_var = strncmp(bm_gl_name, "Intel", 5) ? 0 : 1;
+        else return 0;
+        printf("gpu_res: dibujo directo de mallas estaticas %s\n", gd_var > 0 ? "activo" : "inactivo"); fflush(stdout);
+    }
+    return gd_var;
+}
 std::string psp_gpu_bm(bool reset) {
     if (reset) { for (auto& x : bm_gq_ms) x = 0; bm_gq_worst = 0; bm_gq_n = 0; bm_ts_ms = bm_ts_worst = 0; bm_ts_n = 0; bm_sp_ms = 0; bm_sp_n = 0; psp_window_present_gpu(true); return ""; }
     std::string o = std::string("gl=") + (bm_gl_name[0] ? bm_gl_name : "?") + "\n";

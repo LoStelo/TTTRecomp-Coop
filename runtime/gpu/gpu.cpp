@@ -3214,6 +3214,7 @@ static int outline_min_v = -1;
 static bool outline_min() { if (outline_min_v < 0) { const char* e = getenv("TTT_OUTLINE_MIN"); outline_min_v = !(e && *e == '0'); } return outline_min_v > 0; }
 void psp_window_target(int* w, int* h);
 
+static void prepare_tex_state_sp(TexState& e, bool texture, bool cleared);
 static void sprite(const Vert& a, const Vert& b, bool texture, bool cleared) {
     struct C2 { uint64_t t0; C2(bool on) : t0(on ? perf_clock() : 0) { if (t0) cp_2d[7]++; } ~C2() { if (t0) cp_2d[6] += perf_clock() - t0; } } c2_(cp_on());
     FB f = fb();
@@ -3264,7 +3265,7 @@ static void sprite(const Vert& a, const Vert& b, bool texture, bool cleared) {
 #endif
     }
     TexState e;
-    prepare_tex_state(e, texture, cleared, false);
+    prepare_tex_state_sp(e, texture, cleared);
     int cx0 = x0 < e.sx0 ? e.sx0 : x0, cy0 = y0 < e.sy0 ? e.sy0 : y0;
     int cx1 = x1, cy1 = y1;
     if (cx1 > e.sx1 + 1) cx1 = e.sx1 + 1;
@@ -4620,6 +4621,47 @@ static void prepare_tex_state_gv(TexState& e, bool texture) {
     }
     tsm_st[m][1] += perf_clock() - c0;
 }
+static uint64_t sp_st[3];   // sprites, reused, differences
+static void prepare_tex_state_sp(TexState& e, bool texture, bool cleared) {   // sprites: the same register snapshot memo as the vertex path (TTT_SPRITE_MEMO, 0 = old path)
+    struct In { uint32_t r1[13], r2[112]; int g[25]; uint32_t ep; };
+    static In last; static TexState last_e; static bool have = false; static uint64_t last_key = 0; static int on = -1;
+    if (on < 0) { const char* x = getenv("TTT_SPRITE_MEMO"); on = x && *x ? atoi(x) : 1; }
+    sp_st[0]++;
+    if (on <= 0 || dual_side) { prepare_tex_state(e, texture, cleared, false); return; }
+    In in;
+    memset(&in, 0, sizeof(in));
+    memcpy(in.r1, &R[0x1C], sizeof(in.r1));
+    memcpy(in.r2, &R[0x90], sizeof(in.r2));
+    int g[25] = {texture, split_clip, sp_x0, sp_x1, sp_y0, sp_y1, pnl_on, pnl_hide, pnl_x0, pnl_x1, pnl_y0, pnl_y1, cap_on, dual_side, (int)clut_bytes, prim_mat, prim_blink,
+                 toon_dmg1, toon_who, toon_only_nrm, (int)ly_tex_force, (int)mat_live_gen, scale_int(), (int)psp_tex_force, cleared};
+    memcpy(in.g, g, sizeof(g));
+    in.ep = tsm_epoch;
+    if (have && !memcmp(&in, &last, sizeof(in))) {
+        const Chain* ch = last_e.chain;
+        int i = ch ? (int)(ch - cache) : -1;
+        if (!ch || (i >= 0 && i < N_CACHE && cache[i].nn && cache[i].key == last_key)) {
+            memcpy((void*)&e, (const void*)&last_e, sizeof(e));
+            if (ch) { cache_viva[i] = 1; cache[i].stamp = ++cache_clock; e.gltex = ch->gl; }
+            sp_st[1]++;
+            static int chk = -1;
+            if (chk < 0) { const char* x = getenv("TTT_TEXSTATE_CHECK"); chk = x && *x == '1'; }
+            if (chk) {
+                TexState f;
+                prepare_tex_state(f, texture, cleared, false);
+                if (memcmp(&f, &e, sizeof(f))) {
+                    sp_st[2]++;
+                    static int logs = 0;
+                    if (logs++ < 10) { printf("estado: diferencia en sprite con textura 0x%08X %dx%d fmt %d\n", f.t.dir, f.t.w, f.t.h, f.t.fmt); fflush(stdout); }
+                }
+            }
+            return;
+        }
+    }
+    prepare_tex_state(e, texture, cleared, false);
+    bool vram = texture && (is_vram(e.t.dir) || is_vram_high(e.t.dir) || is_twin(e.t.dir));
+    have = !vram;
+    last = in; memcpy((void*)&last_e, (const void*)&e, sizeof(e)); last_key = e.chain ? e.chain->key : 0;
+}
 // native fighter bodies (TTT_NATIVE_FIGHTERS): the body sublist is walked by the port, the texture state is computed once per state run
 static bool nf_in = false, nf_dirty = true, nf_ev = false;
 static bool nf_grp = false, nf_grp_ok = false, nf_grp_hit = false;   // native body: this PRIM opens a run of submeshes drawn as one resident group
@@ -5197,11 +5239,11 @@ static uint64_t mg_n[10], mg_rs[21], mg_br[257], mg_tc[4], mg_b12[5];   // group
 int psp_ge_map_scope();
 uint32_t psp_ge_stop();
 int psp_ge_stack(const uint32_t** st, int* map_sp);
-static bool mg_on() {   // default by GPU: dedicated on, Intel integrated off (the per-frame transform costs it more than the CPU path)
+static bool mg_on() {   // default by GPU: dedicated on; Intel integrated only with the direct raster draw (the transform pass costs it more than the CPU path)
     if (mg_var < 0) {
         const char* e = getenv("TTT_NATIVE_MAP");
         if (e && *e) mg_var = atoi(e);
-        else if (bm_gl_name[0]) mg_var = strncmp(bm_gl_name, "Intel", 5) ? 1 : 0;
+        else if (bm_gl_name[0]) mg_var = strncmp(bm_gl_name, "Intel", 5) || gd_mode() > 0 ? 1 : 0;
         else return false;
         printf("nativo: mapa %s\n", mg_var > 0 ? "por grupos" : "por la lista"); fflush(stdout);
     }
@@ -5218,6 +5260,30 @@ static bool mg_elig(const Fmt& fm) {   // a static prim of the battle map list (
     for (int k = 0; k < 19; k++) if (c[k]) { mg_rs[k]++; return false; }
     if (fb().width < 480) { mg_rs[19]++; return false; }
     mg_rs[20]++;
+    return true;
+}
+struct FxSeen { uint64_t h; uint32_t last, cf, bad; uint8_t chg; };
+static std::unordered_map<uint64_t, FxSeen> fx_seen;
+static uint64_t fx_n[14];   // resident, vertices, by the list: indexed, few vertices, new, changing, refused state, build; all effect prims, 4 vertices, 5-23, 24+, their vertices
+static int fx_var = -1;
+static bool fx_on() { if (fx_var < 0) { const char* e = getenv("TTT_NATIVE_FX"); fx_var = e && *e ? atoi(e) : 1; } return fx_var > 0; }
+static bool fx_elig(const Fmt& fm, int n) {   // a static unweighted 3D prim outside the map list (effects): resident mesh after two equal frames
+    if (fm.wt || fm.through || !fm.pos || nf_in || toon_now || fig_now || psp_ge_map_scope()) return false;
+    fx_n[8]++; fx_n[n <= 4 ? 9 : n < 24 ? 10 : 11]++; fx_n[12] += (uint64_t)n;
+    {
+        static uint32_t pf = 0; static int pl = 0; uint32_t fr = (uint32_t)sc_frame;
+        if (fr - pf >= 600) {
+            if (pf && pl < 20 && fx_n[8] > 600) { pl++; double k = 1.0 / (fr - pf); printf("nativo: efectos por cuadro: %.0f prims (%.0f de 4 vertices, %.0f de 5 a 23, %.0f de 24 o mas; %.0f vertices) | residentes %.0f (%.0f vertices) | por la lista: indices %.0f, pocos vertices %.0f, nuevos %.0f, cambian %.0f, estado %.0f, malla %.0f\n", fx_n[8] * k, fx_n[9] * k, fx_n[10] * k, fx_n[11] * k, fx_n[12] * k, fx_n[0] * k, fx_n[1] * k, fx_n[2] * k, fx_n[3] * k, fx_n[4] * k, fx_n[5] * k, fx_n[6] * k, fx_n[7] * k); fflush(stdout); }
+            for (auto& v : fx_n) v = 0;
+            pf = fr;
+        }
+    }
+    if (!fx_on() || gr_mode() <= 0 || !mg_on()) return false;
+    if (fm.idx) { fx_n[2]++; return false; }
+    if (n < 24) { fx_n[3]++; return false; }
+    const bool c[19] = {dual2(), split_pass != 0, split_hud != 0, hud_code != 0, view2d_on, pnl_on, m3_mode, cap_on, cap_zoom, rm_zoom, rm_fit, sm_on, lt_drop, bf_side >= 0, sz_dbg != 0, cap_dg != 0, surf_now != 0, false, (R[0xC0] & 3) == 2};
+    for (int k = 0; k < 19; k++) if (c[k]) { fx_n[6]++; return false; }
+    if (fb().width < 480) { fx_n[6]++; return false; }
     return true;
 }
 static bool mg_skip(uint32_t arg) {   // a PRIM already drawn by the group of its run
@@ -5297,7 +5363,7 @@ static bool mg_build_(GrDraw& g) {
     gr_st[2]++; gr_st[3] += g.nu;
     return true;
 }
-static bool gr_try_map(const Fmt& fm, int type, int n, TexState& e, float sw, float sh, float tw, float th) {
+static bool gr_try_map(const Fmt& fm, int type, int n, TexState& e, float sw, float sh, float tw, float th, bool fx = false) {
     uint64_t t0 = perf_clock();
     uint32_t pc0 = cur_prim_addr;
     mg_pc.clear(); mg_i = 0;
@@ -5306,7 +5372,7 @@ static bool gr_try_map(const Fmt& fm, int type, int n, TexState& e, float sw, fl
     if (gr_cnow) { mg_n[5]++; return false; }
     mg_sub.clear();
     mg_sub.push_back({v_addr & 0x0FFFFFFFu, fm.idx ? i_addr & 0x0FFFFFFFu : 0u, R[0x12] & 0xFFFFFF, (uint32_t)n, (uint32_t)type, (uint32_t)fm.stride});
-    if (!fm.idx && !(pc0 > mg_no0 && pc0 < mg_no1) && (psp_l32(pc0) >> 24) == 0x04) {   // the run of PRIMs up to the next state word
+    if (!fx && !fm.idx && !(pc0 > mg_no0 && pc0 < mg_no1) && (psp_l32(pc0) >> 24) == 0x04) {   // the run of PRIMs up to the next state word
         uint32_t stop = psp_ge_stop(), va = (v_addr + (uint32_t)n * fm.stride) & 0x0FFFFFFFu, r10 = R[0x10], vt = R[0x12] & 0xFFFFFF, sd = (uint32_t)fm.stride, off = offset_addr;
         const uint32_t* gst; int msp = 0, sp = psp_ge_stack(&gst, &msp);
         uint32_t rs[32]; for (int k = 0; k < sp && k < 32; k++) rs[k] = gst[k];
@@ -5335,20 +5401,37 @@ static bool gr_try_map(const Fmt& fm, int type, int n, TexState& e, float sw, fl
     }
     uint64_t t1 = perf_clock(); mg_tc[0] += t1 - t0;
     auto fail = [&](int k) { mg_n[k]++; mg_no0 = pc0; mg_no1 = mg_pc.empty() ? pc0 : mg_pc.back() + 4; mg_pc.clear(); mg_i = 0; return false; };
-    uint64_t key = 0x6D61705F67727570ull;
+    uint64_t key = fx ? 0x66785F7265736964ull : 0x6D61705F67727570ull;
     for (auto& s : mg_sub) { key = (key ^ s.va) * 0x100000001B3ull; key = (key ^ (s.ia | (uint64_t)s.vt << 32)) * 0x100000001B3ull; key = (key ^ (s.n | s.ty << 16)) * 0x9E3779B97F4A7C15ull; }
     uint32_t fr = (uint32_t)sc_frame;
+    uint64_t fxh = 0;
+    if (fx) {   // per-frame particle buffers never get a mesh: two frames with the same bytes first
+        fxh = gr_hash(mg_sub[0].va, mg_sub[0].n * mg_sub[0].st);
+        if (gr_draws.find(key) == gr_draws.end()) {
+            if (fx_seen.size() > 8192) fx_seen.clear();
+            auto sn = fx_seen.find(key);
+            if (sn == fx_seen.end()) { fx_seen.emplace(key, FxSeen{fxh, fr, fr, 0, 0}); fx_n[4]++; return false; }
+            FxSeen& q = sn->second;
+            if (q.bad > fr) { fx_n[5]++; return false; }
+            if (q.h != fxh) {
+                if (fr - q.cf < 120) { if (++q.chg >= 3) { q.bad = fr + 600; q.chg = 0; } } else q.chg = 1;
+                q.cf = fr; q.h = fxh; q.last = fr; fx_n[5]++; return false;
+            }
+            if (q.last == fr) { fx_n[4]++; return false; }
+            fx_seen.erase(sn);
+        }
+    }
     auto it = gr_draws.find(key);
     GrDraw* g = it != gr_draws.end() ? &it->second : nullptr;
     if (g && g->vt != 0xFFFFFFFFu) return fail(7);
     if (g && g->bad > fr) return fail(6);
     if (!g) {
         GrDraw nd;
-        if (!mg_build(nd)) return fail(7);
-        nd.h = mg_sig(); nd.last = fr; nd.cf = fr;
+        if (!mg_build(nd)) { if (fx) fx_n[7]++; return fail(7); }
+        nd.h = fx ? fxh : mg_sig(); nd.last = fr; nd.cf = fr;
         g = &gr_draws.emplace(key, std::move(nd)).first->second;
     } else if (g->last != fr) {
-        uint64_t h = mg_sig();
+        uint64_t h = fx ? fxh : mg_sig();
         if (h != g->h) {
             gr_st[4]++;
             if (fr - g->cf < 120) { if (++g->chg >= 3) { g->bad = fr + 600; g->chg = 0; return fail(6); } } else g->chg = 1;
@@ -5433,12 +5516,14 @@ static bool gr_try_map(const Fmt& fm, int type, int n, TexState& e, float sw, fl
     gv_n[2] += g->nu; gv_n[3] += ni / 3;
     gr_st[0]++; gr_st[1] += g->nu; gr_st[9] += perf_clock() - t0;
     mg_tc[3] += perf_clock() - t3;
-    mg_n[0]++; mg_n[1] += mg_sub.size(); mg_n[2] += g->nu; mg_n[3] += perf_clock() - t0; if (mg_sub.size() == 1) mg_n[9]++;
+    if (fx) { fx_n[0]++; fx_n[1] += g->nu; }
+    else { mg_n[0]++; mg_n[1] += mg_sub.size(); mg_n[2] += g->nu; mg_n[3] += perf_clock() - t0; if (mg_sub.size() == 1) mg_n[9]++; }
     mg_i = 0;
     return true;
 }
 #else
 static bool mg_elig(const Fmt&) { return false; }
+static bool fx_elig(const Fmt&, int) { return false; }
 static bool mg_skip(uint32_t) { return false; }
 #endif
 static bool gv_prim(const Fmt& fm, int type, int n, bool texture) {
@@ -5455,7 +5540,7 @@ static bool gv_prim(const Fmt& fm, int type, int n, bool texture) {
     if (cull < 0) { const char* e = getenv("TTT_GPU_CULL"); cull = e && *e ? atoi(e) : 1; }
     uint64_t pc0 = perf_clock();
     bool outside;
-    bool mg = !fm.wt && mg_elig(fm);
+    bool mg = !fm.wt && mg_elig(fm), fxr = !fm.wt && !mg && fx_elig(fm, n);
     { GSUB("prim: caja fuera"); outside = cull && fm.pos && !fm.wt && !mg && prim_outside(fm, n); }
     if (outside) { gv_n[5]++; gv_p[0] += perf_clock() - pc0; return true; }   // whole box outside the view: no decode
     uint64_t pc1 = perf_clock(); gv_p[0] += pc1 - pc0;
@@ -5484,6 +5569,7 @@ static bool gv_prim(const Fmt& fm, int type, int n, bool texture) {
     uint32_t base = (uint32_t)gv_vtx.size();
     bool tt = toon_now && texture, tf_ = fig_now && texture;
     if (mg) { if (gr_try_map(fm, type, n, e, sw, sh, tw, th)) { gv_p[1] += perf_clock() - pc1; return true; } mg_n[4]++; }
+    if (fxr && gr_try_map(fm, type, n, e, sw, sh, tw, th, true)) { gv_p[1] += perf_clock() - pc1; return true; }
     if (fm.wt && gr_mode() > 0 && (!tt || grc_on()) && gr_try(fm, type, n, e, sw, sh, tw, th, tf_, tt)) { gv_p[1] += perf_clock() - pc1; return true; }
     const bool cpe = cp_on();
     uint64_t* cpm = cp_em[fm.wt ? 1 : 0];
