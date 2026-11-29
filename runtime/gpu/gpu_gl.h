@@ -165,6 +165,7 @@ static T_gqGen gq_gen = nullptr; static T_gqBegin gq_beg = nullptr; static T_gqE
 static int gq_ok = -1, gq_slot = 0, gq_active = -1;
 static int gq_every = -1; static bool gq_samp = true; static long gq_rf = 0, gq_rf0 = 0;   // GPU timing in 1 frame of TTT_GPU_PROF_N (4): queries and areas cost CPU in the driver
 static GLuint gq_ids[16][768]; static uint8_t gq_z[16][768]; static int16_t gq_zb[16][768]; static int gq_n[16]; static uint8_t gq_ab[16];
+static uint64_t gq_sf[16]; static double gq_spx[16][GQ_N]; static int gq_sdn[16][GQ_N]; static long long gq_scp[16][2]; static int gq_pk_n = 0;   // per frame slot: frame number, fragments and draws per zone, copies
 static double gq_ms[GQ_N], gq_max = 0; static long gq_frames = 0, gq_lost = 0; static long long gq_cp0 = 0, gq_px0 = 0;
 static std::thread::id gq_tid; static bool gq_tid_set = false;   // queries belong to one GL context: the one that presents (gq_frame)
 static bool gq_ready() {
@@ -1069,7 +1070,7 @@ static void gq_area(int cat, const VtxGL* v, const uint32_t* idx, size_t n) {
         double x0 = cx(t[0]), y0 = cy(t[0]), x1 = cx(t[1]), y1 = cy(t[1]), x2 = cx(t[2]), y2 = cy(t[2]);
         a += std::fabs((x1 - x0) * (y2 - y0) - (x2 - x0) * (y1 - y0)) * 0.5;
     }
-    gq_px[cat] += a; gq_dn[cat]++;
+    gq_px[cat] += a; gq_dn[cat]++; gq_spx[gq_slot][cat] += a; gq_sdn[gq_slot][cat]++;
     if (cat != GQ_2D) return;
     int bi = -1; bool lt = glr_lite && gls.prog == glr_lite;
     for (int i = 0; i < gq_big_n; i++) if (gq_big[i].dir == glr_st_tdir && gq_big[i].w == glr_st_tw && gq_big[i].h == glr_st_th && gq_big[i].bl == glr_st_bl) { gq_big[i].px += a; gq_big[i].n++; gq_big[i].nl += lt; bi = i; break; }
@@ -5822,17 +5823,19 @@ static void gq_frame() {
         }
         gq_cnt(gq_ts[k], 0x8E28); gq_ts_on[k] = true;
     }
+    gq_scp[gq_slot][0] = glr_copies - gq_scp[gq_slot][0]; gq_scp[gq_slot][1] = glr_copy_px - gq_scp[gq_slot][1];
     gq_slot = (gq_slot + 1) & 15;
-    int s = gq_slot;   // the oldest slot: 15 frames ago (the driver keeps several frames queued behind the window's present)
+    int s = gq_slot;
+    double pz[GQ_N] = {}, psg[64] = {}, pzt = -1;   // the oldest slot: 15 frames ago (the driver keeps several frames queued behind the window's present)
     if (gq_n[s]) {
         GLint av = 0; gq_getiv(gq_ids[s][gq_n[s] - 1], 0x8867, &av);
         if (!av) gq_lost++;
         else {
             double t = 0;
             double ta = 0;
-            for (int i = 0; i < gq_n[s]; i++) { unsigned long long ns = 0; gq_get64(gq_ids[s][i], 0x8866, &ns); gq_ms[gq_z[s][i]] += ns / 1e6; bm_gq_ms[gq_z[s][i]] += ns / 1e6; if (gq_zb[s][i] >= 0 && gq_zb[s][i] < gq_big_n) gq_big[gq_zb[s][i]].ms += ns / 1e6; t += ns / 1e6; if (gq_z[s][i] == GQ_ATM) ta += ns / 1e6; }
+            for (int i = 0; i < gq_n[s]; i++) { unsigned long long ns = 0; gq_get64(gq_ids[s][i], 0x8866, &ns); gq_ms[gq_z[s][i]] += ns / 1e6; pz[gq_z[s][i]] += ns / 1e6; bm_gq_ms[gq_z[s][i]] += ns / 1e6; if (gq_zb[s][i] >= 0 && gq_zb[s][i] < gq_big_n) gq_big[gq_zb[s][i]].ms += ns / 1e6; t += ns / 1e6; if (gq_z[s][i] == GQ_ATM) ta += ns / 1e6; }
             if (ta > 0) { atab_ms[gq_ab[s]] += ta; atab_n[gq_ab[s]]++; }
-            gq_max = std::max(gq_max, t); gq_frames++;
+            gq_max = std::max(gq_max, t); gq_frames++; pzt = t;
             bm_gq_worst = std::max(bm_gq_worst, t); bm_gq_n++;
         }
     }
@@ -5844,10 +5847,24 @@ static void gq_frame() {
         GLint av = 0; gq_getiv(gq_sg[s][gq_sgn[s] - 1], 0x8867, &av);
         if (av) {
             unsigned long long p = 0;
-            for (int i = 0; i < gq_sgn[s]; i++) { unsigned long long t = 0; gq_get64(gq_sg[s][i], 0x8866, &t); if (i && t > p) gq_sgms[gq_sgt[s][i] ? gq_sgt[s][i] : 6] += (t - p) / 1e6; if (i) gq_sgc[gq_sgt[s][i]]++; p = t; }
+            for (int i = 0; i < gq_sgn[s]; i++) { unsigned long long t = 0; gq_get64(gq_sg[s][i], 0x8866, &t); if (i && t > p) { gq_sgms[gq_sgt[s][i] ? gq_sgt[s][i] : 6] += (t - p) / 1e6; psg[gq_sgt[s][i] ? gq_sgt[s][i] : 6] += (t - p) / 1e6; } if (i) gq_sgc[gq_sgt[s][i]]++; p = t; }
             gq_sgf++;
         }
     }
+#if TTT_PERF
+    if (pzt >= 0 && gq_pk_n < 150) {   // detail benchmark: GPU of a slow frame (CPU 24 ms or more) or a heavy one (GPU zones 12 ms or more)
+        uint64_t f = gq_sf[s] + 1; double cm = std::max(perf_fms[f & 63], perf_fms[(f + 1) & 63]);
+        if (cm >= 24.0 || pzt >= 12.0) {
+            gq_pk_n++;
+            double sgt = 0; for (int k = 0; k < 64; k++) sgt += psg[k];
+            printf("gpu pico: cuadro %llu cpu %.1f ms | GPU zonas %.2f ms:", (unsigned long long)f, cm, pzt);
+            for (int z = 0; z < GQ_N; z++) if (pz[z] >= 0.05 || gq_sdn[s][z]) printf(" %s %.2f (%.2f Mpx, %d dib)", GQ_NOM[z], pz[z], gq_spx[s][z] / 1e6, gq_sdn[s][z]);
+            printf(" | marcas %.2f ms: subidas y GR %.2f, antes de destino %.2f, entre vaciados %.2f | copias %lld (%.2f Mpx)\n", sgt, psg[3], psg[8], psg[6], gq_scp[s][0], gq_scp[s][1] / 1e6);
+        }
+    }
+#endif
+    gq_sf[s] = perf_frames; gq_scp[s][0] = glr_copies; gq_scp[s][1] = glr_copy_px;
+    for (int z = 0; z < GQ_N; z++) { gq_spx[s][z] = 0; gq_sdn[s][z] = 0; }
     gq_sgn[s] = 0;
     gq_spn[s] = 0;
     gq_n[s] = 0; gq_ab[s] = (uint8_t)atab_cur;

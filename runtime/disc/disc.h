@@ -6224,8 +6224,13 @@ std::string psp_system_text(int lang, uint32_t id) {
     return id < T[lang].size() ? T[lang][id] : "";
 }
 
+uint32_t psp_battle_tick();
 // BT3 conversions whose sizes came from the cache: done in the background once the window is open
+// TTT_BT3_WARM: 0 off, 1 always, 2 (default) paused while a battle runs (it took CPU and memory from the battle frames on 4 cores)
 void psp_disc_warm() {
+    static int wm = -1;
+    if (wm < 0) { const char* e = getenv("TTT_BT3_WARM"); wm = e && *e ? atoi(e) : 2; }
+    if (!wm) return;
     std::vector<std::pair<std::string, int>> p, c;
     { std::set<std::pair<std::string, int>> seen; for (auto& x : bt3_warm_p) if (seen.insert(x).second) p.push_back(x); }
     { std::set<std::pair<std::string, int>> seen; for (auto& x : bt3_warm_c) if (seen.insert(x).second) c.push_back(x); }
@@ -6238,11 +6243,18 @@ void psp_disc_warm() {
         bt3_bg = true;
         auto t0 = std::chrono::steady_clock::now();
         int yields = 0;
-        auto yield = [&] { bool y = false; while (bt3_fg_n.load() > 0 || bt3_now_ms() - bt3_fg_ms.load() < 400) { y = true; std::this_thread::sleep_for(std::chrono::milliseconds(5)); } yields += y; };
+        uint32_t bt = psp_battle_tick(); int64_t bt_ms = 0; int pauses = 0;
+        auto in_battle = [&] { uint32_t t = psp_battle_tick(); if (t != bt) { bt = t; bt_ms = bt3_now_ms(); } return wm == 2 && bt_ms && bt3_now_ms() - bt_ms < 1000; };
+        auto yield = [&] {
+            bool y = false;
+            while (bt3_fg_n.load() > 0 || bt3_now_ms() - bt3_fg_ms.load() < 400) { y = true; std::this_thread::sleep_for(std::chrono::milliseconds(5)); }
+            if (in_battle()) { pauses++; while (in_battle()) std::this_thread::sleep_for(std::chrono::milliseconds(100)); }
+            yields += y;
+        };
         for (auto& x : p) { yield(); std::vector<uint8_t>* o; bt3_bytes(x.first, x.second, &o); }
         for (auto& x : c) { yield(); Bt3Lock g; if (!bt3_conv(x.first, x.second)) bt3_conv_make(x.first, x.second, bt3_conv_cache[x.first]); }
-        printf("disc: conversion BT3 en segundo plano: %u entradas y %u archivos en %.0f ms, %d pausas por lecturas del juego\n", (unsigned)p.size(), (unsigned)c.size(),
-               std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count(), yields);
+        printf("disc: conversion BT3 en segundo plano: %u entradas y %u archivos en %.0f ms, %d pausas por lecturas del juego, %d por combates\n", (unsigned)p.size(), (unsigned)c.size(),
+               std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count(), yields, pauses);
     }).detach();
 }
 
