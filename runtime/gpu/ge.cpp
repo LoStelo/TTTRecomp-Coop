@@ -232,6 +232,10 @@ static uint64_t fb_at[16];
 static int fb_i = 0, fb_sp = 0;
 static uint64_t fb_t0 = 0;
 void psp_ge_fig_body(uint32_t a, uint32_t ent) { a &= 0x0FFFFFFC; if (!a) return; for (auto& x : fb_a) if (x == a) x = 0; fb_a[fb_i] = a; fb_e[fb_i] = ent; fb_at[fb_i] = lists; fb_i = (fb_i + 1) & 15; }
+static int mp_sp = 0;   // call depth of the battle map list 0x041E0100 (EBOOT_TTT 95.1), 0 = outside
+int psp_ge_map_scope() { return mp_sp > 0; }
+uint32_t psp_ge_stop() { return L.stop & 0x0FFFFFFC; }
+int psp_ge_stack(const uint32_t** st, int* map_sp) { *st = L.stack; *map_sp = mp_sp; return L.sp; }
 static int fb_find(uint32_t a) { for (int i = 0; i < 16; i++) if (fb_a[i] == a && lists - fb_at[i] <= 6) return i; return -1; }
 #if TTT_PERF
 // TTT_PICO_GE=1: the pico lines split the ge zone by command class
@@ -284,6 +288,7 @@ static void ge_advance() {
             if (L.sp == 1 && p > 0 && p <= 4 && p != split_cur) psp_gpu_cmd(0xFC, (uint32_t)split_skip[split_slot]);
             if (L.sp == 1 && p >= 0) split_set(p);
             if (split_dbg_lists > 0 && L.sp <= 2 && split_dbg_lines < 600) { split_dbg_lines++; printf("GE split: %*scall 0x%08X pasada %d\n", 2 * L.sp, "", L.pc, split_cur); }
+            if (pushed && !mp_sp && L.pc == 0x041E0100u) mp_sp = L.sp;
             int fk = pushed && !fb_sp ? fb_find(L.pc) : -1;
             if (fk >= 0) {
                 uint32_t nw = 0; uint64_t t = perf_clock();
@@ -294,13 +299,14 @@ static void ge_advance() {
         }
         if (c == 0x0B) {
             if (fb_sp && L.sp == fb_sp) { psp_gpu_fig_time(0, perf_clock() - fb_t0); fb_sp = 0; }
+            if (mp_sp && L.sp == mp_sp) mp_sp = 0;
             if (L.sp > 0) {
                 L.pc = L.stack[--L.sp];
                 if (split_dbg_lists > 0 && L.sp == 0 && split_dbg_lines < 600) { split_dbg_lines++; printf("GE split:   prims 3d %ld 2d %ld\n", split_p3, split_p2); split_p3 = split_p2 = 0; }
             } else { L.live = false; break; }
             continue;
         }
-        if (c == 0x0C) { L.live = false; break; }
+        if (c == 0x0C) { L.live = false; mp_sp = 0; break; }
         if (c == 0) psp_gpu_nop_pc(L.pc - 4);
         GE_CMD(c, arg);
     }
@@ -320,6 +326,7 @@ void psp_ge_list(uint32_t start, uint32_t stop) {
     L.stop = stop;
     L.base = 0;
     L.sp = 0;
+    mp_sp = 0;
     fb_sp = 0;
     L.live = true;
     psp_gpu_cmd(0x00, 0xE40000u);

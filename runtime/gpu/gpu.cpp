@@ -5191,6 +5191,256 @@ static bool gr_try(const Fmt& fm, int type, int n, TexState& e, float sw, float 
     return true;
 }
 #endif
+static int mg_var = -1;
+static uint64_t mg_n[10], mg_rs[21], mg_br[257], mg_tc[4], mg_b12[5];   // groups, prims, vertices, cycles, prims by the list, refused state, changing content, refused build, skipped, one-prim groups
+#ifdef _WIN32
+int psp_ge_map_scope();
+uint32_t psp_ge_stop();
+int psp_ge_stack(const uint32_t** st, int* map_sp);
+static bool mg_on() {   // default by GPU: dedicated on, Intel integrated off (the per-frame transform costs it more than the CPU path)
+    if (mg_var < 0) {
+        const char* e = getenv("TTT_NATIVE_MAP");
+        if (e && *e) mg_var = atoi(e);
+        else if (bm_gl_name[0]) mg_var = strncmp(bm_gl_name, "Intel", 5) ? 1 : 0;
+        else return false;
+        printf("nativo: mapa %s\n", mg_var > 0 ? "por grupos" : "por la lista"); fflush(stdout);
+    }
+    return mg_var > 0;
+}
+struct MgSub { uint32_t va, ia, vt, n, ty, st; };
+static std::vector<MgSub> mg_sub;
+static std::vector<uint32_t> mg_pc;
+static size_t mg_i = 0;
+static uint32_t mg_no0 = 0, mg_no1 = 0;
+static bool mg_elig(const Fmt& fm) {   // a static prim of the battle map list (0x041E0100): drawn from a resident mesh
+    if (fm.wt || fm.through || !fm.pos || nf_in || !psp_ge_map_scope() || !mg_on() || gr_mode() <= 0) return false;
+    const bool c[19] = {dual2(), split_pass != 0, split_hud != 0, hud_code != 0, view2d_on, pnl_on, m3_mode, cap_on, cap_zoom, rm_zoom, rm_fit, sm_on, lt_drop, bf_side >= 0, sz_dbg != 0, cap_dg != 0, surf_now != 0, false, (R[0xC0] & 3) == 2};
+    for (int k = 0; k < 19; k++) if (c[k]) { mg_rs[k]++; return false; }
+    if (fb().width < 480) { mg_rs[19]++; return false; }
+    mg_rs[20]++;
+    return true;
+}
+static bool mg_skip(uint32_t arg) {   // a PRIM already drawn by the group of its run
+    if (mg_i >= mg_pc.size()) return false;
+    if (cur_prim_addr != mg_pc[mg_i]) { mg_pc.clear(); mg_i = 0; return false; }
+    mg_i++;
+    Fmt fm = format(R[0x12]);
+    if (!fm.idx) v_addr += (arg & 0xFFFF) * fm.stride;
+    tc_gen++; prims_frame++; prim_serial++; mg_n[8]++;
+    return true;
+}
+static uint64_t mg_sig() {
+    uint64_t h = 0x84222325CBF29CE4ull;
+    auto q8 = [](uint32_t a) { uint64_t x; memcpy(&x, psp_p(a), 8); return x; };
+    for (auto& s : mg_sub) {
+        if (s.ia) { h = (h ^ gr_hash(s.ia, s.n * (format(s.vt).idx == 1 ? 1u : 2u))) * 0x100000001B3ull; h = (h ^ q8(s.va)) * 0x100000001B3ull; continue; }
+        uint32_t sp = s.n * s.st;
+        h = (h ^ q8(s.va)) * 0x100000001B3ull; h = (h ^ q8(s.va + ((sp >> 1) & ~3u))) * 0x100000001B3ull; h = (h ^ q8(s.va + sp - 8)) * 0x100000001B3ull;
+    }
+    return h;
+}
+static bool mg_build_(GrDraw& g);
+static bool mg_build(GrDraw& g) {   // slow builds logged (frame spikes)
+    uint64_t t = perf_clock(); bool ok = mg_build_(g); t = perf_clock() - t;
+    static int lg = 0;
+    if (t > 2000000 && lg < 20) { lg++; printf("nativo: mapa malla nueva %u vertices, %zu tramos, %.1f M ciclos\n", g.nu, mg_sub.size(), t / 1e6); fflush(stdout); }
+    return ok;
+}
+static bool mg_build_(GrDraw& g) {
+    static uint32_t st[65536], sl[65536], stamp = 0;
+    static std::vector<uint32_t> loc, s0;
+    g.adr.clear(); g.idx.clear(); s0.clear();
+    for (auto& s : mg_sub) {
+        Fmt f = format(s.vt); uint32_t b = (uint32_t)g.adr.size(); s0.push_back(b);
+        if (loc.size() < s.n) loc.resize(s.n);
+        if (!s.ia) for (uint32_t i = 0; i < s.n; i++) { g.adr.push_back(s.va + i * f.stride); loc[i] = b + i; }
+        else {
+            if (++stamp == 0) { memset(st, 0, sizeof(st)); stamp = 1; }
+            const uint8_t* ib = psp_p(s.ia);
+            for (uint32_t i = 0; i < s.n; i++) {
+                uint32_t k; if (f.idx == 1) k = ib[i]; else { uint16_t h; memcpy(&h, ib + 2 * i, 2); k = h; }
+                if (st[k] != stamp) { st[k] = stamp; sl[k] = (uint32_t)g.adr.size(); g.adr.push_back(s.va + k * f.stride); }
+                loc[i] = sl[k];
+            }
+        }
+        if (s.ty == 3) for (uint32_t i = 0; i + 2 < s.n; i += 3) { g.idx.push_back(loc[i]); g.idx.push_back(loc[i + 1]); g.idx.push_back(loc[i + 2]); }
+        else if (s.ty == 4) for (uint32_t i = 2; i < s.n; i++) { g.idx.push_back(loc[i - 2]); g.idx.push_back(loc[i - 1]); g.idx.push_back(loc[i]); }
+        else for (uint32_t i = 2; i < s.n; i++) { g.idx.push_back(loc[0]); g.idx.push_back(loc[i - 1]); g.idx.push_back(loc[i]); }
+    }
+    s0.push_back((uint32_t)g.adr.size());
+    g.nu = (uint32_t)g.adr.size();
+    if (gr_mtop + g.nu > gr_mcap) { gr_reset = true; return false; }
+    g.slot = gr_mtop; gr_mtop += g.nu;
+    uint32_t off = (uint32_t)gr_mstage.size();
+    gr_mstage.resize(off + (size_t)g.nu * GR_MT * 4);
+    float* b = g.bb[0]; b[0] = b[1] = b[2] = 1e30f; b[3] = b[4] = b[5] = -1e30f;
+    for (size_t j = 0; j < mg_sub.size(); j++) {
+        Fmt fm = format(mg_sub[j].vt);
+        int tp = fm.pos == 3 ? 4 : fm.pos, tn = fm.nrm == 3 ? 4 : fm.nrm;
+        for (uint32_t v = s0[j]; v < s0[j + 1]; v++) {
+            uint32_t d = g.adr[v]; float* o = gr_mstage.data() + off + (size_t)v * GR_MT * 4;
+            float u = 0, w = 0;
+            if (fm.tc == 1) { u = psp_l8(d + fm.o_tc) / 128.0f; w = psp_l8(d + fm.o_tc + 1) / 128.0f; }
+            else if (fm.tc == 2) { u = (float)(uint16_t)psp_l16(d + fm.o_tc) / 32768.0f; w = (float)(uint16_t)psp_l16(d + fm.o_tc + 2) / 32768.0f; }
+            else if (fm.tc == 3) { u = f32(psp_l32(d + fm.o_tc)); w = f32(psp_l32(d + fm.o_tc + 4)); }
+            float px = read_num(d + fm.o_pos, fm.pos, false), py = read_num(d + fm.o_pos + tp, fm.pos, false), pz = read_num(d + fm.o_pos + 2 * tp, fm.pos, false);
+            o[0] = px; o[1] = py; o[2] = pz; o[3] = u;
+            if (fm.nrm) { o[4] = read_num(d + fm.o_nrm, fm.nrm, false); o[5] = read_num(d + fm.o_nrm + tn, fm.nrm, false); o[6] = read_num(d + fm.o_nrm + 2 * tn, fm.nrm, false); }
+            o[7] = w;
+            if (fm.col) { uint32_t c = fm.col == 7 ? psp_l32(d + fm.o_col) : convert(psp_l16(d + fm.o_col), fm.col - 4); for (int k = 0; k < 4; k++) o[16 + k] = (float)((c >> (8 * k)) & 255); }
+            else o[16] = -1.0f;
+            b[0] = std::min(b[0], px); b[1] = std::min(b[1], py); b[2] = std::min(b[2], pz); b[3] = std::max(b[3], px); b[4] = std::max(b[4], py); b[5] = std::max(b[5], pz);
+        }
+    }
+    gr_up.push_back({g.slot, g.nu, off});
+    g.vt = 0xFFFFFFFFu; g.bm = 1; g.bc[0] = (float)g.nu; g.tk = 0; g.tx.clear(); g.adr.clear(); g.adr.shrink_to_fit();
+    gr_st[2]++; gr_st[3] += g.nu;
+    return true;
+}
+static bool gr_try_map(const Fmt& fm, int type, int n, TexState& e, float sw, float sh, float tw, float th) {
+    uint64_t t0 = perf_clock();
+    uint32_t pc0 = cur_prim_addr;
+    mg_pc.clear(); mg_i = 0;
+    if (gr_ok == 0 || !gr_gl() || gr_np >= gr_pcap || n < 3 || fm.idx == 3 || type < 3 || type > 5) { mg_n[5]++; return false; }
+    if (!gr_np) gr_cnow = gr_chk_var > 0 && gr_cn < 6 && sc_frame >= gr_cnext;
+    if (gr_cnow) { mg_n[5]++; return false; }
+    mg_sub.clear();
+    mg_sub.push_back({v_addr & 0x0FFFFFFFu, fm.idx ? i_addr & 0x0FFFFFFFu : 0u, R[0x12] & 0xFFFFFF, (uint32_t)n, (uint32_t)type, (uint32_t)fm.stride});
+    if (!fm.idx && !(pc0 > mg_no0 && pc0 < mg_no1) && (psp_l32(pc0) >> 24) == 0x04) {   // the run of PRIMs up to the next state word
+        uint32_t stop = psp_ge_stop(), va = (v_addr + (uint32_t)n * fm.stride) & 0x0FFFFFFFu, r10 = R[0x10], vt = R[0x12] & 0xFFFFFF, sd = (uint32_t)fm.stride, off = offset_addr;
+        const uint32_t* gst; int msp = 0, sp = psp_ge_stack(&gst, &msp);
+        uint32_t rs[32]; for (int k = 0; k < sp && k < 32; k++) rs[k] = gst[k];
+        int nw = 0;
+        for (uint32_t q = pc0 + 4; q != stop && mg_sub.size() < 1024 && nw < 65536; q += 4, nw++) {
+            uint32_t w = psp_l32(q), qa = w & 0xFFFFFF; int qc = (int)(w >> 24);
+            if (qc == 0xFF) continue;
+            if (qc == 0x0B) { if (sp <= msp || sp > 32) { mg_br[qc]++; break; } q = rs[--sp] - 4; continue; }   // a part list ends: the run goes on in the map list
+            if (qc == 0x0A) { if (sp >= 32) { mg_br[qc]++; break; } rs[sp++] = q + 4; q = ((((r10 << 8) & 0xFF000000u) | qa) & 0x0FFFFFFCu) - 4; continue; }
+            if (qc == 0x08) { q = ((((r10 << 8) & 0xFF000000u) | qa) & 0x0FFFFFFCu) - 4; continue; }
+            if (qc == 0x10) { r10 = qa; continue; }
+            if (qc == 0x13) { off = qa << 8; continue; }
+            if (qc == 0x14) { off = q & 0x0FFFFFFFu; continue; }   // ORIGIN: as psp_gpu_origin
+            if (qc == 0x01) { va = (off + (((r10 & 0x000F0000) << 8) | qa)) & 0x0FFFFFFF; continue; }
+            if (qc == 0x12) {
+                Fmt f1 = format(qa);
+                if (f1.wt || f1.through || f1.idx || !f1.pos || !f1.tc != !fm.tc) { mg_br[0x12]++; mg_b12[f1.wt ? 0 : f1.through ? 1 : f1.idx ? 2 : !f1.pos ? 3 : 4]++; break; }   // normals and colour are per vertex in the mesh
+                vt = qa; sd = (uint32_t)f1.stride; continue;
+            }
+            if (qc != 0x04) { mg_br[qc]++; break; }
+            uint32_t qn = qa & 0xFFFF, qt = (qa >> 16) & 7;
+            if (qt < 3 || qt > 5 || qn < 3) { mg_br[256]++; break; }
+            mg_sub.push_back({va, 0u, vt, qn, qt, sd}); mg_pc.push_back(q);
+            va = (va + qn * sd) & 0x0FFFFFFF;
+        }
+    }
+    uint64_t t1 = perf_clock(); mg_tc[0] += t1 - t0;
+    auto fail = [&](int k) { mg_n[k]++; mg_no0 = pc0; mg_no1 = mg_pc.empty() ? pc0 : mg_pc.back() + 4; mg_pc.clear(); mg_i = 0; return false; };
+    uint64_t key = 0x6D61705F67727570ull;
+    for (auto& s : mg_sub) { key = (key ^ s.va) * 0x100000001B3ull; key = (key ^ (s.ia | (uint64_t)s.vt << 32)) * 0x100000001B3ull; key = (key ^ (s.n | s.ty << 16)) * 0x9E3779B97F4A7C15ull; }
+    uint32_t fr = (uint32_t)sc_frame;
+    auto it = gr_draws.find(key);
+    GrDraw* g = it != gr_draws.end() ? &it->second : nullptr;
+    if (g && g->vt != 0xFFFFFFFFu) return fail(7);
+    if (g && g->bad > fr) return fail(6);
+    if (!g) {
+        GrDraw nd;
+        if (!mg_build(nd)) return fail(7);
+        nd.h = mg_sig(); nd.last = fr; nd.cf = fr;
+        g = &gr_draws.emplace(key, std::move(nd)).first->second;
+    } else if (g->last != fr) {
+        uint64_t h = mg_sig();
+        if (h != g->h) {
+            gr_st[4]++;
+            if (fr - g->cf < 120) { if (++g->chg >= 3) { g->bad = fr + 600; g->chg = 0; return fail(6); } } else g->chg = 1;
+            g->cf = fr;
+            if (!mg_build(*g)) return fail(7);
+            g->h = h;
+        }
+        g->last = fr;
+    }
+    uint64_t t2 = perf_clock(); mg_tc[1] += t2 - t1;
+    size_t ni = g->idx.size();
+    if (gv_idx.size() + ni > gv_idx.capacity()) { if (gv_dqn) gv_defer_run(); gv_idx.reserve(gv_idx.capacity() * 2 + ni); gv_tn_fit(); }
+    const VtxC& C = vtx_cur();
+    if (!gr_nc || gr_cgen != C.gen) { gr_ct.resize((size_t)(gr_nc + 1) * GR_CT * 4); gr_put_c(gr_ct.data() + (size_t)gr_nc * GR_CT * 4, C); gr_nc++; gr_cgen = C.gen; }
+    static uint64_t cg = 0; static float cA[3], cB[3];
+    if (cg != C.gen || !cg) { int bx0, by0, bx1, by1; gv_consts(cA, cB, bx0, by0, bx1, by1, gc_mode()); cg = C.gen; }
+    int itw, ith;
+    if (ge_fast2()) { tc_tex_upd(); itw = tc_tw; ith = tc_th; } else { Tex tx = tex(); itw = tx.w; ith = tx.h; }
+    uint32_t pi = gr_np++;
+    gr_pt.resize((size_t)gr_np * GR_PT * 4);
+    float* P = gr_pt.data() + (size_t)pi * GR_PT * 4;
+    memset(P, 0, sizeof(float) * 4 * GR_PT);
+    memcpy(P + 96, m_world, 48); memcpy(P + 108, m_view, 48); memcpy(P + 120, m_proj, 64);
+    if (C.tmap == 1) memcpy(P + 136, m_tgen, 48);
+    float* K = P + 148;
+    float pys = (R[0x43] >> 23) & 1 ? 1.0f : -1.0f;
+    K[0] = asp_x; K[1] = asp_y; K[2] = sp_sx; K[3] = sp_sy;
+    K[4] = sp_ox; K[5] = sp_oy; K[6] = split_now ? 1.0f : 0.0f; K[7] = 0.0f;
+    K[8] = pnl_s; K[9] = pnl_ox; K[10] = pnl_dy; K[11] = pys;
+    K[12] = sw; K[13] = sh; K[14] = tw; K[15] = th;
+    K[16] = (float)itw; K[17] = (float)ith; K[18] = 0.0f; K[19] = (float)(gr_nc - 1);
+    K[20] = cA[0]; K[21] = cA[1]; K[22] = cA[2];
+    K[24] = cB[0]; K[25] = cB[1]; K[26] = cB[2];
+    uint32_t base = gr_nv;
+    P[184] = (float)base; P[185] = (float)g->slot;
+    gr_nv += g->nu;
+    uint32_t ib = (uint32_t)gv_idx.size();
+    gv_idx.resize(ib + ni);
+    { uint32_t* o = gv_idx.data() + ib; const uint32_t* s = g->idx.data(); for (size_t k = 0; k < ni; k++) o[k] = s[k] + base; }
+    uint64_t t3 = perf_clock(); mg_tc[2] += t3 - t2;
+    GvAg a; a.b[0] = a.b[1] = 1e30f; a.b[2] = a.b[3] = -1e30f; a.big = false; a.tn = false; a.z0 = 1e30f; a.z1 = 0; for (double& v : a.s) v = 0;
+    gr_so.push_back((uint32_t)(gr_smp.size() / 4));
+    float VW[12]; gr_cmp(m_view, m_world, VW);
+    const float* q = g->bb[0];
+    for (int c = 0; c < 8; c++) {
+        float vi[3], o[4];
+        mat43(VW, q[c & 1 ? 3 : 0], q[c & 2 ? 4 : 1], q[c & 4 ? 5 : 2], vi, true);
+        gr_smp.push_back(vi[0]); gr_smp.push_back(vi[1]); gr_smp.push_back(vi[2]); gr_smp.push_back(g->nu * 0.125f);
+        mat44(m_proj, vi[0], vi[1], vi[2], o);
+        o[0] *= asp_x; o[1] *= asp_y;
+        float vz = std::fabs(vi[2]); a.z0 = std::min(a.z0, vz); a.z1 = std::max(a.z1, vz);
+        if (!(o[3] > 1e-4f)) { a.big = true; continue; }
+        float iw = 1.0f / o[3], x = (C.vx + C.sx * o[0] * iw - C.ox) * C.ke, y = (C.vy + C.sy * o[1] * iw - C.oy) * C.ke;
+        a.b[0] = std::min(a.b[0], x); a.b[1] = std::min(a.b[1], y); a.b[2] = std::max(a.b[2], x); a.b[3] = std::max(a.b[3], y);
+    }
+    gr_sn.push_back(8);
+    { const float ft[4] = {0, 0, 0, 1e30f}; gr_ft.insert(gr_ft.end(), ft, ft + 4); }
+    if (a.b[0] <= a.b[2]) {
+        float px = (a.b[2] - a.b[0]) * 0.01f + 1.0f, py = (a.b[3] - a.b[1]) * 0.01f + 1.0f; a.b[0] -= px; a.b[2] += px; a.b[1] -= py; a.b[3] += py;
+        double nn = (double)ni, cx = 0.5 * (a.b[0] + a.b[2]), cy = 0.5 * (a.b[1] + a.b[3]), wx = a.b[2] - a.b[0], wy = a.b[3] - a.b[1];
+        a.s[0] = nn; a.s[1] = nn * cx; a.s[2] = nn * cy; a.s[3] = nn * (cx * cx + wx * wx / 12.0); a.s[4] = nn * (cy * cy + wy * wy / 12.0);
+    }
+    Job t;
+    t.cls = 2; t.col_flat = 0; t.signature = 0;
+    t.toon = false; t.fig = false; t.glow = 0;
+    memcpy(t.lv, toon_lv, sizeof(t.lv));
+    t.tint = 0; t.grp = 0; t.tp = 0; t.who = 0; t.aura = (uint8_t)toon_aura; t.face = 0;
+    t.d3 = 1; t.vh = view_hash; memcpy(t.up, view_up, sizeof(t.up));
+    memcpy(t.vi, view_inv, sizeof(t.vi)); memcpy(t.eye, proj_eye, sizeof(t.eye)); t.sv = (uint8_t)split_now; t.wsf = 0; t.back = (uint8_t)ef_now;
+    t.x0 = (int)base; t.x1 = (int)g->nu; t.y0 = (int)ib; t.y1 = (int)ni;
+    t.st_tex = tex_state_index(e);
+    t.gr = (int)pi;
+    t.ag = (int)gv_agv.size(); gv_agv.push_back(a);
+    gr_jobs.push_back((int)queue.size());
+    queue.push_back(t);
+    int ty0 = e.sy0, ty1 = e.sy1;
+    if (ty1 > 512 * scale_int() - 1) ty1 = 512 * scale_int() - 1;
+    if (ty0 < 0) ty0 = 0;
+    if (ty0 <= ty1) note_target(e, ty0, ty1);
+    uint32_t rest = 0; for (size_t k = 1; k < mg_sub.size(); k++) rest += mg_sub[k].n;
+    if (rest) atm_note((int)rest);
+    gv_n[2] += g->nu; gv_n[3] += ni / 3;
+    gr_st[0]++; gr_st[1] += g->nu; gr_st[9] += perf_clock() - t0;
+    mg_tc[3] += perf_clock() - t3;
+    mg_n[0]++; mg_n[1] += mg_sub.size(); mg_n[2] += g->nu; mg_n[3] += perf_clock() - t0; if (mg_sub.size() == 1) mg_n[9]++;
+    mg_i = 0;
+    return true;
+}
+#else
+static bool mg_elig(const Fmt&) { return false; }
+static bool mg_skip(uint32_t) { return false; }
+#endif
 static bool gv_prim(const Fmt& fm, int type, int n, bool texture) {
     gv_why_last = 8;
 #ifdef _WIN32
@@ -5205,7 +5455,8 @@ static bool gv_prim(const Fmt& fm, int type, int n, bool texture) {
     if (cull < 0) { const char* e = getenv("TTT_GPU_CULL"); cull = e && *e ? atoi(e) : 1; }
     uint64_t pc0 = perf_clock();
     bool outside;
-    { GSUB("prim: caja fuera"); outside = cull && fm.pos && !fm.wt && prim_outside(fm, n); }
+    bool mg = !fm.wt && mg_elig(fm);
+    { GSUB("prim: caja fuera"); outside = cull && fm.pos && !fm.wt && !mg && prim_outside(fm, n); }
     if (outside) { gv_n[5]++; gv_p[0] += perf_clock() - pc0; return true; }   // whole box outside the view: no decode
     uint64_t pc1 = perf_clock(); gv_p[0] += pc1 - pc0;
     TexState e;
@@ -5232,6 +5483,7 @@ static bool gv_prim(const Fmt& fm, int type, int n, bool texture) {
     float x0 = 1e30f, x1 = -1e30f, y0 = 1e30f, y1 = -1e30f;
     uint32_t base = (uint32_t)gv_vtx.size();
     bool tt = toon_now && texture, tf_ = fig_now && texture;
+    if (mg) { if (gr_try_map(fm, type, n, e, sw, sh, tw, th)) { gv_p[1] += perf_clock() - pc1; return true; } mg_n[4]++; }
     if (fm.wt && gr_mode() > 0 && (!tt || grc_on()) && gr_try(fm, type, n, e, sw, sh, tw, th, tf_, tt)) { gv_p[1] += perf_clock() - pc1; return true; }
     const bool cpe = cp_on();
     uint64_t* cpm = cp_em[fm.wt ? 1 : 0];
@@ -5845,7 +6097,7 @@ static void primitive_one(uint32_t arg) {
     }
     if (split_now && !split_hud && (alt_mask & 0x10)) { alt_drew |= 1 << split_now; FB af = fb(); alt_dir = af.dir; alt_w = af.width; }
     if (d3 && split_now) split_prims[split_now]++;
-    if (d3 && type >= 3 && type <= 5 && !cleared && (patch_view_cull.val >= 2 || (patch_view_cull.val == 1 && split_now)) && prim_outside(fm, n)) {
+    if (d3 && type >= 3 && type <= 5 && !cleared && (patch_view_cull.val >= 2 || (patch_view_cull.val == 1 && split_now)) && !mg_elig(fm) && prim_outside(fm, n)) {
         split_culled[split_now]++;
         if (!fm.idx) v_addr += n * fm.stride;
         return;
@@ -7508,7 +7760,7 @@ static void psp_gpu_cmd_(int c, uint32_t arg) {
     }
     case 0x01: v_addr = rel(arg); return;
     case 0x02: i_addr = rel(arg); return;
-    case 0x04: if (pnl_on && !pnl_hide) pnl_np++; primitive(arg); return;
+    case 0x04: if (pnl_on && !pnl_hide) pnl_np++; if (mg_skip(arg)) return; primitive(arg); return;
     case 0x13: offset_addr = arg << 8; return;
     case 0xFB: {
         int p = (int)(arg & 15), hv = p >= 5 && p <= 12 ? ((p - 5) & 3) + 1 : 0, v = hv ? hv : (p <= 4 ? p : 0);
@@ -8303,6 +8555,22 @@ static void nf_report() {
                nf_g[8] / f, nf_g[9] / f, nf_g[10] / f, nf_g[11] / f, nf_g[15] / f, nf_g[14] / f, nf_g[13] / f, nf_g[12] / f);
         fflush(stdout);
     }
+    if (f0 && mg_var > 0 && cp_on()) {
+        double f = (double)(sc_frame - f0);
+        printf("nativo: mapa por cuadro %.1f grupos (%.0f primitivas, %.0f vertices, %.1f de 1), %.3f M ciclos, %.0f saltadas | por la lista %.1f | rechazos: estado %.1f, contenido cambiante %.1f, construccion %.1f\n",
+               mg_n[0] / f, mg_n[1] / f, mg_n[2] / f, mg_n[9] / f, mg_n[3] / f / 1e6, mg_n[8] / f, mg_n[4] / f, mg_n[5] / f, mg_n[6] / f, mg_n[7] / f);
+        static const char* rn[21] = {"dual", "pasada", "hud dividido", "hud", "2D en vista", "panel", "mapa 3D", "captura", "zoom captura", "zoom sala", "ajuste sala", "suave", "descarte", "cara BT3", "semillas", "diag", "superficie", "agua", "entorno", "destino chico", "apto"};
+        std::string o = "nativo: mapa en la lista por cuadro:";
+        char b[128];
+        for (int k = 0; k < 21; k++) if (mg_rs[k]) { snprintf(b, sizeof b, " %s %.1f", rn[k], mg_rs[k] / f); o += b; }
+        o += " | cortes de tramo:";
+        for (int r = 0; r < 6; r++) { int bk = -1; for (int k = 0; k < 257; k++) if (mg_br[k] && (bk < 0 || mg_br[k] > mg_br[bk])) bk = k; if (bk < 0) break; if (bk == 256) snprintf(b, sizeof b, " prim chica %.1f", mg_br[bk] / f); else snprintf(b, sizeof b, " 0x%02X %.1f", bk, mg_br[bk] / f); o += b; mg_br[bk] = 0; }
+        snprintf(b, sizeof b, " | 0x12 por: pesos %.1f, 2D %.1f, indices %.1f, sin posicion %.1f, uv %.1f", mg_b12[0] / f, mg_b12[1] / f, mg_b12[2] / f, mg_b12[3] / f, mg_b12[4] / f); o += b;
+        snprintf(b, sizeof b, " | M ciclos: tramo y firma %.3f, malla %.3f, fila %.3f, caja y trabajo %.3f", mg_tc[0] / f / 1e6, mg_tc[1] / f / 1e6, mg_tc[2] / f / 1e6, mg_tc[3] / f / 1e6); o += b;
+        printf("%s\n", o.c_str());
+        fflush(stdout);
+    }
+    memset(mg_n, 0, sizeof mg_n); memset(mg_rs, 0, sizeof mg_rs); memset(mg_br, 0, sizeof mg_br); memset(mg_tc, 0, sizeof mg_tc); memset(mg_b12, 0, sizeof mg_b12);
     f0 = sc_frame;
     memset(nf_n, 0, sizeof nf_n); memset(nf_rj, 0, sizeof nf_rj); memset(nf_ck_n, 0, sizeof nf_ck_n); memset(nf_g, 0, sizeof nf_g);
 }

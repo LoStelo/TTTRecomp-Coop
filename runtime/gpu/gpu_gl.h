@@ -5106,9 +5106,18 @@ static void glr_flush_queue() {
             if (cpe) cg[2] = perf_clock();
             size_t ib = (size_t)t.y0, ni = (size_t)t.y1;
             bool hgr = t.gr >= 0;
+            static int mgl = -1; if (mgl < 0) { const char* e = getenv("TTT_MG_LITE"); mgl = e && *e ? atoi(e) : 1; }
+            auto gplain = [&](const Job& q) {   // a static map group: the per-vertex flags of the lite check come from its row
+                if (q.gr < 0 || q.toon || q.fig || mgl <= 0) return false;
+                const float* P = gr_pt.data() + (size_t)q.gr * GR_PT * 4;
+                float tf = P[42 * 4 + 3], pf = P[43 * 4 + 3], wet = P[44 * 4], wu = P[44 * 4 + 1];
+                return !(wet > 0.0f || pf > 0.5f || (pf > 0.2f && glr_chg_x > 0.0f) || wu > 0.5f || (tf > 0.5f && glr_bolt_w != 0.0f));
+            };
+            bool gpl = hgr && gplain(t);
             while (i + 1 < queue.size() && i + 1 != cdk_at) {
                 const Job& q = queue[i + 1];
                 if (q.cls != 2 || q.st_tex != t.st_tex || q.sv != t.sv || (size_t)q.y0 != ib + ni) break;
+                gpl = gpl && gplain(q);
                 hgr |= q.gr >= 0;
                 if (olb_merge()) olbj(q);
                 gst(q);
@@ -5123,7 +5132,7 @@ static void glr_flush_queue() {
             if (cpe) cg[4] = perf_clock();
             gq_cat = gq_cls(t, e, mainw, hgr);
             GqZone gqz_(gq_cat);
-            bool lite = glr_st_lite && glr_lite_on() && !hgr && glr_vtx_plain(gv_vtx.data() + t.x0, (size_t)(queue[i].x0 + queue[i].x1 - t.x0));
+            bool lite = glr_st_lite && glr_lite_on() && (hgr ? gpl : glr_vtx_plain(gv_vtx.data() + t.x0, (size_t)(queue[i].x0 + queue[i].x1 - t.x0)));
             if (cpe) cg[5] = perf_clock();
             glr_draw_n++; if (lite) glr_lite_n++;
             if (glr_lite_keep) glr_use_draw(lite); else if (lite) glUseProgram(glr_lite);
