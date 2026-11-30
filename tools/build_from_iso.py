@@ -16,12 +16,20 @@ PATCHES = [('patch_border.py', ['--nivel', '2']), ('patch_name.py', ['--sin-avis
            ('patch_60fps.py', ['--layers', LAYERS]), ('patch_roster.py', [])]
 STEPS = ['iso', 'juego', 'parches', 'traducir', 'compilar', 'assets']
 ASSETS_VERSION = 1
-CXXFLAGS = '-O2 -std=c++17 -fno-strict-aliasing -w -I../../runtime -I.'
+CXXFLAGS = '-O1 -std=c++17 -fno-strict-aliasing -w -I../../runtime -I.'   # generated game code: half the -O2 compile time; the runtime keeps -O2 (RTFLAGS)
 SECTOR = 2048
 
 
 def say(*a):
+    if a and isinstance(a[0], str) and a[0] == '@fin': mark(None)
     print(*a, flush=True)
+
+
+TM = {'k': None, 't': 0.0}
+def mark(key):   # time of each step (and assets sub-step) in the log, to see where a build goes
+    now = time.time()
+    if TM['k']: print('tiempo: %s %.1f min' % (TM['k'], (now - TM['t']) / 60.0), flush=True)
+    TM['k'] = key; TM['t'] = now
 
 
 def fail(key, text):
@@ -30,6 +38,7 @@ def fail(key, text):
 
 
 def step(k, key):
+    mark(key)
     say('@paso %d %d %s' % (k, len(STEPS), key))
 
 
@@ -255,8 +264,9 @@ def main():
     if os.path.isdir(os.path.join(root, 'assets')):
         shutil.rmtree(os.path.join(root, 'assets'))
     def assets(line):
-        m = re.match(r'== (\d+)/(\d+) ', line)
+        m = re.match(r'== (\d+)/(\d+) (.*)', line)
         if m:
+            mark('assets: ' + m.group(3).strip())
             say('@avance %d %s' % (int(m.group(1)) - 1, m.group(2)))
     run([py, os.path.join(root, 'tools', 'port_assets.py'), '--colors', a.colors], root, 'assets', assets)
     open(ok_mark, 'w').write(str(ASSETS_VERSION))
