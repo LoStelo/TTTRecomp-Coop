@@ -48,14 +48,14 @@ def raw_source(d):
 
 
 def iso_entry(iso, sd, sector, size):
-    from extract_assets import iso_listar
+    from extract_assets import iso_listar, unpack_entry
     with open(iso, 'rb') as f:
         files = iso_listar(f)
         key = next((k for k in files if k.upper().endswith('USRDIR/PACKFILE.BIN')), None)
         if not key:
             raise SystemExit('PACKFILE.BIN not found in the ISO')
         f.seek((files[key][0] + sd + sector) * SECTOR)
-        return f.read(size)
+        return unpack_entry(f.read(size), size)
 
 
 def delta(target, sources):

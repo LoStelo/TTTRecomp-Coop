@@ -147,6 +147,20 @@ def construir_rutas(n, lista, voces, personajes, avisos):
 
 
 # PACKFILE
+# The game XORs the stored length with this value after decoding the index.
+# A zero stored length tells it to consume the virtual entry as plain bytes.
+PLAIN_ENTRY = CLAVE_ALT ^ CLAVE_SECTOR
+
+def unpack_entry(data, size):
+    if not data.startswith(b'\x1f\x8b\x08'):
+        return data
+    decoder = zlib.decompressobj(31)
+    plain = decoder.decompress(data, size + 1)
+    if not decoder.eof or len(plain) != size:
+        raise ValueError('Invalid compressed PACKFILE entry')
+    return plain
+
+
 def leer_indice(f, pk_lba, pk_tam, forzar):
     f.seek(pk_lba * SECTOR)
     cab = f.read(16)
@@ -286,6 +300,12 @@ def main():
         for i in range(1, n + 1):
             s, t, alt, cola = entradas[i]
             crc = 0
+            packed = False
+            if alt not in (None, PLAIN_ENTRY) and t:
+                f.seek((pk_lba + sd + s) * SECTOR)
+                packed = f.read(3) == b'\x1f\x8b\x08'
+                if packed:
+                    alt = PLAIN_ENTRY
             if not a.solo_manifiesto and not op.es_frances(rutas[i]):   # French is not extracted
                 f.seek((pk_lba + sd + s) * SECTOR)
                 datos = f.read(t)
@@ -293,6 +313,8 @@ def main():
                     avisos.append('entrada %d: el ISO se acaba antes, faltan %d bytes rellenados con ceros' % (i, t - len(datos)))
                     datos += b'\x00' * (t - len(datos))
                 crc = zlib.crc32(datos)
+                if packed:
+                    datos = unpack_entry(datos, t)
                 destino = os.path.join(dir_pk, rutas[i])
                 os.makedirs(os.path.dirname(destino), exist_ok=True)
                 with open(destino, 'wb') as o:
