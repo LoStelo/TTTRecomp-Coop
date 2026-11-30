@@ -154,14 +154,14 @@ static std::string link_real(const std::string& p);
 static std::atomic<uint64_t> open_n(0), open_us(0);
 // startup profile (TTT boot): time and calls per disc function, printed once after the scan
 struct DProf { std::atomic<uint64_t> us{0}, n{0}; };
-static DProf dprof[46];
-static const char* const DPROF_N[46] = {"tex_base_size", "list_tex: cabeceras PNG", "fecha (last_write_time)", "listado de carpeta", "fechas de enlaces", "list_tree (recorrido)", "at3_register (wav)", "png_cabecera", "list_tex", "list_vagp", "list_txt1", "bt3_scan", "bt3_anm_scan", "bt3_eff_scan", "bt3_file_scan", "list_pak (con hijos)", "pak_folder (con hijos)", "at3_entry",
+static DProf dprof[48];
+static const char* const DPROF_N[48] = {"tex_base_size", "list_tex: cabeceras PNG", "fecha (last_write_time)", "listado de carpeta", "fechas de enlaces", "list_tree (recorrido)", "at3_register (wav)", "png_cabecera", "list_tex", "list_vagp", "list_txt1", "bt3_scan", "bt3_anm_scan", "bt3_eff_scan", "bt3_file_scan", "list_pak (con hijos)", "pak_folder (con hijos)", "at3_entry",
                                         "list_tex: bloque BT3", "bt3_data: carga de P", "mod_type: listado", "list_pak: list_tree sin cache", "dmg: is_dir", "dmg: list_container", "dmg: pak cerrado", "list_pak: contenedor tocado por mod", "list_tex: cabecera sin cache", "list_tex: claves BT3 en cache",
                                         "mods: lista de mods", "mods: recorrido Packfile", "mods: recorrido Shared", "mods: revision de archivos", "mods: voces", "dir_sig (firma de carpeta)", "listado desde memo", "listado adelantado (hilos)",
-                                        "seleccion: sel_layout", "seleccion: ro_labels", "seleccion: atlas de etiquetas", "seleccion: ags::remap", "seleccion: ro_force", "mapas: stage_assets", "roster::load", "stages::load", "mods_list", "roster_png"};
+                                        "seleccion: sel_layout", "seleccion: ro_labels", "seleccion: atlas de etiquetas", "seleccion: ags::remap", "seleccion: ro_force", "mapas: stage_assets", "roster::load", "stages::load", "mods_list", "roster_png", "links_load", "roster_links"};
 struct DScope { int k; std::chrono::steady_clock::time_point t; DScope(int k_) : k(k_), t(std::chrono::steady_clock::now()) {} ~DScope() { dprof[k].us += (uint64_t)std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - t).count(); dprof[k].n++; } };
 static void dprof_print(const char* phase) {
-    for (int k = 0; k < 46; k++) if (dprof[k].n) printf("arranque: perfil %s: %s %llu veces, %llu ms\n", phase, DPROF_N[k], (unsigned long long)dprof[k].n, (unsigned long long)(dprof[k].us / 1000));
+    for (int k = 0; k < 48; k++) if (dprof[k].n) printf("arranque: perfil %s: %s %llu veces, %llu ms\n", phase, DPROF_N[k], (unsigned long long)dprof[k].n, (unsigned long long)(dprof[k].us / 1000));
     printf("arranque: perfil %s: aperturas de archivo %llu, %llu ms\n", phase, (unsigned long long)open_n, (unsigned long long)(open_us / 1000));
     for (auto& d : dprof) { d.us = 0; d.n = 0; }
 }
@@ -822,7 +822,7 @@ static void mod_shared_targets(const std::string& srel, int depth, std::vector<s
     for (size_t li = 0; li < link_list.size(); li++) {
         const auto& l = link_list[li];
         const std::string& lt = low_t[li];
-        if (ls != lt && ls.compare(0, lt.size() + 1, lt + "/") != 0) continue;
+        if (ls != lt && !(ls.size() > lt.size() && ls[lt.size()] == '/' && ls.compare(0, lt.size(), lt) == 0)) continue;
         std::string v = l.first + srel.substr(lt.size());
         if (v.compare(0, 7, "Shared/") == 0) { if (depth < 8) mod_shared_targets(v.substr(7), depth + 1, out); }
         else out.push_back(v);
@@ -887,12 +887,16 @@ static void mod_check(const std::string& id, const std::vector<std::string>& add
     DScope ds_(31);
     int warnings = 0;
     std::unordered_map<std::string, bool> dir_of;
+    std::vector<std::string> new_pre, map_pre;
+    for (auto& c : roster::defs().chars) if (!c.folder.empty()) new_pre.push_back(lower(c.folder) + "/");
+    for (auto& m : stages::defs().maps) { map_pre.push_back("maps/" + lower(m.id) + "/"); map_pre.push_back("maps/sfx/" + lower(m.id) + "/"); }
+    std::string r, unk, sub;
     for (auto& o : added) {
-        std::string r = lower(o), unk = r;
+        r = lower(o); unk = r;
         size_t pu = unk.find_last_of("./");
-        if (pu != std::string::npos && unk[pu] == '.') unk = unk.substr(0, pu) + ".unk";
+        if (pu != std::string::npos && unk[pu] == '.') { unk.resize(pu); unk += ".unk"; }
         bool reaches = mod_entries.count(r) || mod_entries.count(unk);
-        for (size_t p = r.find('/'); !reaches && p != std::string::npos; p = r.find('/', p + 1)) reaches = mod_entries.count(r.substr(0, p)) > 0;
+        for (size_t p = r.find('/'); !reaches && p != std::string::npos; p = r.find('/', p + 1)) { sub.assign(r, 0, p); reaches = mod_entries.count(sub) > 0; }
         const char* reason = nullptr;
         if (!reaches) reason = "no esta dentro de ninguna entrada";
         else {
@@ -904,9 +908,9 @@ static void mod_check(const std::string& id, const std::vector<std::string>& add
                 if (!d->second) reason = "su carpeta no existe en assets";
             }
         }
-        if (reason) for (auto& c : roster::defs().chars) if (!c.folder.empty() && r.compare(0, c.folder.size() + 1, lower(c.folder) + "/") == 0) reason = nullptr;   // a new character's folder
+        if (reason) for (auto& f : new_pre) if (r.compare(0, f.size(), f) == 0) { reason = nullptr; break; }   // a new character's folder
         if (reason) { size_t q = r.find("/color_"); int j = q == std::string::npos ? 0 : atoi(r.c_str() + q + 7); if (j >= 5 && j <= 10) reason = nullptr; }   // colours 5..10
-        if (reason) for (auto& m : stages::defs().maps) for (const std::string& f : {"maps/" + lower(m.id) + "/", "maps/sfx/" + lower(m.id) + "/"}) if (r.compare(0, f.size(), f) == 0) reason = nullptr;
+        if (reason) for (auto& f : map_pre) if (r.compare(0, f.size(), f) == 0) { reason = nullptr; break; }
         if (reason && r.compare(0, 7, "planet/") == 0) reason = nullptr;   // planet destruction transition packs (item 71)
         if (reason && r.compare(0, 15, "menus/bg_chars/") == 0) reason = nullptr;   // main menu flying characters (item 72)
         if (reason && warnings++ < 20) printf("mods: %s: %s %s\n", id.c_str(), o.c_str(), reason);
@@ -2364,7 +2368,7 @@ struct TexPng {
 };
 struct TexHeader { uint64_t sz = 0; int64_t date = 0; int w = 0, h = 0, colors = 0; };
 static std::vector<TexPng> tex_reg;
-static std::map<std::string, TexHeader> tex_hdr;
+static std::unordered_map<std::string, TexHeader> tex_hdr;
 static bool tex_hdr_dirty = false;
 static std::mutex tex_mutex;
 static int tex_log = -1, tex_enabled = 1, tex_fit = -1;
@@ -3529,9 +3533,10 @@ static bool list_tex(Container& c, const std::string& key, const std::string& fo
     bool rhg = ends_with(key, ".rhg"), psp = tex_psp(key);
     uint32_t n = (uint32_t)pngs.size(), cur;
     std::vector<uint32_t> ids;
+    const std::string lkey = lower(key) + "#";
     for (auto& p : pngs) {
         std::string real, k;
-        std::map<std::string, TexHeader>::iterator it;
+        decltype(tex_hdr)::iterator it;
         {
             DScope ds_h(1);
             real = mod_path(p.fpath);
@@ -3550,7 +3555,7 @@ static bool list_tex(Container& c, const std::string& key, const std::string& fo
         int tw = std::max(1, it->second.w / p.esc), th = std::max(1, it->second.h / p.esc);
         if (p.slot >= 0) t.icon = icons_slot_page(p.slot);
         else if (p.esc == 1 && !tex_explicit(p.name)) {
-            std::string ko = lower(key) + "#" + std::to_string(p.num);
+            std::string ko = lkey + std::to_string(p.num);
             auto o = tex_orig.find(ko);
             int ow = 0, oh = 0;
             if (o != tex_orig.end()) { ow = o->second.first; oh = o->second.second; }
@@ -3558,7 +3563,7 @@ static bool list_tex(Container& c, const std::string& key, const std::string& fo
             else { tex_orig[ko] = {tw, th}; tex_orig_dirty = true; }
             if (ow > 0 && oh > 0 && (ow != tw || oh != th)) { tw = ow; th = oh; t.scale = std::max(1, it->second.w / ow); }
         } else {
-            std::string ko = lower(key) + "#" + std::to_string(p.num);
+            std::string ko = lkey + std::to_string(p.num);
             if (!tex_orig.count(ko)) { tex_orig[ko] = {tw, th}; tex_orig_dirty = true; }
         }
         t.bpp = t.colors > 0 && t.colors <= 16 ? 4 : 8;
@@ -6885,8 +6890,8 @@ static bool disc_init() {
     double t0 = (double)clock() / CLOCKS_PER_SEC;
     v = getenv("TTT_DISC_RESCAN");
     disc_rescan = v && atoi(v);
-    links_load();
-    roster_links();
+    { DScope d_(46); links_load(); }
+    { DScope d_(47); roster_links(); }
     psp_boot_mark("disco: enlaces de Shared");
     txt1_info_load();
     if (!disc_rescan) { disc_cache_read(); tex_hdr_read(); }
