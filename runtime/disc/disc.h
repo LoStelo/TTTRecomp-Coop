@@ -154,13 +154,14 @@ static std::string link_real(const std::string& p);
 static std::atomic<uint64_t> open_n(0), open_us(0);
 // startup profile (TTT boot): time and calls per disc function, printed once after the scan
 struct DProf { std::atomic<uint64_t> us{0}, n{0}; };
-static DProf dprof[36];
-static const char* const DPROF_N[36] = {"tex_base_size", "list_tex: cabeceras PNG", "fecha (last_write_time)", "listado de carpeta", "fechas de enlaces", "list_tree (recorrido)", "at3_register (wav)", "png_cabecera", "list_tex", "list_vagp", "list_txt1", "bt3_scan", "bt3_anm_scan", "bt3_eff_scan", "bt3_file_scan", "list_pak (con hijos)", "pak_folder (con hijos)", "at3_entry",
+static DProf dprof[46];
+static const char* const DPROF_N[46] = {"tex_base_size", "list_tex: cabeceras PNG", "fecha (last_write_time)", "listado de carpeta", "fechas de enlaces", "list_tree (recorrido)", "at3_register (wav)", "png_cabecera", "list_tex", "list_vagp", "list_txt1", "bt3_scan", "bt3_anm_scan", "bt3_eff_scan", "bt3_file_scan", "list_pak (con hijos)", "pak_folder (con hijos)", "at3_entry",
                                         "list_tex: bloque BT3", "bt3_data: carga de P", "mod_type: listado", "list_pak: list_tree sin cache", "dmg: is_dir", "dmg: list_container", "dmg: pak cerrado", "list_pak: contenedor tocado por mod", "list_tex: cabecera sin cache", "list_tex: claves BT3 en cache",
-                                        "mods: lista de mods", "mods: recorrido Packfile", "mods: recorrido Shared", "mods: revision de archivos", "mods: voces", "dir_sig (firma de carpeta)", "listado desde memo", "listado adelantado (hilos)"};
+                                        "mods: lista de mods", "mods: recorrido Packfile", "mods: recorrido Shared", "mods: revision de archivos", "mods: voces", "dir_sig (firma de carpeta)", "listado desde memo", "listado adelantado (hilos)",
+                                        "seleccion: sel_layout", "seleccion: ro_labels", "seleccion: atlas de etiquetas", "seleccion: ags::remap", "seleccion: ro_force", "mapas: stage_assets", "roster::load", "stages::load", "mods_list", "roster_png"};
 struct DScope { int k; std::chrono::steady_clock::time_point t; DScope(int k_) : k(k_), t(std::chrono::steady_clock::now()) {} ~DScope() { dprof[k].us += (uint64_t)std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - t).count(); dprof[k].n++; } };
 static void dprof_print(const char* phase) {
-    for (int k = 0; k < 36; k++) if (dprof[k].n) printf("arranque: perfil %s: %s %llu veces, %llu ms\n", phase, DPROF_N[k], (unsigned long long)dprof[k].n, (unsigned long long)(dprof[k].us / 1000));
+    for (int k = 0; k < 46; k++) if (dprof[k].n) printf("arranque: perfil %s: %s %llu veces, %llu ms\n", phase, DPROF_N[k], (unsigned long long)dprof[k].n, (unsigned long long)(dprof[k].us / 1000));
     printf("arranque: perfil %s: aperturas de archivo %llu, %llu ms\n", phase, (unsigned long long)open_n, (unsigned long long)(open_us / 1000));
     for (auto& d : dprof) { d.us = 0; d.n = 0; }
 }
@@ -177,7 +178,10 @@ static FILE* open_file(const std::string& fpath, const char* modo, bool base_onl
     FILE* f = fopen(r.c_str(), modo);
 #endif
     open_n++;
-    open_us += (uint64_t)std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - t0).count();
+    uint64_t us_ = (uint64_t)std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - t0).count();
+    open_us += us_;
+    static std::atomic<int> slow_n{0};
+    if (!disc_ready && us_ >= 1000 && slow_n++ < 40) printf("arranque: apertura lenta %llu us: %s\n", (unsigned long long)us_, r.c_str());
     return f;
 }
 
@@ -812,14 +816,32 @@ static void mod_walk(const std::string& real, const std::string& rel, const std:
 
 // a mod's Shared/ file reaches every Packfile path whose shared link resolves to it (nested links included)
 static void mod_shared_targets(const std::string& srel, int depth, std::vector<std::string>& out) {
+    static std::vector<std::string> low_t;
+    if (low_t.size() != link_list.size()) { low_t.clear(); for (auto& l : link_list) low_t.push_back(lower(l.second)); }
     std::string ls = lower(srel);
-    for (auto& l : link_list) {
-        std::string lt = lower(l.second);
+    for (size_t li = 0; li < link_list.size(); li++) {
+        const auto& l = link_list[li];
+        const std::string& lt = low_t[li];
         if (ls != lt && ls.compare(0, lt.size() + 1, lt + "/") != 0) continue;
         std::string v = l.first + srel.substr(lt.size());
         if (v.compare(0, 7, "Shared/") == 0) { if (depth < 8) mod_shared_targets(v.substr(7), depth + 1, out); }
         else out.push_back(v);
     }
+}
+// per mod folder: key -> first entry with it, extended when the list grows
+static std::unordered_map<std::string, std::pair<size_t, std::unordered_map<std::string, size_t>>> mv_idx;
+static const DirEntry* mv_find(const std::string& rel, std::vector<DirEntry>& list, bool num, bool t1, const std::string& k) {
+    auto& ix = mv_idx[rel];
+    for (int pass = 0; pass < 2; pass++) {
+        if (ix.first > list.size()) { ix.first = 0; ix.second.clear(); }
+        for (; ix.first < list.size(); ix.first++) ix.second.emplace(mod_key(list[ix.first].name, list[ix.first].dir, num, t1), ix.first);
+        auto it = ix.second.find(k);
+        if (it == ix.second.end()) return nullptr;
+        const DirEntry& o = list[it->second];
+        if (mod_key(o.name, o.dir, num, t1) == k) return &o;
+        ix.first = 0; ix.second.clear();
+    }
+    return nullptr;
 }
 static void mod_add_virtual(const std::string& vpath, const DirEntry& f, const std::string& real, int& n, int& covered, std::vector<std::string>& added) {
     std::string rel;
@@ -829,8 +851,7 @@ static void mod_add_virtual(const std::string& vpath, const DirEntry& f, const s
         auto& list = mod_dirs[rel];
         bool num = mod_numbered(rel), t1 = ends_with(rel, ".txt1");
         std::string k = mod_key(seg, true, num, t1);
-        const DirEntry* already = nullptr;
-        for (auto& o : list) if (mod_key(o.name, o.dir, num, t1) == k) { already = &o; break; }
+        const DirEntry* already = mv_find(rel, list, num, t1, k);
         if (already && !already->dir) { covered++; return; }
         if (!already) list.push_back({seg, 0, f.date, true});
         rel = rel.empty() ? lower(seg) : rel + "/" + lower(seg);
@@ -840,7 +861,7 @@ static void mod_add_virtual(const std::string& vpath, const DirEntry& f, const s
     DirEntry e = f;
     e.name = mod_legacy_at3(rel, vpath.substr(a));
     std::string k = mod_key(e.name, false, num, t1);
-    for (auto& o : list) if (mod_key(o.name, o.dir, num, t1) == k) { covered++; return; }
+    if (mv_find(rel, list, num, t1, k)) { covered++; return; }
     list.push_back(e);
     mod_files[rel.empty() ? lower(e.name) : rel + "/" + lower(e.name)] = real;
     added.push_back(vpath);
@@ -908,6 +929,7 @@ static bool roster_blank_png(const std::string& path, int w, int h);
 static std::map<int, std::array<uint32_t, 3>> ro_big;   // menu number -> select AGS, room AGS, RHG (1-based pak entries)
 
 static void ro_force(const std::string& srel, const std::string& src, int& n) {   // a port file over Shared srel, above any mod
+    DScope ds_(40);
     std::vector<std::string> vs;
     mod_shared_targets(srel, 0, vs);
     std::string real = link_real(src);   // a Shared file can be a link: mod files are read without resolving links
@@ -925,7 +947,13 @@ static void ro_force(const std::string& srel, const std::string& src, int& n) { 
         }
         it->second = real;
         size_t c = rel.find_last_of('/');
-        for (auto& e : mod_dirs[rel.substr(0, c)]) if (lower(e.name) == rel.substr(c + 1)) { e.sz = sz; e.date = date; }
+        const char* nm = rel.c_str() + (c == std::string::npos ? 0 : c + 1);
+        size_t nl = strlen(nm);
+        for (auto& e : mod_dirs[rel.substr(0, c)]) {
+            if (e.name.size() != nl) continue;
+            size_t q = 0; while (q < nl && tolower((unsigned char)e.name[q]) == (unsigned char)nm[q]) q++;
+            if (q == nl) { e.sz = sz; e.date = date; }
+        }
     }
 }
 
@@ -1228,8 +1256,9 @@ static void roster_assets(const std::string& root_d) {
             if (src.empty()) src = sh + arel;
             std::vector<uint8_t> in, out;
             if (!read_file(src, in, true)) { printf("roster: no se pudo leer %s\n", arel.c_str()); continue; }
-            if (k >= 2) { ro_labels(root_d, prel, pk[1], k - 2, in, count, srcm, tex, files); ro_atlas_flush(); }
-            if (!ags::remap(in, count, srcm, tex, out)) { printf("roster: no se pudo ampliar %s\n", arel.c_str()); continue; }
+            if (k >= 2) { { DScope dl_(37); ro_labels(root_d, prel, pk[1], k - 2, in, count, srcm, tex, files); } DScope da_(38); ro_atlas_flush(); }
+            bool rm_; { DScope dr_(39); rm_ = ags::remap(in, count, srcm, tex, out); }
+            if (!rm_) { printf("roster: no se pudo ampliar %s\n", arel.c_str()); continue; }
             std::string dst = cache + "/" + pk[1] + "_" + K[k].ags;
             std::vector<uint8_t> old;
             if (!read_file(dst, old, true) || old != out) { FILE* f = fopen(dst.c_str(), "wb"); if (f) { fwrite(out.data(), 1, out.size(), f); fclose(f); } }
@@ -1483,6 +1512,7 @@ int psp_voice_codes(std::vector<std::string>* codes) {
 }
 
 static void mods_init() {
+    mv_idx.clear();
     mod_active.clear();
     voice_packs.clear();
     std::string root_d = mods_root_of(disc_dir);
@@ -1561,10 +1591,10 @@ static void mods_init() {
         }
     }
     psp_boot_mark("mods: carpetas recorridas");
-    sel_layout();   // before the roster: its per-number AGS (015, 017...) are widened from the layout's when it has them
+    { DScope d_(36); sel_layout(); }   // before the roster: its per-number AGS (015, 017...) are widened from the layout's when it has them
     roster_assets(root_d);
     psp_boot_mark("mods: seleccion de personajes");
-    stage_assets(root_d);
+    { DScope d_(41); stage_assets(root_d); }
     psp_boot_mark("mods: seleccion de mapas");
     mod_enabled = !mod_files.empty();
     voice_resolve();
@@ -2818,7 +2848,7 @@ static void hc_load() {
     hc_loaded = true;
     FILE* f = fopen((disc_dir + "/cache/headers.txt").c_str(), "r");
     if (!f) return;
-    char line[4096];
+    static char line[65536];
     if (!fgets(line, sizeof(line), f) || strncmp(line, "# headers v1", 12)) { fclose(f); return; }
     while (fgets(line, sizeof(line), f)) {
         char* tab = strchr(line, '\t');
@@ -3749,6 +3779,12 @@ static void build_tex(const Container& c, const std::string& key, uint8_t* d) {
 
 // PPVA table of the sibling .pphd: offset, rate and length per index (length 0 is an empty slot)
 static bool pphd_table(const std::string& fpath, std::vector<Part>& table) {
+    std::string real_ = hc_real(fpath, false);
+    std::vector<int64_t> hv;
+    if (hc_get('P', real_, hv) && !hv.empty() && hv.size() == 1 + 4 * (size_t)hv[0]) {
+        for (int64_t i = 0; i < hv[0]; i++) { Part q; q.off = (uint32_t)hv[1 + 4 * i]; q.freq = (uint32_t)hv[2 + 4 * i]; q.sz = (uint32_t)hv[3 + 4 * i]; q.idx = (int)hv[4 + 4 * i]; q.type = 3; table.push_back(q); }
+        if (!table.empty()) return true;
+    }
     FILE* f = open_file(fpath, "rb");
     if (!f) return false;
     std::vector<uint8_t> d;
@@ -3777,7 +3813,10 @@ static bool pphd_table(const std::string& fpath, std::vector<Part>& table) {
             Part q; q.off = o; q.freq = fr; q.sz = l >= 0x80000000u ? 0 : l; q.idx = (int)i + 1; q.type = 3;
             table.push_back(q);
         }
-        if (!table.empty()) return true;
+        if (!table.empty()) {
+            if (table.size() <= 1200) { hv.assign(1, (int64_t)table.size()); for (auto& q : table) { hv.push_back(q.off); hv.push_back(q.freq); hv.push_back(q.sz); hv.push_back(q.idx); } hc_put('P', real_, hv); }
+            return true;
+        }
     }
     return false;
 }
@@ -4233,6 +4272,7 @@ static void bt3_file_scan(Container& c, const std::string& key, const std::strin
         Part& q = c.parts[idx[j]];
         q.type = 9; q.id = kinds[j]; q.sz = z->num[0];
     }
+    if (cached == (int)idx.size()) return;
     {
         Bt3Lock g;
         for (size_t j = 0; j < idx.size(); j++) { if (have[j]) continue; Bt3Conv* b = bt3_conv(reals[j], kinds[j]); if (b) { made[j] = *b; have[j] = 1; } }
@@ -4253,7 +4293,6 @@ static void bt3_file_scan(Container& c, const std::string& key, const std::strin
     }
     double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
     static int logs = 0;
-    if (cached == (int)idx.size()) return;
     if (logs++ < 60) printf("disc: %s: archivos BT3, %d animaciones canm, %d paks de VFX, %d texturas dbt a atex%s en %.0f ms\n", key.c_str(), anm, vfx, tex,
                             bad ? (", " + std::to_string(bad) + " con error").c_str() : "", ms);
 }
@@ -5923,9 +5962,9 @@ static void roster_entries(uint8_t* header, uint32_t empty_sz, uint32_t* distinc
     std::string root_d = mods_root_of(disc_dir);
     std::vector<std::string> ids;
     const char* e = getenv("TTT_MODS");
-    if (!(e && !strcmp(e, "0"))) for (auto& m : mods_list(root_d)) if (m.enabled) ids.push_back(m.id);
-    roster::load(root_d, ids);
-    stages::load(root_d, ids);
+    if (!(e && !strcmp(e, "0"))) { DScope d_(44); for (auto& m : mods_list(root_d)) if (m.enabled) ids.push_back(m.id); }
+    { DScope d_(42); roster::load(root_d, ids); }
+    { DScope d_(43); stages::load(root_d, ids); }
     auto& d = roster::defs();
     auto& sd = stages::defs();
     if ((d.chars.empty() && sd.maps.empty()) || disc_pk.size() != roster::MODEL_BASE) return;
@@ -5987,6 +6026,7 @@ static bool roster_blank_png(const std::string& path, int w, int h) {
     return roster_png(path, w, h, std::vector<uint32_t>((size_t)w * h, 0));
 }
 static bool roster_png(const std::string& path, int w, int h, const std::vector<uint32_t>& px) {   // RGBA, 8 bits
+    DScope ds_(45);
     std::vector<uint8_t> raw, z;
     for (int y = 0; y < h; y++) { raw.push_back(0); const uint8_t* r = (const uint8_t*)&px[(size_t)y * w]; raw.insert(raw.end(), r, r + (size_t)w * 4); }
     bt3::zlib_compress(raw.data(), (uint32_t)raw.size(), z);
