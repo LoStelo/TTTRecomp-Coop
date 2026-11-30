@@ -4393,7 +4393,7 @@ static bool list_pak(Container& c, const std::string& key, const std::string& fo
 
 static bool list_container(Container& c, const std::string& key, const std::string& folder, int type) {
     bool ok = type == 4 ? list_tex(c, key, folder) : type == 3 ? list_vagp(c, key, folder) : type == 2 ? list_txt1(c, key, folder) : list_pak(c, key, folder);
-    if (ok) disc_containers[key] = c;
+    if (ok) disc_containers[key] = std::move(c);   // callers never read c afterwards
     return ok;
 }
 
