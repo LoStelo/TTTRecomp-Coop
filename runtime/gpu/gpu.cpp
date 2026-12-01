@@ -1228,6 +1228,12 @@ void psp_bt3_pak(uint32_t pak, uint32_t src) {
     std::lock_guard<std::mutex> g(tpal_mx);
     if (src) bt3_pak_src[pak] = src; else bt3_pak_src.erase(pak);
 }
+void psp_bt3_pak_clear(uint32_t lo, uint32_t hi) {   // any read over an old character pak forgets its BT3 source
+    std::lock_guard<std::mutex> g(tpal_mx);
+    if (bt3_pak_src.empty()) return;
+    auto it = bt3_pak_src.lower_bound(lo);
+    while (it != bt3_pak_src.end() && it->first < hi) it = bt3_pak_src.erase(it);
+}
 int psp_tpal_bt3(uint32_t sig, uint32_t src, const uint8_t* d, int n) {   // 0 new, 1 same, 2 replaced with other ramps, 3 no ramps (kept), 4 no ramps
     std::lock_guard<std::mutex> g(tpal_mx);
     bool ok = d && n >= 8;
@@ -1379,7 +1385,20 @@ static uint32_t toon_tpal(uint32_t hdr, int mat) {
             set->e.clear();
             static std::map<std::array<uint8_t, 64>, uint8_t> shared;   // BT3 ramps: one row per distinct ramp, shared by every model
             if (src == 3 || set->live == 3) rows.clear();
-            if (rows.size() < n && tpal_rows.size() + n > 255) { tpal_rows.clear(); rows.clear(); shared.clear(); for (auto& t : tpal_sets) { t.e.clear(); if (&t != set) t.hash = 0; } }
+            uint32_t need = n;
+            if (src == 3) {   // shared BT3 ramps already in the table take no new row
+                need = 0;
+                for (uint32_t i = 0; i < n; i++) {
+                    std::array<uint8_t, 64> r; memcpy(r.data(), &d[8 + 72 * i + 8], 64);
+                    auto it = shared.find(r);
+                    if (!(it != shared.end() && it->second <= tpal_rows.size() && tpal_rows[it->second - 1] == r)) need++;
+                }
+            }
+            if (rows.size() < n && tpal_rows.size() + need > 255) {
+                static int flogs = 0;
+                if (flogs++ < 10) printf("cel: tabla de rampas llena (%zu filas), se reinicia\n", tpal_rows.size());
+                tpal_rows.clear(); rows.clear(); shared.clear(); for (auto& t : tpal_sets) { t.e.clear(); if (&t != set) t.hash = 0; }
+            }
             for (uint32_t i = 0; i < n; i++) {
                 const uint8_t* e = &d[8 + 72 * i];
                 std::array<uint8_t, 64> r; memcpy(r.data(), e + 8, 64);
@@ -1412,8 +1431,8 @@ static uint32_t toon_tpal(uint32_t hdr, int mat) {
                 bool reg = false;
                 { std::lock_guard<std::mutex> g(tpal_mx); reg = bt3_ramps(*set) != nullptr; }
                 std::string ms; for (int m : q.miss) { if (ms.size() > 60) { ms += " ..."; break; } ms += " " + std::to_string(m); }
-                printf("cel: diagnostico BT3, modelo 0x%08X, firma 0x%08X, fuente %s, rampas BT3 registradas %s, %d materiales, %d de %d dibujos con rampa, sin rampa:%s\n",
-                       hdr, set->sig, set->live == 1 ? "editor" : set->live == 2 ? "pak (.tpal)" : set->live == 3 ? "BT3" : "ninguna", reg ? "si" : "no", (int)set->e.size(), q.hits, q.calls, ms.empty() ? " ninguno" : ms.c_str());
+                printf("cel: diagnostico BT3, modelo 0x%08X, firma 0x%08X, pak 0x%08X, origen 0x%08X, filas %zu, fuente %s, rampas BT3 registradas %s, %d materiales, %d de %d dibujos con rampa, sin rampa:%s\n",
+                       hdr, set->sig, set->pak, set->src, tpal_rows.size(), set->live == 1 ? "editor" : set->live == 2 ? "pak (.tpal)" : set->live == 3 ? "BT3" : "ninguna", reg ? "si" : "no", (int)set->e.size(), q.hits, q.calls, ms.empty() ? " ninguno" : ms.c_str());
             }
         }
     }
@@ -8302,7 +8321,7 @@ std::string psp_gpu_bm_cpu(bool reset) {
 
 // native fighter bodies (EBOOT_TTT 161): the CALL into [ent + 0x16C0] is consumed here instead of by the list walker
 // fighter model read once (pMdl parts at +0x60, submesh blocks: count, then 16-byte entries: vertices, bones, 4 bone ids, VTYPE, vertex offset)
-struct NfSub { uint32_t va, vt; uint16_t n, nb, st; uint8_t bone[4]; int part; };
+struct NfSub { uint32_t va, vt; uint16_t n, nb, st; uint8_t bone[4]; int part, key; };
 struct NfMdl { uint32_t sig = 0; int parts = 0, faces = 0, maxb = 0, strip = 0, maxid = -1; uint32_t nv = 0; std::vector<NfSub> sub; std::unordered_map<uint32_t, int> by_va; };
 static std::unordered_map<uint32_t, NfMdl> nf_mdls;
 static uint64_t nf_ck_n[8];
@@ -8325,6 +8344,7 @@ static int nf_read(uint32_t hdr, int part0, NfMdl& M) {
             b.n = (uint16_t)psp_l16(s); b.nb = (uint16_t)psp_l16(s + 2);
             for (int k = 0; k < 4; k++) b.bone[k] = (uint8_t)psp_l8(s + 4 + k);
             b.vt = psp_l32(s + 8); b.va = (nf_gp(vo) ? vo : t7 + vo) & 0x0FFFFFFFu; b.part = part0 + (int)i;
+            { uint32_t tk = psp_l16(e + 0x10); b.key = tk & 0x8000 ? (int)(tk & 0xFF) : (int)psp_l8(e); }   // BT3: texture key apart from the shared material
             if (b.nb > 4) return -5;
             b.st = (uint16_t)format(b.vt & 0xFFFFFF).stride;
             for (int k = 0; k < b.nb; k++) if (b.bone[k] != 0xFF) M.maxid = std::max(M.maxid, (int)b.bone[k]);
@@ -8739,6 +8759,7 @@ int psp_gpu_fig_body(uint32_t pc0, uint32_t stop, uint32_t* gbase, uint32_t* wor
             int16_t ts[8]; memcpy(ts, sl, sizeof ts);
             uint32_t va = v_addr & 0x0FFFFFFFu, r10 = R[0x10], vt = R[0x12] & 0xFFFFFF, last = pc;
             Fmt f0 = format(vt);
+            int k0 = -1;
             for (uint32_t q = pc; q < end; q += 4) {
                 uint32_t qw = psp_l32(q), qa = qw & 0xFFFFFF; int qc = (int)(qw >> 24);
                 if (qc == 0x2A || qc == 0x2B || qc == 0xFF) continue;
@@ -8755,6 +8776,7 @@ int psp_gpu_fig_body(uint32_t pc0, uint32_t stop, uint32_t* gbase, uint32_t* wor
                 const NfSub& b = md->sub[(size_t)f->second];
                 int ty = (int)((qa >> 16) & 7);
                 if ((b.vt & 0xFFFFFF) != vt || b.n != (qa & 0xFFFF) || ty < 3 || ty > 5) break;
+                if (k0 < 0) k0 = b.key; else if (b.key != k0) break;   // another texture of a merged material: its own run
                 nf_run.sub.push_back(f->second); nf_run.ty.push_back((uint8_t)ty); last = q;
                 sl_set(ts, b); nf_run.sl.insert(nf_run.sl.end(), ts, ts + 8);
                 va += (qa & 0xFFFF) * b.st;

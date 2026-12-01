@@ -2672,6 +2672,7 @@ static Bt3Data* bt3_data(const std::string& real) {   // bt3_mx held; real = P f
 uint32_t psp_tpal_sig(const uint8_t* m, size_t n);
 int psp_tpal_bt3(uint32_t sig, uint32_t src, const uint8_t* d, int n);
 void psp_bt3_pak(uint32_t pak, uint32_t src);
+void psp_bt3_pak_clear(uint32_t lo, uint32_t hi);
 static uint32_t bt3_src_id(const std::string& real) { uint32_t h = 2166136261u; for (unsigned char c : real) h = (h ^ c) * 16777619u; return h ? h : 1; }
 // a character pak read at guest address: its BT3 source, so ramps and metal follow the colour (and damaged) and not the model signature
 static void bt3_pak_read(uint32_t guest, int idx) {
@@ -7265,7 +7266,7 @@ static uint32_t disc_read(uint64_t pos, uint8_t* dst, uint32_t n) {
         }
         uint8_t* d = dst + (a - pos);
         uint32_t amount = (uint32_t)(b - a);
-        if (t.type == 2 && a == start) { bt3_pak_read((uint32_t)(d - psp_mem), t.idx); }
+        if (t.type == 2 && d >= psp_mem + 0x08000000u && d < psp_mem + 0x0C000000u) { psp_bt3_pak_clear((uint32_t)(d - psp_mem), (uint32_t)(d - psp_mem) + amount); if (a == start) bt3_pak_read((uint32_t)(d - psp_mem), t.idx); }
         const std::string* vr = t.type == 2 ? voice_raw_file((size_t)t.idx) : nullptr;
         if (t.type == 1) {
             memcpy(d, disc_index.data() + (a - start), std::min<uint64_t>(amount, disc_index.size() - (a - start)));
