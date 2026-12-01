@@ -562,7 +562,13 @@ def main():
     elif a.make:
         make(a)
     elif a.apply or a.check:
-        sys.exit(1 if apply(a.apply, a.iso, a.force) else 0)
+        bad = apply(a.apply, a.iso, a.force)
+        if a.apply:
+            try:
+                os.remove(os.path.join(BASE, 'assets', 'cache', 'ls_index.bin'))
+            except OSError:
+                pass
+        sys.exit(1 if bad else 0)
     else:
         ap.print_help()
 

@@ -340,7 +340,7 @@ static std::string to_utf8(const wchar_t* w) {
     if (n > 1) WideCharToMultiByte(CP_UTF8, 0, w, -1, &s[0], n, nullptr, nullptr);
     return s;
 }
-static void list_dir_raw(const std::string& folder, std::vector<DirEntry>& out) {
+static void list_dir_sys(const std::string& folder, std::vector<DirEntry>& out) {
     WIN32_FIND_DATAW fd;
     HANDLE h = FindFirstFileExW((to_utf16(folder) + L"\\*").c_str(), FindExInfoBasic, &fd, FindExSearchNameMatch, nullptr, FIND_FIRST_EX_LARGE_FETCH);
     if (h == INVALID_HANDLE_VALUE) return;
@@ -356,7 +356,7 @@ static void list_dir_raw(const std::string& folder, std::vector<DirEntry>& out) 
     FindClose(h);
 }
 #else
-static void list_dir_raw(const std::string& folder, std::vector<DirEntry>& out) {
+static void list_dir_sys(const std::string& folder, std::vector<DirEntry>& out) {
     std::error_code ec;
     for (auto& p : std::filesystem::directory_iterator(std::filesystem::u8path(folder), ec)) {
         DirEntry e;
@@ -368,6 +368,109 @@ static void list_dir_raw(const std::string& folder, std::vector<DirEntry>& out) 
     }
 }
 #endif
+// persistent listing index of assets/ (not cache/, not mods): cache/ls_index.bin, valid while the manifest is the same file; the port's
+// watcher drops it on any change under assets/ while it runs, asset_patches.py when it applies patches. TTT_LS_INDEX=0 turns it off
+static std::unordered_map<std::string, std::vector<DirEntry>> lx_map, lx_rec;
+static std::mutex lx_mx;
+static std::string lx_root;
+static bool lx_on = false;
+static std::atomic<bool> lx_dropped{false};
+static uint64_t lx_stamp = 0;
+static int lx_hit = 0, lx_miss = 0;
+static const uint32_t LX_VER = 1;
+static bool lx_mine(const std::string& k) { return !lx_root.empty() && k.compare(0, lx_root.size(), lx_root) == 0 && (k.size() == lx_root.size() || k[lx_root.size()] == '/') && k.find("/..", lx_root.size()) == std::string::npos && k.find("/cache", lx_root.size()) == std::string::npos; }   // assets/../mods is not assets
+static void list_dir_raw(const std::string& folder, std::vector<DirEntry>& out) {
+    if (!lx_on) { list_dir_sys(folder, out); return; }
+    std::string k = lower(folder);
+    while (!k.empty() && k.back() == '/') k.pop_back();
+    if (!lx_mine(k)) { list_dir_sys(folder, out); return; }
+    {
+        std::lock_guard<std::mutex> g(lx_mx);
+        auto it = lx_map.find(k);
+        if (it != lx_map.end()) { out.insert(out.end(), it->second.begin(), it->second.end()); lx_hit++; return; }
+    }
+    std::vector<DirEntry> v;
+    list_dir_sys(folder, v);
+    out.insert(out.end(), v.begin(), v.end());
+    std::lock_guard<std::mutex> g(lx_mx);
+    lx_miss++;
+    lx_rec[k] = std::move(v);
+}
+static std::string lx_file() { return lx_root + "/cache/ls_index.bin"; }
+static void lx_drop(const char* why) {
+    if (lx_dropped.exchange(true)) return;
+    std::error_code ec;
+    if (std::filesystem::remove(std::filesystem::u8path(lx_file()), ec)) printf("disc: indice de carpetas descartado (%s)\n", why);
+}
+void psp_disc_index_drop() { if (!lx_root.empty()) lx_drop("pedido desde Desarrollo"); }
+static uint64_t lx_sig(const std::string& p) {
+    std::error_code ec;
+    auto fp = std::filesystem::u8path(p);
+    uint64_t sz = (uint64_t)std::filesystem::file_size(fp, ec);
+    if (ec) return 0;
+    uint64_t t = (uint64_t)std::filesystem::last_write_time(fp, ec).time_since_epoch().count();
+    return (sz * 0x9E3779B97F4A7C15ull) ^ t;
+}
+static void lx_load(const std::string& root) {
+    const char* e = getenv("TTT_LS_INDEX");
+    if (e && *e == '0') return;
+    lx_root = lower(root);
+    while (!lx_root.empty() && lx_root.back() == '/') lx_root.pop_back();
+    lx_stamp = lx_sig(root + "/manifiesto.txt") ^ (lx_sig(root + "/shared.txt") * 31) ^ (lx_sig(root + "/.port_assets_ok") * 131) ^ LX_VER;
+    lx_on = true;
+    FILE* f = fopen(lx_file().c_str(), "rb");
+    if (!f) { printf("disc: indice de carpetas: sin archivo, se arma en este arranque\n"); return; }
+    std::vector<uint8_t> d;
+    fseek(f, 0, SEEK_END); long n = ftell(f); fseek(f, 0, SEEK_SET);
+    if (n > 16) { d.resize((size_t)n); if (fread(d.data(), 1, d.size(), f) != d.size()) d.clear(); }
+    fclose(f);
+    size_t o = 0;
+    auto u32 = [&](uint32_t& v) { if (o + 4 > d.size()) return false; memcpy(&v, &d[o], 4); o += 4; return true; };
+    auto u64 = [&](uint64_t& v) { if (o + 8 > d.size()) return false; memcpy(&v, &d[o], 8); o += 8; return true; };
+    auto str = [&](std::string& v) { uint32_t l; if (!u32(l) || o + l > d.size()) return false; v.assign((const char*)&d[o], l); o += l; return true; };
+    uint32_t mg = 0, nd = 0; uint64_t st = 0;
+    if (!u32(mg) || mg != 0x584C5454u || !u64(st) || st != lx_stamp || !u32(nd)) { printf("disc: indice de carpetas viejo, se rearma\n"); return; }
+    lx_map.reserve(nd);
+    for (uint32_t i = 0; i < nd; i++) {
+        std::string k; uint32_t ne;
+        if (!str(k) || !u32(ne)) { lx_map.clear(); printf("disc: indice de carpetas danado, se rearma\n"); return; }
+        std::vector<DirEntry>& v = lx_map[k];
+        v.resize(ne);
+        for (auto& x : v) {
+            uint64_t dt; uint32_t fl;
+            if (!str(x.name) || !u64(x.sz) || !u64(dt) || !u32(fl)) { lx_map.clear(); printf("disc: indice de carpetas danado, se rearma\n"); return; }
+            x.date = (int64_t)dt; x.dir = fl & 1;
+        }
+    }
+    printf("disc: indice de carpetas: %u carpetas\n", nd);
+}
+static void lx_save() {
+    if (!lx_on) return;
+    lx_on = false;   // the index serves the startup scan only: later listings (reload, tools) read the disk
+    printf("disc: indice de carpetas: %d carpetas servidas, %d leidas del disco\n", lx_hit, lx_miss);
+    if (!lx_miss || lx_dropped) return;
+    std::lock_guard<std::mutex> g(lx_mx);
+    for (auto& kv : lx_rec) lx_map[kv.first] = std::move(kv.second);
+    lx_rec.clear();
+    std::vector<uint8_t> d;
+    auto u32 = [&](uint32_t v) { size_t o = d.size(); d.resize(o + 4); memcpy(&d[o], &v, 4); };
+    auto u64 = [&](uint64_t v) { size_t o = d.size(); d.resize(o + 8); memcpy(&d[o], &v, 8); };
+    auto str = [&](const std::string& v) { u32((uint32_t)v.size()); d.insert(d.end(), v.begin(), v.end()); };
+    u32(0x584C5454u); u64(lx_stamp); u32((uint32_t)lx_map.size());
+    for (auto& kv : lx_map) {
+        str(kv.first); u32((uint32_t)kv.second.size());
+        for (auto& x : kv.second) { str(x.name); u64(x.sz); u64((uint64_t)x.date); u32(x.dir ? 1u : 0u); }
+    }
+    std::error_code ec;
+    std::filesystem::create_directories(std::filesystem::u8path(lx_root + "/cache"), ec);
+    std::string tmp = lx_file() + ".tmp";
+    FILE* f = fopen(tmp.c_str(), "wb");
+    if (!f) return;
+    bool ok = fwrite(d.data(), 1, d.size(), f) == d.size();
+    fclose(f);
+    if (ok) { std::filesystem::rename(std::filesystem::u8path(tmp), std::filesystem::u8path(lx_file()), ec); printf("disc: indice de carpetas guardado: %u carpetas, %u KB\n", (unsigned)lx_map.size(), (unsigned)(d.size() >> 10)); }
+}
+
 // startup scan: folder listings kept by lower-case path, the folders mods touch listed ahead on worker threads
 static std::atomic<bool> ls_memo_on{false}, ls_stop{false};
 static std::mutex ls_mx;
@@ -2785,7 +2888,7 @@ static bool bt3_bytes(const std::string& real, int num, std::vector<uint8_t>** o
 // sizes of the BT3 conversions (assets/cache/bt3_sizes.txt): the startup scan needs only the sizes; the bytes are converted
 // when the game reads them or by the warm-up thread once the window is open (psp_disc_warm)
 struct Bt3Size { uint64_t sz = 0; int64_t date = 0; int hud = 0; std::map<int, uint32_t> num; std::string path; std::vector<std::array<int, 7>> tex; std::map<int, std::string> tdir; };   // H: hud = w << 16 | h, path = PNG of an opened P
-static std::map<std::string, Bt3Size> bt3_sizes;   // "P|real" (entries of a P file) or "C<kind>|real" (one converted file)
+static std::unordered_map<std::string, Bt3Size> bt3_sizes;   // "P|real" (entries of a P file) or "C<kind>|real" (one converted file)
 static bool bt3_sizes_dirty = false, bt3_sizes_read_done = false;
 static std::vector<std::pair<std::string, int>> bt3_warm_p, bt3_warm_c;
 static std::unordered_map<std::string, std::unordered_map<std::string, DirEntry>> sig_memo;   // startup only
@@ -4230,10 +4333,17 @@ static void bt3_conv_make(const std::string& real, int kind, Bt3Conv& b) {
     if (b.st.models && logs++ < 40) printf("disc: %s: %d modelos de VFX traducidos%s\n", real.c_str(), b.st.models, b.st.bad ? ", con errores" : "");
 }
 
+static bool iends(const std::string& s, const char* t) {   // ends with t (lower-case), any case, no copy
+    size_t n = strlen(t);
+    if (s.size() < n) return false;
+    for (size_t i = 0; i < n; i++) if (tolower((unsigned char)s[s.size() - n + i]) != t[i]) return false;
+    return true;
+}
 static int bt3_file_kind(const std::string& key, const Part& q, const std::string& real) {
+    if (iends(q.fpath, ".canm")) return 1;
+    if (!iends(q.fpath, ".pak")) return 0;
     std::string l = lower(q.fpath), k = lower(key) + "/" + l;
-    if (ends_with(l, ".canm")) return 1;
-    if (!ends_with(l, ".pak") || k.find("/3_effects/") == std::string::npos) return 0;
+    if (k.find("/3_effects/") == std::string::npos) return 0;
     uint8_t h[8];
     if (!q.sz) return 2;
     if (q.sz < 8) return 0;
@@ -4258,9 +4368,7 @@ static void bt3_file_scan(Container& c, const std::string& key, const std::strin
     std::vector<size_t> idx; std::vector<std::string> reals; std::vector<int> kinds;
     for (size_t i = 0; i < c.parts.size(); i++) {
         const Part& q = c.parts[i];
-        if (q.type) continue;
-        std::string l = lower(q.fpath);
-        if (!ends_with(l, ".canm") && !ends_with(l, ".pak")) continue;
+        if (q.type || (!iends(q.fpath, ".canm") && !iends(q.fpath, ".pak"))) continue;
         std::string r = bt3_real(folder, q.fpath);
         int kd = bt3_file_kind(key, q, r);
         if (kd) { idx.push_back(i); reals.push_back(r); kinds.push_back(kd); }
@@ -6966,6 +7074,7 @@ static bool disc_init() {
         int best = 0; for (auto& kv : sizes) if (kv.second > best) { best = kv.second; empty_sz = kv.first; }
     }
     psp_boot_mark("disco: manifiesto");
+    lx_load(disc_dir);
     roster_entries(header, empty_sz, &distinct);
     psp_boot_mark("disco: entradas nuevas");
     double t0 = (double)clock() / CLOCKS_PER_SEC;
@@ -7097,6 +7206,7 @@ static bool disc_init() {
     sig_memo.clear(); dirsig_memo.clear();
     tex_hdr_write();
     disc_iso_mark(&distinct);
+    lx_save();
     psp_boot_mark("disco: caches escritas y marca del ISO");
     if (distinct) {
         uint32_t cur = 0;
