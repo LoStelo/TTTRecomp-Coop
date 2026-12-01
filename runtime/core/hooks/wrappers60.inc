@@ -171,6 +171,7 @@ static std::mutex ws_mtx;
 static int ws_bad = 0, ws_perm = 0;
 static const int WS_P_QUIT = 19;
 static std::atomic<int> ws_quit_team{-1};
+static std::atomic<bool> ws_desync{false};   // life or position differ between machines: both leave the battle (P_QUIT team 0xFF)
 void psp_net_quit_rx(const uint8_t* d, int n) { if (n >= 1) ws_quit_team = d[0]; }
 static uint32_t ws_scenes = 0, rs_done = 0xFFFFFFFFu;
 static void rs_life(const uint32_t*, const uint8_t*, int32_t me, uint32_t f);
@@ -209,6 +210,14 @@ static void ws_compare(uint32_t f) {
         if (f > ws_good) ws_good = f;
         if (memcmp(a.ent, b.ent, 4) && ws_perm < 2) { ws_perm++; printf("net: luchadores iguales en otro orden de entidades: aqui %u %u %u %u, el otro %u %u %u %u\n", a.ent[0], a.ent[1], a.ent[2], a.ent[3], b.ent[0], b.ent[1], b.ent[2], b.ent[3]); }
         return;
+    }
+    if (!ws_desync.load()) {
+        bool severe = false;
+        for (int k = 0; k < 4 && !severe; k++) {
+            if (a.v[k][0] != b.v[k][0]) severe = true;
+            for (int i = 3; i < 6; i++) { float x, y; memcpy(&x, &a.v[k][i], 4); memcpy(&y, &b.v[k][i], 4); if (fabsf(x - y) > 2.0f) severe = true; }
+        }
+        if (severe) { ws_desync = true; printf("net: desincronizacion en el cuadro %u (vida o posicion distinta), se cierra el combate en los dos lados\n", f); }
     }
     if (ws_bad >= 8) return;
     ws_bad++;
@@ -258,6 +267,7 @@ static void ws_state(uint32_t f) {
     static bool shown = false;
     if (f < last) { std::lock_guard<std::mutex> l(ws_mtx); for (auto& x : ws_mine) x.set = false; for (auto& x : ws_theirs) x.set = false; ws_good = 0; ws_bad = 0; ws_perm = 0; ws_rr_pos = 0; ws_rr_shown = false; }
     if (!last || f < last) { rs_flush("nueva escena"); ws_scenes++; printf("net: combate en lockstep desde el cuadro %u, logica a %s fps, escena %u pagina %u, entidades 0x%08X 0x%08X\n", f, battle60() ? "60" : "30", ws_scene(0x10), ws_scene(0x14), psp_l32(0x08B61178u), psp_l32(0x08B61180u)); shown = false; }
+    if ((!last || f < last) && ws_scene(0x14) == 2) printf("net: reglas de red: recuperacion rapida tras rafaga si, flotacion en el aire si, carga en dos fases no (los ajustes locales no cuentan)\n");
     last = f; ws_cur = f; ws_cur_vb = psp_l32(0x08A78E14u);
     WsState a = {};
     a.frame = f; a.rng = psp_l32(0x08A7E8B4u); a.set = true;
@@ -474,9 +484,17 @@ static void ws_quit_tick(Ctx& c) {
     static int team = 0, shown = 0;
     static bool done = false, held = false;
     static std::chrono::steady_clock::time_point t0;
-    if (!ws_wlan() || ws_scene(0x14) != 2) { held = false; done = false; ws_quit_team = -1; return; }
+    if (!ws_wlan() || ws_scene(0x14) != 2) { held = false; done = false; ws_quit_team = -1; ws_desync = false; return; }
+    if (ws_desync.exchange(false) && !done) {
+        done = true;
+        uint8_t d[4] = {0xFF, 0, 0, 0};
+        for (int i = 0; i < 5; i++) psp_net_extra(WS_P_QUIT, d, 4);
+        ws_leave(c, "desincronizacion, sin resultado");
+        return;
+    }
     int qt = ws_quit_team.exchange(-1);
-    if (qt >= 0 && !done) { done = true; rs_quit(qt, false); ws_leave(c, "el otro jugador abandono"); return; }
+    if (qt == 0xFF && !done) { done = true; ws_leave(c, "desincronizacion avisada por el otro jugador, sin resultado"); return; }
+    if (qt >= 0 && qt < 2 && !done) { done = true; rs_quit(qt, false); ws_leave(c, "el otro jugador abandono"); return; }
     bool st = input_start_held() != 0;
     if (st && !held) { t0 = std::chrono::steady_clock::now(); if (shown++ < 20) printf("net: Start mantenido, abandono en 5 s\n"); }
     held = st;
@@ -570,6 +588,7 @@ static BeHit be_t[8];
 static int be_lines = 0;
 static bool be_on() {
     static int n = 0, on = 1;
+    if (ws_wlan()) return true;   // network rule: always on
     if ((n++ & 255) == 0) { const char* e = getenv("TTT_BLAST_END"); on = e && *e ? atoi(e) : 1; }
     return on != 0;
 }
@@ -784,7 +803,7 @@ static bool ld_wrap(uint32_t dir, Ctx& c, void (*orig)(Ctx&)) {
     if (!patch_net_delay.val) return false;
     if (dir == 0x08816E24u) { orig(c); ld_end(); return true; }
     if (!ld_buf) ld_end();
-    if (ws_quit_team.load() >= 0) ws_quit_tick(c);
+    if (ws_quit_team.load() >= 0 || ws_desync.load()) ws_quit_tick(c);
     uint32_t ra = c.r[31];
     if (dir == 0x088174FCu) {
         // own entry (client 0x08814A2C, host 0x088158AC); entries parsed from the game's packets are ignored
@@ -1164,7 +1183,7 @@ extern int psp_charge_dark;
 static uint8_t ch_ph[8], ch_pe[8], ch_in2[8], ch_srv[8]; static int ch_in2t[8];   // phase 2 charge in played inside the loop motion (0x35): state per entry, served data per slot   // phase by character slot (fighter +0x2C, highest of its entries) and by fighter entry
 static uint32_t ch_alt[2] = {0, 0}; static int ch_alt_st[2] = {0, 0};   // phase 1 animations in guest memory: 0 charge in (phase1_in.tanm), 1 loop (phase1.tanm)
 extern int psp_spark_n; extern float psp_spark[8][10];
-static int ch_on() { static int v = 1, n = 0; if ((n++ & 63) == 0) { const char* e = getenv("TTT_CHARGE2"); v = e && *e == '1'; } return v; }
+static int ch_on() { if (ws_wlan()) return 0; static int v = 1, n = 0; if ((n++ & 63) == 0) { const char* e = getenv("TTT_CHARGE2"); v = e && *e == '1'; } return v; }
 static uint32_t ch_load(const std::string& nm, const char* tag) {
     FILE* fp = fopen(nm.c_str(), "rb");
     if (!fp) return 0;
@@ -1985,13 +2004,13 @@ static void psp_wrap_body(uint32_t dir, Ctx& c, void (*orig)(Ctx&)) {
         uint32_t cb = c.r[4];
         orig(c);
         const char* e = getenv("TTT_FLOAT");
-        if (e && *e == '0') psp_s32(cb + 0x64u, 0);
+        if (e && *e == '0' && !ws_wlan()) psp_s32(cb + 0x64u, 0);
         return;
     }
     if (dir == 0x08916904u) {                 // TTT_FLOAT=0: the camera height offset 1.5 sin(phase) in the air returns 0
         orig(c);
         const char* e = getenv("TTT_FLOAT");
-        if (e && *e == '0') c.f[0].u = 0;
+        if (e && *e == '0' && !ws_wlan()) c.f[0].u = 0;
         return;
     }
     if (dir == 0x08901E10u) { walker_vb = psp_l32(0x08A78E14u); prompt_pad_tick(); dbg_ko_tick(); if (nt_depth == 0) be_tick(c); }

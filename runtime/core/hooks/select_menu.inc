@@ -1273,8 +1273,12 @@ static bool sn_all_out(uint32_t w) {   // every human row's cursor left for the 
 }
 static void sn_cursor(Ctx& c, void (*orig)(Ctx&)) {
     uint32_t o = c.r[4], w = psp_l32(o + 0x12C);
-    if (sn.on && sn.w == w && !sn.mdone && !sn.gone && o == sm_cu(w, 0) && sn_all_out(w)) {   // the battle starts without a stage confirm: the pages stay hidden as after one
-        sn.mdone = true;
+    static uint32_t ao_f = 0xFFFFFFFFu;   // all rows out for 3 frames (a free battle passes one frame through -1 on its way to the stage page)
+    bool ao = sn.on && sn.w == w && !sn.mdone && !sn.gone && o == sm_cu(w, 0) && sn_all_out(w);
+    if (!ao) { if (o == sm_cu(w, 0)) ao_f = 0xFFFFFFFFu; }
+    else if (ao_f == 0xFFFFFFFFu) ao_f = sn.f;
+    if (ao && (sn.f - ao_f >= 3 || !pl_net())) {   // the battle starts without a stage confirm: the pages stay hidden as after one
+        sn.mdone = true; ao_f = 0xFFFFFFFFu;
         printf("sel81: red: todas las filas salen a la batalla sin escenario en el cuadro %u: paginas ocultas\n", sn.f);
         if (sm.on && sm.w == w && sm_style() == 2) { mc.go = sm_now; mc.gv = psp_l32(0x08A78E14u); mc.d3 = sc_ready(); }
         if (sm.on && sm.w == w) sm.on = false;
