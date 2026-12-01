@@ -529,13 +529,13 @@ static void cm_select_tab(int k) {
     }
     SetWindowPos(cm, nullptr, x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
     bool chars = k == 1 && re_view == 0;   // Characters: the list fills the left column, messages go under the cards
-    cm_place(IDC_NOTICE, chars ? 412 : CM_RAIL + 16, H - 40, chars ? 852 : k >= 1 ? 684 : W - CM_RAIL - 32, 28);
+    cm_place(IDC_NOTICE, chars ? 412 : k == 3 ? SP_X : CM_RAIL + 16, H - 40, chars ? 852 : k == 3 ? 1264 - SP_X : k >= 1 ? 684 : W - CM_RAIL - 32, 28);
     cm_place(IDC_SAVE, 12, H - 130, 144, 32);
     cm_place(IDC_CREATE, 12, H - 92, 144, 32);
     cm_place(IDC_CLOSE, 12, H - 54, 144, 32);
     if (k == 1) { re_rebuild(); SetFocus(re_view ? re_main.h : rv_list); }
     if (k == 2) { se_rebuild(); SetFocus(se_grid); }
-    if (k == 3) { if (!sp_scanned) sp_scan(); sp_rebuild(); SetFocus(GetDlgItem(cm, IDU_LIST)); }
+    if (k == 3) { if (!sp_scanned) sp_scan(); sp_rebuild(); SetFocus(sp_list); }
     InvalidateRect(cm, nullptr, TRUE);
 }
 
@@ -545,6 +545,7 @@ static void cm_close() {
     SetForegroundWindow(ventana);
     for (int i = 0; i < MOD_NTAGS; i++) theme_primary.erase(cm_label[i]);
     se_close();
+    sp_close();
     for (int t = 0; t < 4; t++) { for (HWND c : cm_page[t]) { theme_primary.erase(c); theme_exists.erase(c); theme_switch.erase(c); theme_modded.erase(c); } cm_page[t].clear(); theme_primary.erase(GetDlgItem(cm, IDC_TAB0 + t)); }
     theme_primary.erase(GetDlgItem(cm, IDC_SAVE));
     re_ready = false;
@@ -655,7 +656,7 @@ static LRESULT CALLBACK cm_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
     if (m == WM_CONTEXTMENU) { int id = GetDlgCtrlID((HWND)w); if (id == IDR_F0) re_file_clear(re_col); if (id == IDR_F4) re_file_clear(RF_SFX); if (id == IDR_F5) re_file_clear(RF_VOICES); if (id == IDR_F6) re_file_clear(RF_AURA); if (id == IDR_F7) re_file_clear(RF_CHG1); if (id == IDR_D0) re_dmg_clear(re_col); if (id >= IDR_LANG0 && id <= IDR_LANG3) re_lang_clear(id - IDR_LANG0); if (id == IDS_MAP || id == IDS_SFX) se_file_clear(id == IDS_SFX); return 0; }
     if (m == WM_CTLCOLORSTATIC) {
         int id = GetDlgCtrlID((HWND)l);
-        if (id == IDC_SUB || id == IDC_NOTICE || id == IDC_HINT || id == IDR_SUB || id == IDR_INFO || id == IDR_PINFO || id == IDR_SUM || id == IDR_FORMS_L || id == IDR_LHELP || id == IDR_FTN0 || id == IDR_FTN1 || (id >= IDR_LN0 && id < IDR_LN0 + 9) || id == IDS_SUB || id == IDS_INFO || id == IDS_SUM || id == IDS_IMG_L || id == IDS_F_L || id == IDU_INFO || id == IDU_SUM) {
+        if (id == IDC_SUB || id == IDC_NOTICE || id == IDC_HINT || id == IDR_SUB || id == IDR_INFO || id == IDR_PINFO || id == IDR_SUM || id == IDR_FORMS_L || id == IDR_LHELP || id == IDR_FTN0 || id == IDR_FTN1 || (id >= IDR_LN0 && id < IDR_LN0 + 9) || id == IDS_SUB || id == IDS_INFO || id == IDS_SUM || id == IDS_IMG_L || id == IDS_F_L) {
             SetBkMode((HDC)w, TRANSPARENT); SetBkColor((HDC)w, THEME_BG);
             SetTextColor((HDC)w, id == IDC_NOTICE ? THEME_ACCENT : THEME_TEXT2);
             return (LRESULT)theme_b_bg;
@@ -837,7 +838,7 @@ static void cm_open() {
         cm_dx = 0;
         MoveWindow(se_grid, E(184), E(64), E(612), E(592), TRUE);
         cm_mk = 3;
-        sp_controls();
+        sp_controls(CH);
         cm_mk = -1;
 
         cm_ctl(L"STATIC", L"Mod to edit", 0, 16, 50, 140, 18, IDR_MOD_L);

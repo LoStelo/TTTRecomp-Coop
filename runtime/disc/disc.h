@@ -2676,7 +2676,7 @@ void psp_bt3_pak_clear(uint32_t lo, uint32_t hi);
 static uint32_t bt3_src_id(const std::string& real) { uint32_t h = 2166136261u; for (unsigned char c : real) h = (h ^ c) * 16777619u; return h ? h : 1; }
 // a character pak read at guest address: its BT3 source, so ramps and metal follow the colour (and damaged) and not the model signature
 static void bt3_pak_read(uint32_t guest, int idx) {
-    if (idx < 0 || strncasecmp(disc_pk[idx].fpath.c_str(), "Characters/", 11)) return;
+    if (idx < 0 || (strncasecmp(disc_pk[idx].fpath.c_str(), "Characters/", 11) && strncasecmp(disc_pk[idx].fpath.c_str(), "Extra_Characters/", 17))) return;
     const std::string& key = disc_pk[idx].key;
     std::string real;
     if (dmg_key(key)) { Bt3Lock g; auto it = bt3_dmg_of.find(key); if (it != bt3_dmg_of.end()) real = it->second.real; }
@@ -5126,8 +5126,9 @@ static bool built_valid(const std::string& key, uint64_t signature, uint32_t sz)
     return ok;
 }
 
+static std::set<std::string> sup_bt3_keys;   // BT3 supports: converted in memory, never in the built cache
 static bool built_candidate(const PkEntry& x) {
-    if (!x.folder) return false;
+    if (!x.folder || sup_bt3_keys.count(x.key)) return false;
     { std::lock_guard<std::mutex> g(bt3_stage_mx); if (bt3_stage_of.count(x.key)) return false; }
     const Container* c = container_of(x.key);
     return c && c->type != 2 && c->type != 5 && (patch_mod_cache.val || !mod_touches(x.key));
@@ -6618,6 +6619,43 @@ int psp_cr_pak() { return disc_ready && cr_index != (size_t)-1 ? (int)cr_index :
 // extra characters (supports) of mods: Packfile/Extra_Characters/0x<id>_<name> (folder or pak), id as in the blast param (0x100 on,
 // BT3 ids included); one entry each, served by id through 0x089C6D9C before the game's table
 static std::map<uint32_t, int> sup_idx;
+// a BT3 P file as an extra character: the layout of the game's first ex_char, entries BT3 provides converted as in a colour's 1_p
+static bool sup_bt3(PkEntry& y, const std::string& rel, const std::string& real, unsigned long id) {
+    const std::string tk = disc_pk[1389].key;
+    const Container* t = tk.empty() ? nullptr : container_of(tk);
+    if (!t || t->type != 1) return false;
+    Container c; c.type = 1;
+    int rank = mod_rank(real), n = 0;
+    Bt3Size* sc = bt3_size_of("P", real, true);
+    { Bt3Lock g; std::lock_guard<std::mutex> g2(bt3_of_mx); bt3_of[rel] = {real, rank}; }
+    for (const Part& s : t->parts) {
+        Part q; q.fpath = s.fpath;
+        int num = !s.fpath.empty() && isdigit((unsigned char)s.fpath[0]) ? atoi(s.fpath.c_str()) : -1;
+        if (num == 11 && s.type == 4) {
+            std::string ck = rel + "/" + s.fpath;
+            { Bt3Lock g; bt3_tex_of[ck] = {real, rank}; }
+            Container ch;
+            if (list_container(ch, ck, disc_dir + "/Packfile/" + tk + "/" + s.fpath, 4)) q.type = 4;
+        } else if (num >= 1 && num <= 42 && bt3::provides(num, 0)) {
+            uint32_t size = 0;
+            auto cs = sc ? sc->num.find(num) : std::map<int, uint32_t>::iterator();
+            if (sc && cs != sc->num.end()) size = cs->second;
+            else {
+                std::vector<uint8_t>* o;
+                if (bt3_bytes(real, num, &o)) size = (uint32_t)o->size();
+                if (sc) { sc->num[num] = size; bt3_sizes_dirty = true; }
+            }
+            if (size) { q.type = 6; q.id = num; q.sz = size; n++; bt3_warm_p.push_back({real, num}); }
+        }
+        if (num == 2 && q.type != 6) return false;
+        c.parts.push_back(q);
+    }
+    disc_containers[rel] = std::move(c);
+    sup_bt3_keys.insert(rel);
+    y.key = rel; y.folder = true; y.fpath = rel + ".pak";
+    printf("disc: support 0x%lX de BT3, %d entradas convertidas\n", id, n);
+    return true;
+}
 static void sup_entries(uint8_t* header, uint32_t* distinct) {
     sup_idx.clear();
     if (disc_pk.size() <= 1389) return;
@@ -6637,7 +6675,11 @@ static void sup_entries(uint8_t* header, uint32_t* distinct) {
         std::string rel = "Extra_Characters/" + (pak ? e.name.substr(0, e.name.size() - 4) : e.name), real = disc_dir + "/Packfile/" + rel;
         PkEntry y = disc_pk[1389];
         uint64_t t = 0;
-        if (e.dir && pak_folder(y, real, rel, 1)) y.fpath = rel + ".pak";
+        uint8_t h[16];
+        std::string preal = pak ? mod_path(real + ".pak") : std::string();
+        if (pak && head_bytes(preal, h, 16) == 16 && bt3::is_p(h, 16)) {
+            if (!sup_bt3(y, rel, preal, id)) { printf("disc: support 0x%lX (%s): archivo de BT3 sin modelo util\n", id, e.name.c_str()); continue; }
+        } else if (e.dir && pak_folder(y, real, rel, 1)) y.fpath = rel + ".pak";
         else if (pak && is_file(real + ".pak", &t)) { y.fpath = rel + ".pak"; y.key.clear(); y.folder = false; y.sz = (uint32_t)t; }
         else { printf("disc: support %s no se pudo abrir\n", e.name.c_str()); continue; }
         sup_idx[(uint32_t)id] = (int)disc_pk.size();
