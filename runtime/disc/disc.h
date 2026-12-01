@@ -6615,6 +6615,44 @@ std::string psp_cr_voice_info(int idx) {
     return b;
 }
 int psp_cr_pak() { return disc_ready && cr_index != (size_t)-1 ? (int)cr_index : -1; }
+// extra characters (supports) of mods: Packfile/Extra_Characters/0x<id>_<name> (folder or pak), id as in the blast param (0x100 on,
+// BT3 ids included); one entry each, served by id through 0x089C6D9C before the game's table
+static std::map<uint32_t, int> sup_idx;
+static void sup_entries(uint8_t* header, uint32_t* distinct) {
+    sup_idx.clear();
+    if (disc_pk.size() <= 1389) return;
+    std::vector<DirEntry> ls;
+    list_dir(disc_dir + "/Packfile/Extra_Characters", ls);
+    std::sort(ls.begin(), ls.end(), [](const DirEntry& a, const DirEntry& b) { return lower(a.name) < lower(b.name); });
+    int n = 0;
+    for (auto& e : ls) {
+        std::string l = lower(e.name);
+        if (l.size() < 3 || l.compare(0, 2, "0x")) continue;
+        char* end = nullptr;
+        unsigned long id = strtoul(l.c_str() + 2, &end, 16);
+        bool pak = !e.dir && ends_with(l, ".pak");
+        if (end == l.c_str() + 2 || id < 0x100 || id > 0x7FFF || (!e.dir && !pak)) continue;
+        if (sup_idx.count((uint32_t)id)) { printf("disc: support 0x%lX repetido, se ignora %s\n", id, e.name.c_str()); continue; }
+        if (disc_pk.size() >= 32767) { printf("disc: PACKFILE lleno, supports sin entrada desde %s\n", e.name.c_str()); break; }
+        std::string rel = "Extra_Characters/" + (pak ? e.name.substr(0, e.name.size() - 4) : e.name), real = disc_dir + "/Packfile/" + rel;
+        PkEntry y = disc_pk[1389];
+        uint64_t t = 0;
+        if (e.dir && pak_folder(y, real, rel, 1)) y.fpath = rel + ".pak";
+        else if (pak && is_file(real + ".pak", &t)) { y.fpath = rel + ".pak"; y.key.clear(); y.folder = false; y.sz = (uint32_t)t; }
+        else { printf("disc: support %s no se pudo abrir\n", e.name.c_str()); continue; }
+        sup_idx[(uint32_t)id] = (int)disc_pk.size();
+        printf("disc: support 0x%lX (%s) en la entrada %u\n", id, e.name.c_str(), (unsigned)disc_pk.size());
+        disc_pk.push_back(y);
+        n++;
+    }
+    if (!n) return;
+    uint32_t cnt = (uint32_t)disc_pk.size();
+    memcpy(header + 4, &cnt, 4);
+    disc_pk_data = std::max(disc_pk_data, sectors_of((cnt + 1) * 16));
+    ro_appended = true;
+    (*distinct)++;
+}
+int psp_support_entry(uint32_t id) { auto it = sup_idx.find(id); return disc_ready && it != sup_idx.end() ? it->second : -1; }
 // a colour entry whose 1_p has level 1 damage textures (011_textures_dmg.*)
 std::string psp_disc_key(uint32_t idx) { return disc_ready && idx < disc_pk.size() ? (disc_pk[idx].key.empty() ? disc_pk[idx].fpath : disc_pk[idx].key) : std::string("-"); }
 // optional name of a colour (mod creator): <colour folder>/color_name.txt, "en = ..." / "es = ...", a line without a key = every language
@@ -7004,6 +7042,7 @@ static bool disc_init() {
     cr_entries(header, &distinct);
     cr_voice_entries(header, &distinct);
     psp_boot_mark("disco: entradas de Character Reference");
+    sup_entries(header, &distinct);
     resolve_txt1(disc_dir + "/Packfile/");
     psp_boot_mark("disco: txt1");
     for (auto& x : disc_pk) if (x.folder) x.sz = compute_size(x.key);
@@ -7119,6 +7158,7 @@ float psp_map_wlevel = 0.0f;
 float psp_map_sun[4] = {0, 0, 0, 0};
 static const uint8_t HAZE_DYING_NAMEK[0x18] = {0x01, 0x00, 0x00, 0x00, 0x80, 0x80, 0x80, 0x80, 0x00, 0x14, 0xF9, 0x78, 0xFF, 0x14, 0x10, 0x28, 0xC8, 0xC8, 0x01, 0x00, 0xCD, 0xCC, 0xCC, 0x3D};   // Dying Namek MAPD +0xA0 StgHazeParam
 int psp_map_haze[10] = {}; float psp_map_haze_follow = 0.1f, psp_map_top = 0.0f;   // StgHazeParam (MAPD +0xA0): flags, rgba, keys x3, cols, rows, amp x, amp y, period; [9] present
+float psp_map_lgtb[4] = {0, 0, 0, 0};   // BT3 stage light B (StgLight +0x10, the fighters' light), as stored (the stage is drawn in its own axes); [3] present
 int psp_map_tint[2][6] = {}, psp_map_glare[7] = {}, psp_map_fog[5] = {};   // fog: flags, keys (x, z) x3, present
 uint32_t psp_map_wcol = 0x80805C5Cu, psp_map_wsplash = 0;   // wsplash: water colour from the splash sprite (PCK1 entry 10), 0 = none
 static void disc_map_check(int idx) {
@@ -7211,6 +7251,19 @@ static void disc_map_check(int idx) {
     psp_map_wsplash = 0;
     bool bt3s;
     { std::lock_guard<std::mutex> g(bt3_stage_mx); bt3s = bt3_stage_of.count(disc_pk[idx].fpath) > 0; }
+    memset(psp_map_lgtb, 0, sizeof(psp_map_lgtb));
+    for (uint32_t i = 0; bt3s && i < n; i++) {   // BT3 battle objects take light B (BtlObj_UpdateAll -> BtlStage_GetLightVecB), not TTT's stage sun
+        uint32_t o = be(4 + 4 * i);
+        if (le(o) != 0x4450414Du) continue;
+        uint32_t sl1 = le(o + 0x18 + 4);
+        if ((int32_t)sl1 > 0 && le(o + 0x18) >= 1 && o + sl1 + 0x1C <= d.size()) {
+            float v[3]; for (int k = 0; k < 3; k++) { uint32_t u = le(o + sl1 + 0x10 + 4 * k); memcpy(&v[k], &u, 4); }
+            float l = std::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
+            if (l > 0.5f && l < 1.5f) { psp_map_lgtb[0] = v[0] / l; psp_map_lgtb[1] = v[1] / l; psp_map_lgtb[2] = v[2] / l; psp_map_lgtb[3] = 1; }
+        }
+        printf("cel: luz B del escenario BT3 %s (%.3f %.3f %.3f)%s\n", disc_pk[idx].fpath.c_str(), psp_map_lgtb[0], psp_map_lgtb[1], psp_map_lgtb[2], psp_map_lgtb[3] > 0.5f ? "" : ", no valida");
+        break;
+    }
     if (bt3s && imm == 1) { psp_map_wsplash = 0xFF000000u | (icol & 0xFFFFFFu); printf("agua: color del agua del escenario BT3 (registro de tinte): (%u %u %u)\n", icol & 255, (icol >> 8) & 255, (icol >> 16) & 255); }
     else if (!bt3s) {   // entry 10 (single-texture ATEX): CLUT colours weighted by how many pixels use them, by alpha and by saturation (the white highlights barely count)
         uint32_t o = be(4 + 4 * 10), e = be(4 + 4 * 11), C = le(o + 0x28), D = le(o + 0x2C);

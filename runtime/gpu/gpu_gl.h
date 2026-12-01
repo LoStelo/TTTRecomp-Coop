@@ -2361,7 +2361,7 @@ static void g3_pass(DestGL* d, int w, int h) {
 }
 // Extra 2, BT3 1:1 (decomp gfxm_a.c): StgDepthTint (additive tint by the alpha byte: 0xFF = scenery, fighter ids get curve 0) and
 // StgGlare (frame weighted 1.0 scenery / alpha fighters, halved to 64x64, 10 blur passes, added at level/128; level from the sun on screen)
-extern float psp_map_sun[4]; extern int psp_map_tint[2][6], psp_map_glare[7], psp_map_fog[5], psp_map_water; extern float psp_map_wlevel;
+extern float psp_map_sun[4], psp_map_lgtb[4]; extern int psp_map_tint[2][6], psp_map_glare[7], psp_map_fog[5], psp_map_water; extern float psp_map_wlevel;
 extern int psp_map_haze[10]; extern float psp_map_haze_follow, psp_map_top;
 static float at_sun[4] = {0, 0, 0, 0}, at_zk[6] = {0, 1, 0, 0, 1, 1}, at_cam_y = 0;
 static float aw_q[17 * 4]; static bool aw_ok = false;
@@ -2378,7 +2378,7 @@ int psp_charge_dark = 0; static float chg_k = 0.0f;
 static uint32_t cdk_scn_f = 0xFFFFFFFFu, cdk_done_f = 0xFFFFFFFFu;   // charge darkness drawn before the effects batch: frame of the scenery batch, frame it was drawn   // SZ charge phase 2 / sparking: scene darkening, eased
 static int wt_enh = 1; static float rn_wet = 0.0f;   // Wet surfaces: new wet model on fighters and wet ground while it rains; rain wetness 0..1
 int psp_spark_n = 0; float psp_spark[8][10];   // sparking fighters from the game thread: feet xyz, body centre xyz, aura colour rgb, slot
-static float spk_f[8], spk_c[8][3], spk_p[8][6], spk_a[8][4]; static bool spk_any = false;
+static float spk_f[8], spk_c[8][3], spk_p[8][6], spk_a[8][4], spk_d[8][4]; static bool spk_any = false;
 
 struct SpkFlame { float ox, oy, t, v, age, life, sw; int slot, id; }; static SpkFlame spk_fl[48]; static int spk_fn = 0; static float spk_gpu[48][4];   // flame emitter: world particles, screen rows for the shader
    // flame fade per slot, last aura colour, feet/centre world, screen centre/half height/radius
@@ -2388,7 +2388,7 @@ static const char* ATM_FS =
     "#version 330 core\n"
     "uniform sampler2D src; uniform sampler2D dep; uniform sampler2D aux; uniform sampler2D ray; uniform sampler2D st; uniform sampler2D hal;\n"
     "uniform int cutm; uniform vec4 fbb; bool C(int b){ return (cutm & b) != 0; }\n"
-    "uniform vec4 am; uniform vec4 vw; uniform vec4 sun; uniform vec4 zk; uniform vec4 zk2; uniform vec4 ap; uniform vec4 gp; uniform vec4 bz; uniform vec4 tn; uniform vec4 tb; uniform vec4 fid[2]; uniform vec4 tl[64]; uniform vec4 pb; uniform vec4 wq[17]; uniform sampler2D fgt; uniform vec4 fq; uniform vec4 tl2[64]; uniform vec4 hzq; uniform vec4 hzc; uniform sampler2D hzj; uniform vec4 tl3[64]; uniform vec4 wm; uniform vec4 wc; uniform vec4 rq; uniform vec4 rw; uniform vec4 rx; uniform vec4 wr[24]; uniform vec4 ck; uniform vec4 skc[8]; uniform vec4 idw[32]; uniform vec4 fpt[48]; uniform float cka; out vec4 o;\n"
+    "uniform vec4 am; uniform vec4 vw; uniform vec4 sun; uniform vec4 zk; uniform vec4 zk2; uniform vec4 ap; uniform vec4 gp; uniform vec4 bz; uniform vec4 tn; uniform vec4 tb; uniform vec4 fid[2]; uniform vec4 tl[64]; uniform vec4 pb; uniform vec4 wq[17]; uniform sampler2D fgt; uniform vec4 fq; uniform vec4 tl2[64]; uniform vec4 hzq; uniform vec4 hzc; uniform sampler2D hzj; uniform vec4 tl3[64]; uniform vec4 wm; uniform vec4 wc; uniform vec4 rq; uniform vec4 rw; uniform vec4 rx; uniform vec4 wr[24]; uniform vec4 ck; uniform vec4 skc[8]; uniform vec4 skd[8]; uniform vec4 idw[32]; uniform vec4 fpt[48]; uniform float cka; out vec4 o;\n"
     "float dist(vec2 p){ float d = texelFetch(dep, ivec2(clamp(p, vec2(0.0), vw.xy - 1.0)), 0).r; float k = (d*65535.0 - zk.x)/zk.y; float v = (zk.w - k*zk2.y)/(k*zk2.x - zk.z); return (v != v || d >= 1.0) ? 1e9 : abs(v); }\n"
     "bool sky(vec2 q){ float d = texelFetch(dep, ivec2(clamp(q, vec2(0.0), vw.xy - 1.0)), 0).r; return d >= 1.0 || d <= 0.0; }\n"
     "vec3 w2v(vec3 w, out float dz){ vec3 e = w.x*wq[0].xyz + w.y*wq[1].xyz + w.z*wq[2].xyz + wq[3].xyz; vec3 v = e.x*wq[4].xyz + e.y*wq[5].xyz + e.z*wq[6].xyz + vec3(wq[4].w, wq[5].w, wq[6].w); dz = -v.z; return v; }\n"
@@ -2547,10 +2547,11 @@ static const char* ATM_FS =
     "    c = mix(c, dk + ex, ck.x); }\n"
     "  else if(ck.x > 0.0){ float dd = dist(p), fd = fg && dd < ck.w*3.0 ? 0.0 : smoothstep(ck.w, ck.w*5.0, dd);   // distance layer: scenery fades to the night from a radius around the camera; fighter-tagged pixels far away are effects (sparking lightning) over the scenery\n"
     "    c = mix(c, mix(c, vec3(lum(c))*vec3(0.5, 0.55, 0.8), 0.5)*0.16, fd*ck.x*0.9); }\n"
-    "  if(ck.z > 0.0 && !fg && !C(8) && p.x >= fbb.x && p.x <= fbb.z && p.y >= fbb.y && p.y <= fbb.w){ float fa = 0.0; vec3 fc = vec3(0.0);   // sparking: flames emitted by the fighter, each one rises and dies on its own\n"
+    "  if(ck.z > 0.0 && !fg && !C(8) && p.x >= fbb.x && p.x <= fbb.z && p.y >= fbb.y && p.y <= fbb.w){ float fa = 0.0, dP = dist(p); vec3 fc = vec3(0.0);   // sparking: flames emitted by the fighter, each one rises and dies on its own\n"
     "    for(int i = 0; i < 48; i++){ vec4 f = fpt[i]; if(f.z <= 0.0) continue;\n"
     "      vec2 Q = vec2(p.x - f.x, f.y - p.y)/f.z; if(abs(Q.x) > 0.6 || Q.y < -0.35 || Q.y > 2.0) continue;\n"
     "      float id = floor(f.w), ph = fract(f.w), sd = mod(id, 1024.0); int sl = int(id/1024.0); if(skc[sl].w <= 0.0) continue;\n"
+    "      if(skd[sl].z > 0.5 && dP < skd[sl].x - skd[sl].y) continue;   // scenery in front of the fighter hides its flames\n"
     "      float h = 1.1 + 0.8*ph, ty = Q.y/h, ln = (hn(vec2(sd, 1.3)) - 0.5)*0.35, x = Q.x - ln*ty*ty - 0.06*sin(ty*4.0 + ck.y*5.0 + sd)*ty;\n"
     "      float hw = 0.2*smoothstep(0.0, 0.18, ph)*sqrt(clamp((ty + 0.3)/0.5, 0.0, 1.0))*pow(clamp(1.0 - ty*0.85, 0.0, 1.0), 0.55);\n"
     "      float env = smoothstep(-0.1, 0.06, hw - abs(x))*(1.0 - smoothstep(0.55, 1.0, ty))*(1.0 - smoothstep(0.55, 1.0, ph));\n"
@@ -2583,7 +2584,7 @@ static const char* ATM_FS =
     "}\n";
 static GLuint at_prog = 0, at_vao = 0, at_dfbo = 0, at_dtex = 0, at_fbo[8] = {}, at_tex[8] = {}, at_sfbo[2] = {0, 0}, at_stex[2] = {0, 0};
 static int at_dw = 0, at_dh = 0, at_w[8] = {}, at_h[8] = {}, at_cur = 0;
-static GLint at_u[38]; static float at_pan[4] = {0, 0, 0, 0};
+static GLint at_u[39]; static float at_pan[4] = {0, 0, 0, 0};
 static int gl_lv = -1, gl_st = 0;
 static double gl_acc = 0;
 static void at_target(int i, int w, int h) {
@@ -2841,8 +2842,8 @@ static void atm_pass(DestGL* d, int w, int h) {
         at_prog = gl_program(WAT_VS, ATM_FS);
         if (!at_prog) { printf("atm: no pude preparar el programa de atmosfera\n"); at_prog = 0xFFFFFFFFu; return; }
         glGenVertexArrays(1, &at_vao);
-        const char* nm[38] = {"src", "dep", "aux", "ray", "st", "am", "vw", "sun", "zk", "zk2", "ap", "gp", "hal", "bz", "tn", "fid", "tb", "tl", "pb", "wq", "fgt", "fq", "tl2", "hzq", "hzc", "hzj", "tl3", "wm", "wc", "rq", "rw", "rx", "wr", "ck", "skc", "idw", "fpt", "cka"};
-        for (int i = 0; i < 38; i++) at_u[i] = glGetUniformLocation(at_prog, nm[i]);
+        const char* nm[39] = {"src", "dep", "aux", "ray", "st", "am", "vw", "sun", "zk", "zk2", "ap", "gp", "hal", "bz", "tn", "fid", "tb", "tl", "pb", "wq", "fgt", "fq", "tl2", "hzq", "hzc", "hzj", "tl3", "wm", "wc", "rq", "rw", "rx", "wr", "ck", "skc", "idw", "fpt", "cka", "skd"};
+        for (int i = 0; i < 39; i++) at_u[i] = glGetUniformLocation(at_prog, nm[i]);
         at_ucut = glGetUniformLocation(at_prog, "cutm"); at_ufbb = glGetUniformLocation(at_prog, "fbb");
         for (int i = 0; i < 2; i++) {
             glGenTextures(1, &at_stex[i]); glGenFramebuffers(1, &at_sfbo[i]);
@@ -2972,7 +2973,7 @@ static void atm_pass(DestGL* d, int w, int h) {
                 glUniform4f(at_u[33], chg_k * std::max(0.0f, toon_env("TTT_CHARGE2_DARK", 1.0f)), (float)(toon_fno / 60.0 - std::floor(toon_fno / 60.0 / 600.0) * 600.0), spk_any ? std::max(0.0f, toon_env("TTT_CHARGE2_FLAME", 1.0f)) : 0.0f, std::max(10.0f, toon_env("TTT_CHARGE2_NEAR", 300.0f)));
                 static int fl = 0;
                 if (psp_spark_n > 0 && fl < 3) { fl++; int nw = 0; for (int i = 0; i < 128; i++) nw += ol_who[i] != 0; printf("carga: llamas de sparking, %d luchadores, %d ids de contorno con luchador, casilla %d color (%.2f %.2f %.2f)\n", psp_spark_n, nw, (int)psp_spark[0][9], psp_spark[0][6], psp_spark[0][7], psp_spark[0][8]); }
-                glUniform4fv(at_u[34], 8, sc); glUniform4fv(at_u[35], 32, iw); glUniform4fv(at_u[36], 48, &spk_gpu[0][0]);
+                glUniform4fv(at_u[34], 8, sc); glUniform4fv(at_u[35], 32, iw); glUniform4fv(at_u[36], 48, &spk_gpu[0][0]); glUniform4fv(at_u[38], 8, &spk_d[0][0]);
                 glUniform1f(at_u[37], cdk_done_f == toon_fno ? 1.0f : 0.0f);
             }
             { float z[4 * WSR_N] = {}; glUniform4fv(at_u[32], WSR_N, wsr_f && toon_fno + 1 - wsr_f <= 2u ? wsr_q : z); }

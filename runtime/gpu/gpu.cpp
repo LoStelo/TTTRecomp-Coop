@@ -2723,6 +2723,7 @@ struct CpJob { uint64_t t0; int k; CpJob(int c) : t0(cp_on() ? perf_clock() : 0)
 static uint64_t gv_t[8];   // cycles: skinned 3D prims, other 3D prims, cel scene, cel normals, whole GL flush, upload, job loop, last batch
 struct GvTime { uint64_t t0; int k; GvTime(int i) : t0(perf_clock()), k(i) {} ~GvTime() { if (k >= 0) gv_t[k] += perf_clock() - t0; } };
 #include "gpu/gpu_gl.h"
+static void cel_sun_pick(float& sx, float& sy, float& sz) { if (psp_map_lgtb[3] > 0.5f) { sx = psp_map_lgtb[0]; sy = psp_map_lgtb[1]; sz = psp_map_lgtb[2]; } }   // BT3 stages: the fighters' light B
 
 static void fs_report() {
     if (++fs_nf < 600) return;
@@ -4155,7 +4156,17 @@ static void atm_pick(uint32_t dir) {   // sun position A of the map on screen (B
     for (int k = 0; k < 3; k++) proj(psp_map_sun[0] * sg[k][0], psp_map_sun[1] * sg[k][1], psp_map_sun[2] * sg[k][2], cand[k]);
     at_sun[0] = cand[sel][0]; at_sun[1] = cand[sel][1]; at_sun[2] = psp_map_sun[3] > 0.5f && cam ? cand[sel][2] : 0.0f;
     {   // sparking flame particles to the screen: anchor box centre + axis offset + rise; size from the box
-        static int lg = 0; memset(spk_gpu, 0, sizeof(spk_gpu));
+        static int lg = 0; memset(spk_gpu, 0, sizeof(spk_gpu)); memset(spk_d, 0, sizeof(spk_d));
+        for (int sl = 0; sl < 8 && cam; sl++) {   // view depth of the waist and a body radius (waist to head x1.5): the flames take the fighter's depth
+            if (spk_f[sl] <= 0.0f) continue;
+            const float* w = spk_p[sl]; float e[3], vi[3];
+            for (int j = 0; j < 3; j++) e[j] = w[0] * C[j] + w[1] * C[4 + j] + w[2] * C[8 + j] + C[12 + j];
+            mat43(c.v, e[0], e[1], e[2], vi, true);
+            float r = 1.5f * std::sqrt((w[3] - w[0]) * (w[3] - w[0]) + (w[4] - w[1]) * (w[4] - w[1]) + (w[5] - w[2]) * (w[5] - w[2]));
+            if (!(vi[2] == vi[2]) || !(r == r) || r <= 0.0f) continue;
+            spk_d[sl][0] = std::fabs(vi[2]); spk_d[sl][1] = r; spk_d[sl][2] = 1.0f;
+            static int ld = 0; if (ld < 3) { ld++; printf("carga: llamas, casilla %d a profundidad %.1f, radio %.1f\n", sl, spk_d[sl][0], r); }
+        }
         for (int sl = 0; sl < 8; sl++) {   // anchor = this frame's fighter box: centre, half size, body axis (vertical standing, horizontal in flight)
             if (spk_f[sl] <= 0.0f) continue;
             const double* b = fg_bb[sl]; float tg[4];
@@ -6091,6 +6102,7 @@ static void primitive_one(uint32_t arg) {
                     float l = std::sqrt(x.f * x.f + y.f * y.f + z.f * z.f);
                     if (l > 0.5f && l < 1.5f) { sx = x.f / l; sy = y.f / l; sz = z.f / l; }
                 }
+                cel_sun_pick(sx, sy, sz);
                 mat43(m_view, sx, sy, sz, nf_lv, false);
                 float l = std::sqrt(nf_lv[0] * nf_lv[0] + nf_lv[1] * nf_lv[1] + nf_lv[2] * nf_lv[2]);
                 if (l > 1e-6f) { for (int k = 0; k < 3; k++) nf_lv[k] /= l; nf_sun = 1; } else nf_sun = 2;
@@ -6167,6 +6179,8 @@ static void primitive_one(uint32_t arg) {
             float l = std::sqrt(x.f * x.f + y.f * y.f + z.f * z.f);
             if (l > 0.5f && l < 1.5f) { sx = x.f / l; sy = y.f / l; sz = z.f / l; sun_src = 1; } else sun_src = 0;
         } else sun_src = 0;
+        if (psp_map_lgtb[3] > 0.5f) sun_src = 2;
+        cel_sun_pick(sx, sy, sz);
         mat43(m_view, sx, sy, sz, toon_lv, false);
         float l = std::sqrt(toon_lv[0] * toon_lv[0] + toon_lv[1] * toon_lv[1] + toon_lv[2] * toon_lv[2]);
         if (l > 1e-6f) { for (int k = 0; k < 3; k++) toon_lv[k] /= l; toon_now = true; }
@@ -6178,7 +6192,7 @@ static void primitive_one(uint32_t arg) {
         static int logs = 0;
         static int last_src = -1; static float last_s[3];
         if (sun_src != last_src || std::fabs(sx - last_s[0]) + std::fabs(sy - last_s[1]) + std::fabs(sz - last_s[2]) > 0.01f) { last_src = sun_src; last_s[0] = sx; last_s[1] = sy; last_s[2] = sz; static int tot = 0; if (logs >= 1 && tot < 10) { logs = 0; tot++; } }
-        if (logs < 1) { logs++; printf("cel: sol %s", sun_src ? "del escenario" : "por defecto"); printf("  (%.3f %.3f %.3f), luz en vista (%.3f %.3f %.3f), modo %d\n", sx, sy, sz, toon_lv[0], toon_lv[1], toon_lv[2], toon_mode()); }
+        if (logs < 1) { logs++; printf("cel: sol %s", sun_src == 2 ? "BT3 (luz B)" : sun_src ? "del escenario" : "por defecto"); printf("  (%.3f %.3f %.3f), luz en vista (%.3f %.3f %.3f), modo %d\n", sx, sy, sz, toon_lv[0], toon_lv[1], toon_lv[2], toon_mode()); }
     }
     pqk(4);
     if (cap_dg && ((cap_on && !cap_map) || (cap_dg_post >= 0 && cap_dg_post < 400 && d3 && (R[0x21] & 1))) && cap_dg_n < 900) {

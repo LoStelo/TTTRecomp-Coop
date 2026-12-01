@@ -8,6 +8,7 @@ bool psp_disc_dmg(uint32_t idx, uint32_t* out);
 uint32_t psp_disc_dmg_base(uint32_t idx);
 bool psp_col_extra(uint32_t first, uint32_t colour, uint32_t* out);
 uint32_t psp_col_extra_base(uint32_t idx);
+int psp_support_entry(uint32_t id);
 static uint32_t cs_comb(uint32_t slot) {
     uint32_t t = psp_l32(0x08A7DBC8u);
     if (!guest_ptr(t)) return 0;
@@ -323,6 +324,15 @@ static bool costume_wrap(uint32_t dir, Ctx& c, void (*orig)(Ctx&)) {
         if (e != last && logs++ < 40) printf("color: personaje %u color de menu %u -> entrada %u%s (carga)\n", sid, col + 1, e, ok ? "" : " (sin lista, original)");
         last = e;
         c.r[2] = cs_start_dmg(ra, mem, c.r[2]);
+        return true;
+    }
+    if (dir == 0x089C6D9Cu) {   // extra character id - 0x100 -> PACKFILE entry: a mod's support first, then the game's table
+        uint32_t id = c.r[4] + 0x100u;
+        int e = psp_support_entry(id);
+        static int logs = 0;
+        if (e >= 0) { c.r[2] = (uint32_t)e; if (logs++ < 40) printf("support: id 0x%X -> entrada %d (mod)\n", id, e); return true; }
+        orig(c);
+        if (!(c.r[2] & 0xFFFFu) && logs++ < 40) printf("support: id 0x%X sin archivo en el juego ni en mods\n", id);
         return true;
     }
     if (dir == 0x089C6DB4u) {   // index -> character id: a damaged pak answers as its colour
