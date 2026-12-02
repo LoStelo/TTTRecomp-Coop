@@ -1867,7 +1867,8 @@ static void psp_wrap_body(uint32_t dir, Ctx& c, void (*orig)(Ctx&)) {
     }
     if (dir == 0x0898F130u) { bc_wrap(c, orig); return; }
     if (dir == 0x08A642A8u) { bc_proj(c, orig); return; }
-    if (dir == 0x0898F22Cu) { bc_prio(c, orig); return; }
+    if (dir == 0x089ABE54u) { cm_mats(c, orig); return; }
+    if (dir == 0x08919674u) { bc_update(c, orig); return; }
     if (dir == 0x08931BE4u) dbg_freeze(c.r[4]);
     if (lmp_wrap(dir, c, orig)) return;
     if ((dir == 0x089C34ACu || dir == 0x089C4214u) && mpm_wrap(dir, c, orig)) return;
