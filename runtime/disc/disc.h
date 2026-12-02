@@ -136,9 +136,13 @@ static std::vector<std::pair<std::string, std::string>> mod_active;   // enabled
 static std::string lower(std::string s) { for (auto& c : s) { c = (char)tolower((unsigned char)c); if (c == '\\') c = '/'; } return s; }
 
 static bool mod_rel(const std::string& fpath, std::string& rel) {
-    if (!mod_enabled || fpath.size() < mod_pk.size() || lower(fpath.substr(0, mod_pk.size())) != mod_pk) return false;
-    rel = lower(fpath.substr(mod_pk.size()));
-    while (!rel.empty() && rel.back() == '/') rel.pop_back();
+    size_t n = mod_pk.size();
+    if (!mod_enabled || fpath.size() < n) return false;
+    for (size_t i = 0; i < n; i++) { char c = (char)tolower((unsigned char)fpath[i]); if (c == '\\') c = '/'; if (c != mod_pk[i]) return false; }
+    size_t e = fpath.size();
+    while (e > n && (fpath[e - 1] == '/' || fpath[e - 1] == '\\')) e--;
+    rel.resize(e - n);
+    for (size_t i = n; i < e; i++) { char c = (char)tolower((unsigned char)fpath[i]); rel[i - n] = c == '\\' ? '/' : c; }
     return true;
 }
 
@@ -154,14 +158,16 @@ static std::string link_real(const std::string& p);
 static std::atomic<uint64_t> open_n(0), open_us(0);
 // startup profile (TTT boot): time and calls per disc function, printed once after the scan
 struct DProf { std::atomic<uint64_t> us{0}, n{0}; };
-static DProf dprof[48];
-static const char* const DPROF_N[48] = {"tex_base_size", "list_tex: cabeceras PNG", "fecha (last_write_time)", "listado de carpeta", "fechas de enlaces", "list_tree (recorrido)", "at3_register (wav)", "png_cabecera", "list_tex", "list_vagp", "list_txt1", "bt3_scan", "bt3_anm_scan", "bt3_eff_scan", "bt3_file_scan", "list_pak (con hijos)", "pak_folder (con hijos)", "at3_entry",
-                                        "list_tex: bloque BT3", "bt3_data: carga de P", "mod_type: listado", "list_pak: list_tree sin cache", "dmg: is_dir", "dmg: list_container", "dmg: pak cerrado", "list_pak: contenedor tocado por mod", "list_tex: cabecera sin cache", "list_tex: claves BT3 en cache",
+static DProf dprof[60];
+static const char* const DPROF_N[60] = {"tex_base_size", "list_tex: cabeceras PNG", "fecha (last_write_time)", "listado de carpeta", "fechas de enlaces", "list_tree (recorrido)", "at3_register (wav)", "png_cabecera", "list_tex", "list_vagp", "list_txt1", "bt3_scan", "bt3_anm_scan", "bt3_eff_scan", "bt3_file_scan", "list_pak (con hijos)", "pak_folder (con hijos)", "at3_entry",
+                                        "list_tex: bloque BT3", "bt3_data: carga de P", "mod_type: listado", "list_pak: list_tree sin cache", "dmg: is_dir", "dmg: list_container", "dmg: pak cerrado", "list_pak: tocado por mod desde cache", "list_tex: cabecera sin cache", "list_tex: claves BT3 en cache",
                                         "mods: lista de mods", "mods: recorrido Packfile", "mods: recorrido Shared", "mods: revision de archivos", "mods: voces", "dir_sig (firma de carpeta)", "listado desde memo", "listado adelantado (hilos)",
-                                        "seleccion: sel_layout", "seleccion: ro_labels", "seleccion: atlas de etiquetas", "seleccion: ags::remap", "seleccion: ro_force", "mapas: stage_assets", "roster::load", "stages::load", "mods_list", "roster_png", "links_load", "roster_links"};
+                                        "seleccion: sel_layout", "seleccion: ro_labels", "seleccion: atlas de etiquetas", "seleccion: ags::remap", "seleccion: ro_force", "mapas: stage_assets", "roster::load", "stages::load", "mods_list", "roster_png", "links_load", "roster_links",
+                                        "bt3_file_scan: desde cache", "bt3_file_scan: tipo", "bt3_file_scan: tamano en cache", "list_dir: mezcla de mods", "list_dir: enlaces de Shared", "list_tree: list_dir",
+                                        "caches: paks.cache", "caches: tex_hdr_read", "caches: txt1_info_load", "caches: tex_orig_read", "bt3_file_scan: contenedores sin archivos BT3", "list_tree: entradas"};
 struct DScope { int k; std::chrono::steady_clock::time_point t; DScope(int k_) : k(k_), t(std::chrono::steady_clock::now()) {} ~DScope() { dprof[k].us += (uint64_t)std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - t).count(); dprof[k].n++; } };
 static void dprof_print(const char* phase) {
-    for (int k = 0; k < 48; k++) if (dprof[k].n) printf("arranque: perfil %s: %s %llu veces, %llu ms\n", phase, DPROF_N[k], (unsigned long long)dprof[k].n, (unsigned long long)(dprof[k].us / 1000));
+    for (int k = 0; k < 60; k++) if (dprof[k].n) printf("arranque: perfil %s: %s %llu veces, %llu ms\n", phase, DPROF_N[k], (unsigned long long)dprof[k].n, (unsigned long long)(dprof[k].us / 1000));
     printf("arranque: perfil %s: aperturas de archivo %llu, %llu ms\n", phase, (unsigned long long)open_n, (unsigned long long)(open_us / 1000));
     for (auto& d : dprof) { d.us = 0; d.n = 0; }
 }
@@ -196,7 +202,36 @@ static int64_t date_of(const std::filesystem::path& p) {
     return ec ? 0 : (int64_t)t.time_since_epoch().count();
 }
 
+// binary form (magic TTPK): one read; the old text form is still read once and replaced on the next write
+static bool disc_cache_read_bin() {
+    std::vector<uint8_t> d;
+    FILE* f = fopen((disc_dir + "/paks.cache").c_str(), "rb");
+    if (!f) return false;
+    fseek(f, 0, SEEK_END); long n = ftell(f); fseek(f, 0, SEEK_SET);
+    if (n < 12) { fclose(f); return false; }
+    d.resize((size_t)n);
+    bool rd = fread(d.data(), 1, d.size(), f) == d.size();
+    fclose(f);
+    if (!rd || memcmp(d.data(), "TTPK", 4)) return false;
+    size_t p = 4, e = d.size();
+    auto u32 = [&](uint32_t& v) { if (p + 4 > e) return false; memcpy(&v, &d[p], 4); p += 4; return true; };
+    auto str = [&](std::string& s) { uint32_t l; if (!u32(l) || p + l > e) return false; s.assign((const char*)&d[p], l); p += l; return true; };
+    uint32_t ver = 0, cnt = 0;
+    if (!u32(ver) || ver != 1 || !u32(cnt)) return false;
+    for (uint32_t i = 0; i < cnt; i++) {
+        std::string k; int64_t date; uint32_t type, np;
+        if (!str(k) || p + 8 > e) { disc_cache_dir.clear(); return false; }
+        memcpy(&date, &d[p], 8); p += 8;
+        if (!u32(type) || !u32(np)) { disc_cache_dir.clear(); return false; }
+        Container& c = disc_cache_dir[k];
+        c.date = date; c.type = (int)type; c.parts.clear(); c.parts.resize(np);
+        for (auto& q : c.parts) { uint32_t t; if (!str(q.fpath) || !u32(q.sz) || !u32(t)) { disc_cache_dir.clear(); return false; } q.type = (int)t; }
+    }
+    return true;
+}
 static void disc_cache_read() {
+    if (disc_cache_read_bin()) return;
+    disc_cache_dirty = true;
     FILE* f = fopen((disc_dir + "/paks.cache").c_str(), "r");
     if (!f) return;
     char line[1200];
@@ -226,14 +261,23 @@ static void disc_cache_read() {
 
 static void disc_cache_write() {
     if (!disc_cache_dirty) return;
-    FILE* f = fopen((disc_dir + "/paks.cache").c_str(), "w");
-    if (!f) return;
-    fprintf(f, "# v2\n");
+    std::vector<uint8_t> d;
+    d.reserve(16 << 20);
+    auto u32 = [&](uint32_t v) { uint8_t b[4]; memcpy(b, &v, 4); d.insert(d.end(), b, b + 4); };
+    auto str = [&](const std::string& s) { u32((uint32_t)s.size()); d.insert(d.end(), s.begin(), s.end()); };
+    d.insert(d.end(), {'T', 'T', 'P', 'K'});
+    u32(1); u32((uint32_t)disc_cache_dir.size());
     for (auto& kv : disc_cache_dir) {
-        fprintf(f, "# %s\t%lld\t%d\n", kv.first.c_str(), (long long)kv.second.date, kv.second.type);
-        for (auto& q : kv.second.parts) fprintf(f, "%s\t%u\t%d\n", q.fpath.c_str(), q.sz, q.type);
+        str(kv.first);
+        uint8_t b[8]; memcpy(b, &kv.second.date, 8); d.insert(d.end(), b, b + 8);
+        u32((uint32_t)kv.second.type); u32((uint32_t)kv.second.parts.size());
+        for (auto& q : kv.second.parts) { str(q.fpath); u32(q.sz); u32((uint32_t)q.type); }
     }
+    FILE* f = fopen((disc_dir + "/paks.cache").c_str(), "wb");
+    if (!f) return;
+    bool ok = fwrite(d.data(), 1, d.size(), f) == d.size();
     fclose(f);
+    if (!ok) return;
     disc_cache_dirty = false;
 }
 
@@ -562,6 +606,7 @@ static void list_dir_fs(const std::string& folder, std::vector<DirEntry>& out) {
     std::string real = link_real(folder);
     list_dir_os(real, out);
     if (link_dirs.empty()) return;
+    DScope ds_(52);
     std::string k = link_key(folder), kr = link_key(real);
     link_add(out, k);
     if (kr != k) link_add(out, kr);
@@ -770,6 +815,7 @@ static void list_dir(const std::string& folder, std::vector<DirEntry>& out) {
     if (!mod_rel(folder, rel)) return;
     auto it = mod_dirs.find(rel);
     if (it == mod_dirs.end() || it->second.empty()) return;
+    DScope ds_(51);
     bool num = mod_numbered(rel), t1 = ends_with(rel, ".txt1");
     std::set<std::string> covering;
     for (auto& e : it->second) covering.insert(mod_key(e.name, e.dir, num, t1));
@@ -1712,7 +1758,8 @@ static void mods_init() {
 static void list_tree(const std::string& base, const std::string& rel, std::vector<Part>& parts) {
     DScope ds_(5);
     std::vector<DirEntry> inp;
-    list_dir(rel.empty() ? base : base + "/" + rel, inp);
+    { DScope ds_l(53); list_dir(rel.empty() ? base : base + "/" + rel, inp); }
+    dprof[59].n += inp.size();
     for (auto& e : inp) {
         std::string r = rel.empty() ? e.name : rel + "/" + e.name;
         if (ignore_file(e.name)) continue;
@@ -2891,6 +2938,8 @@ struct Bt3Size { uint64_t sz = 0; int64_t date = 0; int hud = 0; std::map<int, u
 static std::unordered_map<std::string, Bt3Size> bt3_sizes;   // "P|real" (entries of a P file) or "C<kind>|real" (one converted file)
 static bool bt3_sizes_dirty = false, bt3_sizes_read_done = false;
 static std::vector<std::pair<std::string, int>> bt3_warm_p, bt3_warm_c;
+struct Bt3WarmLazy { std::string folder; std::vector<std::pair<std::string, int>> files; };   // real paths found by the warm thread
+static std::vector<Bt3WarmLazy> bt3_warm_l;
 static std::unordered_map<std::string, std::unordered_map<std::string, DirEntry>> sig_memo;   // startup only
 static void dir_sig(const std::string& d, uint64_t* sz, int64_t* date) {
     std::vector<DirEntry> v;
@@ -2946,6 +2995,33 @@ static bool fs_sig(const std::string& path, uint64_t* sz, int64_t* date) {   // 
         *sz = m->second.first; *date = m->second.second;
     } else { *sz = e->second.sz; *date = e->second.date; }
     return true;
+}
+// a folder's own date (FILETIME) from its parent's listing during the startup scan (index or memo), else from the folder itself
+static int64_t scan_date(const std::string& path) {
+    static int use = -1;
+    if (use < 0) { const char* e = getenv("TTT_SCAN_DATE"); use = e && *e == '0' ? 0 : 1; }
+    if (!use) return date_of(std::filesystem::u8path(path));
+    std::string q = path;
+    for (auto& ch : q) if (ch == '\\') ch = '/';
+    while (q.size() > 1 && q.back() == '/') q.pop_back();
+    size_t c = q.find_last_of('/');
+    if (scan_memo && c != std::string::npos) {
+        std::lock_guard<std::mutex> g(sig_mx);
+        std::string dir = q.substr(0, c);
+        auto it = sig_memo.find(dir);
+        if (it == sig_memo.end()) {
+            std::vector<DirEntry> v;
+            list_dir_os(dir, v);
+            auto& m = sig_memo[dir];
+            for (auto& e : v) m[lower(e.name)] = e;
+            it = sig_memo.find(dir);
+        }
+        auto e = it->second.find(lower(q.substr(c + 1)));
+        return e == it->second.end() ? 0 : e->second.date;
+    }
+    DScope ds_(2);
+    DirEntry e;
+    return stat_one(q, e) ? e.date : 0;
 }
 // small headers read at startup (wav format, PNG size, first bytes of BT3 files) kept in assets/cache/headers.txt by file
 // size and date: a cold start opens none of those files again
@@ -4362,7 +4438,8 @@ static bool bt3_linked(const std::string& key) {
     }
     return false;
 }
-static void bt3_file_scan(Container& c, const std::string& key, const std::string& folder) {
+// rec (index, kind, size per BT3 file) is filled only when every size came from the cache
+static void bt3_file_scan(Container& c, const std::string& key, const std::string& folder, std::vector<Part>* rec = nullptr) {
     DScope ds_(14);
     if (!patch_bt3_chars.val || (!mod_touches(key) && !bt3_linked(key))) return;
     std::vector<size_t> idx; std::vector<std::string> reals; std::vector<int> kinds;
@@ -4371,22 +4448,32 @@ static void bt3_file_scan(Container& c, const std::string& key, const std::strin
         if (q.type || (!iends(q.fpath, ".canm") && !iends(q.fpath, ".pak"))) continue;
         std::string r = bt3_real(folder, q.fpath);
         int kd = bt3_file_kind(key, q, r);
-        if (kd) { idx.push_back(i); reals.push_back(r); kinds.push_back(kd); }
+        if (kd) { idx.push_back(i); reals.push_back(std::move(r)); kinds.push_back(kd); }
     }
-    if (idx.empty()) return;
+    if (idx.empty()) { if (rec) rec->push_back(Part()); return; }
     auto t0 = std::chrono::steady_clock::now();
-    std::vector<Bt3Conv> made(idx.size());
     std::vector<char> have(idx.size(), 0);
     int cached = 0;
+    static const std::string ck[4] = {"C0", "C1", "C2", "C3"};
     for (size_t j = 0; j < idx.size(); j++) {   // sizes already known: converted later, when read
         bt3_warm_c.push_back({reals[j], kinds[j]});
-        Bt3Size* z = bt3_size_of("C" + std::to_string(kinds[j]), reals[j], false);
-        if (!z || !z->num.count(0)) continue;
-        made[j].ok = true; made[j].kind = kinds[j]; made[j].out.clear(); have[j] = 2; cached++;
+        Bt3Size* z = bt3_size_of(ck[kinds[j] & 3], reals[j], false);
+        if (!z) continue;
+        auto n0 = z->num.find(0);
+        if (n0 == z->num.end()) continue;
+        have[j] = 2; cached++;
         Part& q = c.parts[idx[j]];
-        q.type = 9; q.id = kinds[j]; q.sz = z->num[0];
+        q.type = 9; q.id = kinds[j]; q.sz = n0->second;
     }
-    if (cached == (int)idx.size()) return;
+    if (cached == (int)idx.size()) {
+        if (rec) {
+            rec->push_back(Part());
+            for (size_t j = 0; j < idx.size(); j++) { Part r; r.fpath = std::to_string(idx[j]); r.type = kinds[j]; r.sz = c.parts[idx[j]].sz; rec->push_back(std::move(r)); }
+        }
+        return;
+    }
+    std::vector<Bt3Conv> made(idx.size());
+    for (size_t j = 0; j < idx.size(); j++) if (have[j] == 2) { made[j].ok = true; made[j].kind = kinds[j]; }
     {
         Bt3Lock g;
         for (size_t j = 0; j < idx.size(); j++) { if (have[j]) continue; Bt3Conv* b = bt3_conv(reals[j], kinds[j]); if (b) { made[j] = *b; have[j] = 1; } }
@@ -4470,27 +4557,74 @@ static void dmg_scan(Container& c, const std::string& key, const std::string& fo
     if (!n) printf("disc: %s: 1_p_dmg sin entradas utiles\n", key.c_str());
 }
 
+// signature of every mod folder and file under a container (names, sizes, dates): its listing can be cached like the others
+static uint64_t mod_sig(const std::string& key) {
+    std::string k = lower(dmg_strip(key));
+    uint64_t h = 1469598103934665603ull;
+    auto mix = [&](const void* p, size_t n) { const uint8_t* b = (const uint8_t*)p; for (size_t i = 0; i < n; i++) { h ^= b[i]; h *= 1099511628211ull; } };
+    for (auto it = mod_dirs.lower_bound(k); it != mod_dirs.end(); ++it) {
+        const std::string& r = it->first;
+        if (r.compare(0, k.size(), k) != 0) break;
+        if (r.size() > k.size() && r[k.size()] != '/') continue;
+        mix(r.data(), r.size());
+        for (auto& e : it->second) { mix(e.name.data(), e.name.size()); mix(&e.sz, 8); mix(&e.date, 8); h ^= e.dir; h *= 1099511628211ull; }
+    }
+    return h;
+}
+// BT3 files of a mod-touched container from its last scan (key|mf, same mod signature, same converter): no path or size lookups
+static int64_t fscan_date(int64_t mdate) { return mdate ^ ((int64_t)bt3::VERSION << 40) ^ ((int64_t)patch_bt3_chars.val << 56); }
+static bool bt3_file_cached(Container& c, const std::string& mkey, int64_t mdate, const std::string& folder) {
+    static int on = -1;
+    if (on < 0) { const char* e = getenv("TTT_BT3_FILECACHE"); on = e && *e == '0' ? 0 : 1; }
+    if (!on || mkey.empty() || !patch_bt3_chars.val) return false;
+    DScope ds_(48);
+    auto it = disc_cache_dir.find(mkey + "f");
+    if (disc_rescan || it == disc_cache_dir.end() || it->second.type != 9 || it->second.date != fscan_date(mdate)) return false;
+    const auto& r = it->second.parts;
+    for (auto& x : r) {
+        size_t i = (size_t)strtoul(x.fpath.c_str(), nullptr, 10);
+        if (i >= c.parts.size() || c.parts[i].type || (!iends(c.parts[i].fpath, ".canm") && !iends(c.parts[i].fpath, ".pak"))) return false;
+    }
+    if (r.empty()) return true;
+    Bt3WarmLazy w; w.folder = folder; w.files.reserve(r.size());
+    for (auto& x : r) {
+        Part& q = c.parts[(size_t)strtoul(x.fpath.c_str(), nullptr, 10)];
+        q.type = 9; q.id = x.type; q.sz = x.sz;
+        w.files.push_back({q.fpath, x.type});
+    }
+    bt3_warm_l.push_back(std::move(w));
+    return true;
+}
 static bool list_pak(Container& c, const std::string& key, const std::string& folder) {
     DScope ds_(15);
     std::error_code ec;
-    std::filesystem::path base = std::filesystem::u8path(link_real(folder));
-    int64_t date = date_of(base) + link_dates(folder);
+    int64_t date = scan_date(link_real(folder)) + link_dates(folder);
     c.type = 1; c.date = date; c.sz = 0; c.parts.clear();
     auto it = disc_cache_dir.find(key);
     bool touches = mod_touches(key);
-    if (!disc_rescan && !touches && it != disc_cache_dir.end() && it->second.type == 1 && it->second.date == date && date) {
+    static int mcache = -1;
+    if (mcache < 0) { const char* e = getenv("TTT_MOD_LISTCACHE"); mcache = e && *e == '0' ? 0 : 1; }
+    std::string mkey;
+    int64_t mdate = 0;
+    if (touches && mcache) { mkey = key + "|m"; mdate = date + (int64_t)mod_sig(key); it = disc_cache_dir.find(mkey); }
+    if (!disc_rescan && (!touches || !mkey.empty()) && it != disc_cache_dir.end() && it->second.type == 1 && it->second.date == (mkey.empty() ? date : mdate) && (date || !mkey.empty())) {
         c.parts = it->second.parts;
+        if (touches) dprof[25].n++;
     } else {
         DScope ds_t(21);
-        if (touches) dprof[25].n++;
         list_tree(folder, "", c.parts);
         sort_parts(c.parts);
         if (!touches) { disc_cache_dir[key] = c; disc_cache_dirty = true; }
+        else if (!mkey.empty()) { Container& m = disc_cache_dir[mkey]; m = c; m.date = mdate; disc_cache_dirty = true; }
     }
     bt3_scan(c, key, folder);
     bt3_anm_scan(c, key, folder);
     bt3_eff_scan(c, key, folder);
-    bt3_file_scan(c, key, folder);
+    if (!bt3_file_cached(c, mkey, mdate, folder)) {
+        std::vector<Part> rec;
+        bt3_file_scan(c, key, folder, mkey.empty() ? nullptr : &rec);
+        if (!rec.empty()) { Container& f = disc_cache_dir[mkey + "f"]; f.type = 9; f.date = fscan_date(mdate); rec.erase(rec.begin()); f.parts = std::move(rec); disc_cache_dirty = true; }
+    }
     if (dmg_key(key)) dmg_scan(c, key, folder);
     for (auto& q : c.parts) {
         if (!q.type || q.type >= 6) continue;
@@ -6386,15 +6520,24 @@ void psp_disc_warm() {
     static int wm = -1;
     if (wm < 0) { const char* e = getenv("TTT_BT3_WARM"); wm = e && *e ? atoi(e) : 2; }
     if (!wm) return;
-    std::vector<std::pair<std::string, int>> p, c;
-    { std::set<std::pair<std::string, int>> seen; for (auto& x : bt3_warm_p) if (seen.insert(x).second) p.push_back(x); }
-    { std::set<std::pair<std::string, int>> seen; for (auto& x : bt3_warm_c) if (seen.insert(x).second) c.push_back(x); }
-    bt3_warm_p.clear(); bt3_warm_c.clear();
-    if (p.empty() && c.empty()) return;
-    std::thread([p, c] {
+    if (bt3_warm_p.empty() && bt3_warm_c.empty() && bt3_warm_l.empty()) return;
+    auto wp = std::make_shared<std::vector<std::pair<std::string, int>>>(std::move(bt3_warm_p));
+    auto wc = std::make_shared<std::vector<std::pair<std::string, int>>>(std::move(bt3_warm_c));
+    auto wl = std::make_shared<std::vector<Bt3WarmLazy>>(std::move(bt3_warm_l));
+    bt3_warm_p.clear(); bt3_warm_c.clear(); bt3_warm_l.clear();
+    std::thread([wp, wc, wl] {
 #ifdef _WIN32
         SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
 #endif
+        {
+            std::lock_guard<std::mutex> g(mod_mutex);
+            for (auto& w : *wl) for (auto& f : w.files) wc->push_back({bt3_real(w.folder, f.first), f.second});
+        }
+        wl->clear();
+        std::vector<std::pair<std::string, int>> p, c;
+        { std::unordered_set<std::string> seen; for (auto& x : *wp) if (seen.insert(x.first + "|" + std::to_string(x.second)).second) p.push_back(x); }
+        { std::unordered_set<std::string> seen; for (auto& x : *wc) if (seen.insert(x.first + "|" + std::to_string(x.second)).second) c.push_back(x); }
+        wp->clear(); wc->clear();
         bt3_bg = true;
         auto t0 = std::chrono::steady_clock::now();
         int yields = 0;
@@ -7119,9 +7262,9 @@ static bool disc_init() {
     { DScope d_(46); links_load(); }
     { DScope d_(47); roster_links(); }
     psp_boot_mark("disco: enlaces de Shared");
-    txt1_info_load();
-    if (!disc_rescan) { disc_cache_read(); tex_hdr_read(); }
-    tex_orig_read();
+    { DScope d_(56); txt1_info_load(); }
+    if (!disc_rescan) { { DScope d_(54); disc_cache_read(); } { DScope d_(55); tex_hdr_read(); } }
+    { DScope d_(57); tex_orig_read(); }
     psp_boot_mark("disco: caches leidas");
     dprof_print("antes de mods");
     mods_init();
