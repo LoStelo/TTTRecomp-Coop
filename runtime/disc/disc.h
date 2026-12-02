@@ -1465,6 +1465,7 @@ int psp_cr_big(int sysid) {
 // 16 + j, thumbnail 18 + j, name 12 + j; one new texture per map (names: one atlas per 11 maps, same number in every language)
 int st_small_base = -1;   // first texture of the new maps' thumbnails in map_selector_bg.rhg (generated map renders)
 int st_names_base = -1;   // first texture of the new maps' name atlases in 08_map_names_bg.rhg
+static bool fs_sig(const std::string& path, uint64_t* sz, int64_t* date);
 static void stage_assets(const std::string& root_d) {
     auto& sd = stages::defs();
     if (sd.maps.empty()) return;
@@ -1518,6 +1519,33 @@ static void stage_assets(const std::string& root_d) {
             for (size_t r = 0; r < rhgs.size(); r++) {
                 std::string lang = PAKS[r][1];
                 for (int a = 0; a * 11 < nm; a++) {
+                    std::string out = cache + "/" + lang + "_names_" + std::to_string(a) + ".png", sig = "v1|" + lang;
+                    {   // inputs of this atlas (name images by size and date, or the written name): an unchanged atlas is not drawn again
+                        uint64_t fz = 0; int64_t fd = 0;
+                        fs_sig("../../games/ttt/fonts/map_name/font.fnt", &fz, &fd);
+                        sig += "|" + std::to_string(fz) + ":" + std::to_string(fd);
+                        for (int j = a * 11; j < std::min(nm, a * 11 + 11); j++) {
+                            std::string f;
+                            for (const std::string& c : {"name_" + lang + ".png", std::string("name.png"), std::string("name_en.png")}) if (f.empty()) f = img(sd.maps[j], c);
+                            if (f.empty()) { sig += "|t:" + stages::name_of(stages::OLD + j, lang == "es"); continue; }
+                            fz = 0; fd = 0; fs_sig(f, &fz, &fd);
+                            sig += "|" + f + ":" + std::to_string(fz) + ":" + std::to_string(fd);
+                        }
+                    }
+                    {
+                        std::vector<uint8_t> old;
+                        if (read_file(out + ".sig", old, true) && old.size() > 2 && is_file(out)) {
+                            std::string o((const char*)old.data(), old.size());
+                            size_t nl = o.find('\n');
+                            if (nl != std::string::npos && o.substr(nl + 1) == sig) {
+                                int S0 = atoi(o.c_str());
+                                char n[32];
+                                if (S0 > 1) snprintf(n, sizeof(n), "/%02d@%dx.png", base + a + 1, S0); else snprintf(n, sizeof(n), "/%02d.png", base + a + 1);
+                                ro_force(rhgs[r] + n, out, files);
+                                continue;
+                            }
+                        }
+                    }
                     std::vector<std::vector<uint32_t>> ims; std::vector<std::array<int, 2>> sz;
                     int S = 1;
                     for (int j = a * 11; j < std::min(nm, a * 11 + 11); j++) {
@@ -1550,8 +1578,8 @@ static void stage_assets(const std::string& root_d) {
                             at[(size_t)(dy + y) * W + dx + x] = ims[q][(size_t)sy * w + sx];
                         }
                     }
-                    std::string out = cache + "/" + lang + "_names_" + std::to_string(a) + ".png";
                     roster_png(out, W, W, at);
+                    if (FILE* sf = fopen((out + ".sig").c_str(), "wb")) { std::string o = std::to_string(S) + "\n" + sig; fwrite(o.data(), 1, o.size(), sf); fclose(sf); }
                     char n[32];
                     if (S > 1) snprintf(n, sizeof(n), "/%02d@%dx.png", base + a + 1, S); else snprintf(n, sizeof(n), "/%02d.png", base + a + 1);
                     ro_force(rhgs[r] + n, out, files);
@@ -3278,8 +3306,39 @@ static bool bt3_stage_entry(PkEntry& x, const std::string& fpath, uint64_t fsz) 
     MapFx mf = map_fx(fpath);
     if (mf.any) { s.fxbin = mf.bin; s.fx[0] = mf.haze; s.fx[1] = mf.bub; s.fx[2] = mf.storm; }
     bt3::StageInfo si;
-    auto r = bt3_stage_make(s, &si, false);
-    if (r->empty()) { printf("mapas: %s: el escenario BT3 no se pudo leer\n", x.fpath.c_str()); return false; }
+    // sizes and texture counts from the BT3 size cache (kind S + effects key): the stage is built only when the game reads it
+    static int sc_on = -1;
+    if (sc_on < 0) { const char* e = getenv("TTT_STAGE_CACHE"); sc_on = e && *e == '0' ? 0 : 1; }
+    std::string kind = "S";
+    {
+        uint64_t h = 1469598103934665603ull, fz = 0; int64_t fd = 0;
+        std::string k = mf.any ? s.fxbin + "|" + std::to_string(s.fx[0]) + "|" + std::to_string(s.fx[1]) + "|" + std::to_string(s.fx[2]) : std::string();
+        if (!s.fxbin.empty()) fs_sig(s.fxbin, &fz, &fd);
+        k += "|" + std::to_string(fz) + "|" + std::to_string(fd);
+        for (char ch : k) { h ^= (uint8_t)ch; h *= 1099511628211ull; }
+        char b[24]; snprintf(b, sizeof b, "S%016llx", (unsigned long long)h); kind = b;
+    }
+    Bt3Size* z = sc_on ? bt3_size_of(kind, real, false) : nullptr;
+    std::vector<uint32_t> sizes;
+    bool hit = z && z->num.count(100) && z->num.count(bt3::STAGE_ENTRIES - 1);
+    if (hit) {
+        auto g = [&](int k) { auto it = z->num.find(k); return it == z->num.end() ? 0 : (int)it->second; };
+        si.ntex = g(100); si.scroll_tex = g(101); si.surf_tex = g(102); si.obj_tex = g(103); si.ptcl_wtex = g(104); si.ptcl_etex = g(105); si.ptcl_stex = g(106);
+        for (int k = 0, n = g(199); k < n; k++) si.banks.push_back(g(200 + k));
+        for (int k = 0, n = g(299); k < n; k++) si.ptcl_src.push_back((uint8_t)g(300 + k));
+        for (int i = 0; i < bt3::STAGE_ENTRIES; i++) sizes.push_back((uint32_t)g(i));
+    } else {
+        auto r = bt3_stage_make(s, &si, false);
+        if (r->empty()) { printf("mapas: %s: el escenario BT3 no se pudo leer\n", x.fpath.c_str()); return false; }
+        for (int i = 0; i < bt3::STAGE_ENTRIES; i++) sizes.push_back((uint32_t)(*r)[i].size());
+        if (sc_on) if (Bt3Size* w = bt3_size_of(kind, real, true)) {
+            for (int i = 0; i < bt3::STAGE_ENTRIES; i++) w->num[i] = sizes[i];
+            w->num[100] = si.ntex; w->num[101] = si.scroll_tex; w->num[102] = si.surf_tex; w->num[103] = si.obj_tex; w->num[104] = si.ptcl_wtex; w->num[105] = si.ptcl_etex; w->num[106] = si.ptcl_stex;
+            w->num[199] = (uint32_t)si.banks.size(); for (size_t k = 0; k < si.banks.size(); k++) w->num[200 + (int)k] = (uint32_t)si.banks[k];
+            w->num[299] = (uint32_t)si.ptcl_src.size(); for (size_t k = 0; k < si.ptcl_src.size(); k++) w->num[300 + (int)k] = si.ptcl_src[k];
+            w->hud = 0; bt3_sizes_dirty = true;
+        }
+    }
     s.ntex = si.ntex; s.banks = si.banks; s.nscroll = si.scroll_tex; s.nsurf = si.surf_tex; s.nobj = si.obj_tex; s.nwt = si.ptcl_wtex; s.net = si.ptcl_etex; s.nst = si.ptcl_stex;
     s.id0 = (uint32_t)tex_reg.size() + 1;
     int nb = (int)si.banks.size();
@@ -3294,11 +3353,12 @@ static bool bt3_stage_entry(PkEntry& x, const std::string& fpath, uint64_t fsz) 
         tex_reg.push_back(t);
     }
     Container c; c.type = 1;
-    for (int i = 0; i < bt3::STAGE_ENTRIES; i++) { Part q; q.type = 11; q.id = i; q.sz = (uint32_t)(*r)[i].size(); q.fpath = std::to_string(i); c.parts.push_back(q); s.sizes.push_back(q.sz); }
+    for (int i = 0; i < bt3::STAGE_ENTRIES; i++) { Part q; q.type = 11; q.id = i; q.sz = sizes[i]; q.fpath = std::to_string(i); c.parts.push_back(q); s.sizes.push_back(q.sz); }
     { std::lock_guard<std::mutex> g(bt3_stage_mx); bt3_stage_of[x.fpath] = s; bt3_stage_built.erase(x.fpath); }
     disc_containers[x.fpath] = c;
     x.key = x.fpath; x.folder = true;
     double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    if (hit) { static int hl = 0; if (hl++ < 3) printf("mapas: %s: escenario BT3 desde la cache de tamanos en %.1f ms, %d texturas\n", x.fpath.c_str(), ms, si.ntex); return true; }
     printf("mapas: %s: escenario BT3 leido en %.0f ms: %d texturas, %d grupos, %d partes, %d tiras, %d vertices, %d nodos, octree %d, %d zonas, %d mallas de colision, %d REL, %d EX, bancos %d\n",
            x.fpath.c_str(), ms, si.ntex, si.groups, si.parts, si.strips, si.verts, si.nodes, si.octree, si.zones, si.meshes, si.rel, si.ex, (int)si.banks.size());
     if (si.scroll_tex) printf("mapas: %s: lamina de nubes BT3: %d triangulos, %.0f vertices, %d texturas, tamano %.0f, velocidad %.5f, angulo %.1f\n", x.fpath.c_str(), si.scroll_tris, si.scroll[3], si.scroll_tex, si.scroll[0], si.scroll[1], si.scroll[2]);
@@ -6538,6 +6598,7 @@ void psp_disc_warm() {
         { std::unordered_set<std::string> seen; for (auto& x : *wp) if (seen.insert(x.first + "|" + std::to_string(x.second)).second) p.push_back(x); }
         { std::unordered_set<std::string> seen; for (auto& x : *wc) if (seen.insert(x.first + "|" + std::to_string(x.second)).second) c.push_back(x); }
         wp->clear(); wc->clear();
+        printf("disc: conversion BT3 en segundo plano: inicio con %u entradas y %u archivos\n", (unsigned)p.size(), (unsigned)c.size());
         bt3_bg = true;
         auto t0 = std::chrono::steady_clock::now();
         int yields = 0;
