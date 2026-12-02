@@ -2,6 +2,7 @@
 // before TTT's own update 0x08919674 from TTT's state (TTT keeps BT3's flags shifted, the cut block +0x4F0, StartCut/EndCut). Output only
 // to the view copy 0x0898F130, never to the combatant (movement reads +0x474): local, lockstep safe. TTT mode untouched
 #include <cmath>
+#include <filesystem>
 int psp_input_cam(int k);
 uint32_t psp_reserve(uint32_t n);
 
@@ -155,6 +156,33 @@ static void bc_fixed(ChrCamS& s, uint32_t cb, uint32_t op, float* eye, float* ro
     bc_place(s, cb, pos, O, bp, wrap_angle(s.yaw - s.yofs), eye, rot, tgt);
 }
 
+// writes the profile byte straight into the save file that holds this profile (plain DATA.BIN, matched by the player name and the volume bytes)
+static void bc_save_byte(uint32_t pf, uint32_t off) {
+    const char* e = getenv("TTT_SAVE_DIR");
+    std::error_code ec;
+    int done = 0;
+    for (auto it = std::filesystem::recursive_directory_iterator(e && *e ? e : "save", ec); !ec && it != std::filesystem::recursive_directory_iterator(); it.increment(ec)) {
+        if (it->path().filename() != "DATA.BIN") continue;
+        FILE* h = fopen(it->path().string().c_str(), "r+b");
+        if (!h) continue;
+        fseek(h, 0, SEEK_END);
+        long n = ftell(h);
+        std::vector<uint8_t> f(n > 0 && n < (1 << 23) ? (size_t)n : 0);
+        fseek(h, 0, SEEK_SET);
+        if (f.empty() || fread(f.data(), 1, f.size(), h) != f.size()) { fclose(h); continue; }
+        const uint8_t* m = psp_p(pf);
+        for (long o = 0; o + (long)off + 1 <= n; o += 4) {
+            if (memcmp(&f[o + 0x40], m + 0x40, 0x14) || memcmp(&f[o + 0x52C0], m + 0x52C0, 6)) continue;
+            fseek(h, o + (long)off, SEEK_SET);
+            fputc(m[off], h);
+            done++;
+            break;
+        }
+        fclose(h);
+    }
+    printf("cam: distancia guardada en %d partida(s)\n", done);
+}
+
 static bool bc_split() { return lmp_hsplit && lmp_hviews >= 2; }
 static void bc_lockon(ChrCamS& s, uint32_t cb, uint32_t op, float bottom, float* eye, float* rot, float* tgt) {
     float h = bc_h(cb), pos[3], o[3], to[3], dir[3] = {0, 0, 1}, O[3], a, b;
@@ -293,7 +321,13 @@ static int bc_trace(const Ctx& c, const float* eye, const float* tgt, float* pos
 // ChrCam_UpdateInput: distance preset and the follow yaw (lock-on: towards the opponent, side by the camera keys or the yaw change)
 static void bc_input(ChrCamS& s, const Ctx& c, uint32_t cb, uint32_t op, uint32_t slot) {
     int pk = lmp_player(slot >> 1, slot & 1), keys = pk >= 0 ? psp_input_cam(pk) : 0;
-    if (pk >= 0 && (keys & 4) && !(s.keys & 4)) { bc_preset[pk] = (bc_preset[pk] + 1) % 3; printf("cam: distancia %d\n", bc_preset[pk] + 1); }
+    uint32_t pf = psp_l32(0x08A7F708u);   // player 1: the game's own camera distance option (profile +0x52C6, Options writes 3..5)
+    if (pk == 0 && bc_ok(pf)) { int v = psp_l8(pf + 0x52C6); bc_preset[0] = std::min(v >= 3 ? v - 3 : v, 2); }
+    if (pk >= 0 && (keys & 4) && !(s.keys & 4)) {
+        bc_preset[pk] = (bc_preset[pk] + 1) % 3;
+        if (pk == 0 && bc_ok(pf)) { psp_s8(pf + 0x52C6, 3u + (uint32_t)bc_preset[0]); bc_save_byte(pf, 0x52C6); }
+        printf("cam: distancia %d%s\n", bc_preset[pk] + 1, pk == 0 ? " (ajuste del juego)" : "");
+    }
     s.mode = pk >= 0 ? bc_preset[pk] : 0;
     s.keys = keys;
     if (bc_f(cb, 5)) {
@@ -393,8 +427,33 @@ static void bc_frame(const Ctx& c, uint32_t cb) {
     s.why = why;
 }
 
+static bool bc_net() { uint32_t m = psp_l32(0x08B48A28u); return m >= 11 && m <= 13; }
+
+// TTT camera: the same keys, side at +0x4D8 while locked on and the distance (+0x4CC, Options' three values 3..5); its pose feeds movement (+0x474),
+// so in network battles both stay as the game set them
+static void bc_ttt(uint32_t cb) {
+    uint32_t slot = psp_l32(cb + 0x2C);
+    if (slot >= 8 || !entity_of(cb)) return;
+    int pk = lmp_player(slot >> 1, slot & 1);
+    if (pk < 0) return;
+    ChrCamS& s = bc_st[slot];
+    int keys = psp_input_cam(pk), prev = s.keys;
+    s.keys = keys;
+    if (bc_net()) return;
+    if ((keys & 4) && !(prev & 4)) {
+        uint32_t m = psp_l32(cb + 0x4CC), pf = psp_l32(0x08A7F708u);
+        m = m >= 3 && m < 5 ? m + 1 : 3;
+        psp_s32(cb + 0x4CC, m);
+        if (psp_l32(cb + 4) < 2) psp_s32(0x08B48A54u + 4u * psp_l32(cb + 4), m);   // BattleSide option A, read at each fighter reset
+        if (pk == 0 && bc_ok(pf)) { psp_s8(pf + 0x52C6, m); bc_save_byte(pf, 0x52C6); }
+        printf("cam: distancia TTT %u%s\n", m - 2, pk == 0 ? " (ajuste del juego)" : "");
+    }
+    if ((keys & 3) && bc_f(cb, 5)) { float lim = bc_slim(cb); ef(cb + 0x4D8, keys & 1 ? -lim : lim); }
+}
+
 static void bc_update(Ctx& c, void (*orig)(Ctx&)) {
     bc_read();
+    if (!bc_on) bc_ttt(c.r[4]);
     if (bc_on) {
         auto t0 = std::chrono::steady_clock::now();
         bc_frame(c, c.r[4]);

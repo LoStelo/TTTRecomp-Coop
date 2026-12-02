@@ -237,16 +237,31 @@ static void icons_update(int ctx) {
         if (!k) icon_ep.store(h | 1, std::memory_order_relaxed);
         // held keyboard special and command prompt follow-up only re-key the pages that picture them
         int held = ctx == CTX_BATTLE ? input_held_action(k) : -1, follow = 0;
+        bool other = false;
         if (ctx == CTX_BATTLE) {
             int codes[12]; uint32_t serial = 0;
             int m = psp_input_prompt_of(k, codes, 12, &serial);
             for (int i = 0; i < m; i++) if (codes[i] >= 0x10 && codes[i] <= 0x13) follow = 1;
+            other = m > 0 && !follow;
         }
         // both states outlive their input while the prompt keeps being drawn (release and answer animations)
         static int held_l[4] = {-1, -1, -1, -1}, follow_l[4] = {0, 0, 0, 0};
+        // the game sends a prompt list once and keeps it on screen: the latch stays until another list or a new held special
+        static uint64_t live_ms[4] = {0, 0, 0, 0};
+        static int held_f[4] = {-1, -1, -1, -1};
+        uint64_t now_ms = GetTickCount64();
+        if (follow || held >= 0) live_ms[k] = now_ms;
+        if (follow) held_f[k] = held;
+        else if (held < 0) held_f[k] = -1;
         if (follow) { follow_l[k] = 1; held_l[k] = -1; }
-        else if (held >= 0) { held_l[k] = held; follow_l[k] = 0; }
-        else if (!drawn) { held_l[k] = -1; follow_l[k] = 0; }
+        else if ((held >= 0 && !(follow_l[k] && held == held_f[k])) || other) { held_l[k] = held; follow_l[k] = 0; }
+        else if (!drawn && now_ms - live_ms[k] > 10000) { held_l[k] = -1; follow_l[k] = 0; }
+        static int lf_l[4] = {-1, -1, -1, -1}, lh_l[4] = {-2, -2, -2, -2}, lt_logs = 0;
+        if ((follow_l[k] != lf_l[k] || held_l[k] != lh_l[k]) && ctx == CTX_BATTLE && lt_logs < 80) {
+            lt_logs++;
+            printf("icons: jugador %d aviso %d mantenido %d (aviso fresco %d, mantenido ahora %d, pagina dibujada %d)\n", k + 1, follow_l[k], held_l[k], follow, held, drawn ? 1 : 0);
+        }
+        lf_l[k] = follow_l[k]; lh_l[k] = held_l[k];
         held = held_l[k]; follow = follow_l[k];
         icon_held_pl[k] = held; icon_follow_pl[k] = follow;
         if (!k) { icon_held = held; icon_follow = follow; }

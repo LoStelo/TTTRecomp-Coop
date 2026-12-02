@@ -309,20 +309,6 @@ static void rumble_start() {
     }
 }
 
-static void rumble_request_dev(int dv, float strong, float weak, int ms) {
-    if (rumble_level <= 0 || dv < DEV_XI0 || dv >= N_DEVS) return;
-    rumble_start();
-    double h = rumble_ms() + (ms < 1 ? 1 : ms);
-    EnterCriticalSection(&rumble_cs_state);
-    rd_used = true;
-    bool changed = strong > rd_strong[dv] || weak > rd_weak[dv];
-    if (strong > rd_strong[dv]) rd_strong[dv] = strong;
-    if (weak > rd_weak[dv]) rd_weak[dv] = weak;
-    if (h > rd_until[dv]) rd_until[dv] = h;
-    LeaveCriticalSection(&rumble_cs_state);
-    if (changed) SetEvent(rumble_event);
-}
-
 // api: strong and weak 0..1, duration in ms; extends the duration and keeps the highest strength
 static void rumble_request(float strong, float weak, int ms) {
     if (rumble_level <= 0) return;
