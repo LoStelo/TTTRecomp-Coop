@@ -76,8 +76,6 @@ static void ac_fair(uint32_t t) {
     }
     if (w >= 0 && w != ow) { af_addr = f2[0] + 0xB6C; af_val = (uint32_t)r[0]; psp_s32(af_addr, w == 0 ? 0u : 0xFFFFFFFFu); }
     else if (w < 0) { af_cnt = f2[ow] + 0xB64; af_cv = (uint32_t)sc[ow]; psp_s32(af_cnt, af_cv - 1); }
-    static int logs = 0;
-    if (logs < 60) { logs++; printf("choque: intercambio %u, resultados %d y %d, punto %s, marcador %d a %d\n", ex + 1, r[0], r[1], w < 0 ? "para nadie" : w ? "del segundo" : "del primero", sc[0] + (w == 0), sc[1] + (w == 1)); }
 }
 static void ac_manager(Ctx& c, void (*orig)(Ctx&), uint32_t t, uint32_t st) {
     if (st == 0xC) ac_fair(t);
@@ -92,14 +90,6 @@ static void clash_manager(Ctx& c, void (*orig)(Ctx&)) {
     bool ok = t >= 0x08800000u && t < 0x10000000u;
     uint32_t st = ok ? psp_l32(t + 0x40) : 0;
     static uint32_t st_last = 0;
-    static int st_logs = 0;
-    if (st != st_last && st_logs < 80) {
-        st_logs++;
-        uint32_t b = ok ? psp_l32(t + 4) : 0;
-        char ac[64]; int n = 0; ac[0] = 0;
-        for (uint32_t i = 0; b && i < psp_l32(t) && i < 8; i++) if (psp_l32(b + 0x1A90u * i + 0xC)) n += snprintf(ac + n, sizeof ac - n, " %u:%u", psp_l32(b + 0x1A90u * i + 0x2C), psp_l32(b + 0x1A90u * i + 0x984));
-        printf("choque: estado %u -> %u, acciones%s\n", st_last, st, ac);
-    }
     st_last = st;
     // TTT's aerial clash step returns early while not exactly two fighters are in 0x10B, so its end (state 0xD) never comes back to 0;
     // as BT3 (BtlClash_UpdateC), once fewer than two fighters are in the clash actions 0x10A/0x10B the sequence is over
@@ -115,25 +105,6 @@ static void clash_manager(Ctx& c, void (*orig)(Ctx&)) {
                 int32_t k = (int32_t)psp_l32(f + 0x408);
                 if (psp_l32(f + 0xC) && psp_l32(f + 0x984) == 0x10B && (an == 0x3B || an == 0x40 || an == 0x4C || an == 0x4F) && k > 0 && k < wait) psp_s32(f + 0x408, (uint32_t)(k - 1));
             }
-        }
-        // judged press per table entry (+0xB6C: -1 none, -2 wrong, else the frame; +0x778 pressed, +0x770 held; face bits
-        // 0x04000000 Circle, 0x08000000 Cross, 0x10000000 Triangle, 0x20000000 Square; pick [t+0xC4], previous [t+0xC8])
-        static int32_t rl[8], pkl[8];
-        static uint32_t pl[8];
-        static bool inl[8];
-        static int jl[8];
-        for (uint32_t i = 0; i < cnt && i < 8; i++) {
-            uint32_t f = b + 0x1A90u * i, pr = psp_l32(f + 0x778) & 0x3C000000u;
-            if (!psp_l32(f + 0xC) || psp_l32(f + 0x984) != 0x10B) { inl[i] = false; continue; }
-            int32_t r = (int32_t)psp_l32(f + 0xB6C), pk = (int32_t)psp_l32(t + 0xC4);
-            if ((!inl[i] || r != rl[i] || pk != pkl[i] || (pr && pr != pl[i])) && jl[i] < 60) {
-                jl[i]++;
-                uint32_t pi = psp_l32(f + 0x18);
-                printf("choque: luchador %u (entrada %u) resultado %d, pulsado 0x%08X, mantenido 0x%08X, pedido %d antes %d, mando %u crudo 0x%04X cpu %u\n",
-                       psp_l32(f + 0x2C), i, r, pr, psp_l32(f + 0x770) & 0x3C000000u, pk, (int)psp_l32(t + 0xC8), pi,
-                       pi < 4 ? psp_l32(0x08B4E990u + 0x58u * pi + 0xC) & 0xF000u : 0, psp_l8(f + 0x1690));
-            }
-            inl[i] = true; rl[i] = r; pkl[i] = pk; pl[i] = pr;
         }
     }
     if (!modo || !battle_active() || !ok || st == 0) { if (ok) ac_manager(c, orig, t, st); else orig(c); gc_dif.clear(); }

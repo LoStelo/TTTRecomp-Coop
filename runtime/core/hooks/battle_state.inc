@@ -52,7 +52,6 @@ int psp_input_clash() {
     uint32_t st = guest_ptr(t) ? psp_l32(t + 0x40) : 0;
     return st != 0 && (st < 0xB || st > 0xD);
 }
-int psp_clash_state() { uint32_t t = psp_l32(0x08A7DBC8u); return guest_ptr(t) ? (int)psp_l32(t + 0x40) : 0; }
 // distance from the local fighter to the nearest active fighter of the other team (entity position +0x950)
 float psp_input_grab_dist() {
     uint32_t t = psp_l32(0x08A7DBC8u);

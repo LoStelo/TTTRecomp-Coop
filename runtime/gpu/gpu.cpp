@@ -1784,6 +1784,8 @@ static uint64_t cp_tv[8];   // probe: texture state of loose 2D: variant cycles,
 static int tv_var = -1;
 // icon pages have one variant per local player: the per-frame memos are kept per HUD player too
 static inline uint64_t tv_stamp() { return (frames_drawn << 3) | (uint64_t)(psp_gpu_hud_player() & 7); }
+// icon pages change variant when the input state changes (device, prompt, held special): every texture state memo is dropped then
+extern std::atomic<uint32_t> psp_icon_gen;
 static uint32_t tex_variant_memo(uint32_t dir) {   // the mod texture variant once per frame per texture (TTT_TEX_VARIANT_MEMO, 0 = every call)
     if (tv_var < 0) { const char* e = getenv("TTT_TEX_VARIANT_MEMO"); tv_var = e && *e ? atoi(e) : 1; printf("texture: variante por cuadro %s\n", tv_var > 0 ? "activa" : "inactiva"); }
     const uint8_t* d = psp_p(dir);
@@ -1791,13 +1793,14 @@ static uint32_t tex_variant_memo(uint32_t dir) {   // the mod texture variant on
     uint32_t v;
     if (tv_var <= 0) v = psp_tex_variant(d);
     else {
-        struct E { uint64_t fr; uint32_t id, v; };
+        struct E { uint64_t fr; uint32_t id, v, g; };
         static std::unordered_map<uint32_t, E> m;
         uint32_t id; memcpy(&id, d + 8, 4);
         uint32_t mk = dir | ((uint32_t)(psp_gpu_hud_player() & 7) << 28);
         auto it = m.find(mk);
-        if (it != m.end() && it->second.fr == frames_drawn && it->second.id == id) v = it->second.v;
-        else { v = psp_tex_variant(d); if (m.size() > 8192) m.clear(); m[mk] = {frames_drawn, id, v}; }
+        uint32_t gn = psp_icon_gen.load(std::memory_order_relaxed);
+        if (it != m.end() && it->second.fr == frames_drawn && it->second.id == id && it->second.g == gn) v = it->second.v;
+        else { v = psp_tex_variant(d); if (m.size() > 8192) m.clear(); m[mk] = {frames_drawn, id, v, gn}; }
     }
     if (c0) { cp_tv[0] += perf_clock() - c0; cp_tv[1]++; }
     return v;
@@ -4613,8 +4616,14 @@ static int tsm_mode() {
     return m;
 }
 // a memo hit still checks the mod texture variant once per frame: icon pages (title "press start", input device) change it
+static void icon_gen_check() {
+    static uint32_t seen = 0;
+    uint32_t n = psp_icon_gen.load(std::memory_order_relaxed);
+    if (n != seen) { seen = n; tsm_epoch++; }
+}
 static bool tsm_variant_ok(const TexState& le, uint64_t& fr, uint32_t tv) { if (!psp_tex_variant || !le.texture || fr == tv_stamp()) return true; fr = tv_stamp(); return tex_variant_memo(le.t.dir) == tv; }
 static void prepare_tex_state_gv(TexState& e, bool texture) {
+    icon_gen_check();
     struct In { uint32_t r1[13], r2[112]; int g[24]; uint32_t ep; };
     static In last; static TexState last_e; static bool have = false; static uint64_t last_key = 0, vfr = 0; static uint32_t vtv = 0;
     int m = tsm_mode();
@@ -4663,6 +4672,7 @@ static void prepare_tex_state_gv(TexState& e, bool texture) {
 }
 static uint64_t sp_st[3];   // sprites, reused, differences
 static void prepare_tex_state_sp(TexState& e, bool texture, bool cleared) {   // sprites: the same register snapshot memo as the vertex path (TTT_SPRITE_MEMO, 0 = old path)
+    icon_gen_check();
     struct In { uint32_t r1[13], r2[112]; int g[25]; uint32_t ep; };
     static In last; static TexState last_e; static bool have = false; static uint64_t last_key = 0, vfr = 0; static int on = -1; static uint32_t vtv = 0;
     if (on < 0) { const char* x = getenv("TTT_SPRITE_MEMO"); on = x && *x ? atoi(x) : 1; }
@@ -4720,6 +4730,7 @@ static void nf_key(uint32_t* k, bool texture) {
 }
 static bool nf_get(TexState& e, bool texture) {
     if (!nf_ev || nf_dirty) return false;
+    icon_gen_check();
     uint32_t k[12]; nf_key(k, texture);
     if (memcmp(k, nf_ek, sizeof k)) return false;
     const Chain* ch = nf_e.chain;

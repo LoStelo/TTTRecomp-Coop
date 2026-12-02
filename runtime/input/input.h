@@ -10,7 +10,6 @@
 
 int psp_input_context();
 int psp_input_clash();
-int psp_clash_state();
 int psp_input_prompt(int* codes, int max, uint32_t* serial);
 int psp_input_prompt_of(int k, int* codes, int max, uint32_t* serial);
 float psp_input_grab_dist();
@@ -832,22 +831,6 @@ static void engine(int ctx, bool focused, bool mouse_ok, uint32_t* b, float* sx,
     else if (rd == D_DOWN) { x = 0; y = 1; }
     else if (rd == D_LEFT) { x = -1; y = 0; }
     else if (rd == D_RIGHT) { x = 1; y = 0; }
-    // aerial clash diagnostic: face button edges sent to the game and their source
-    if (ctx == CTX_BATTLE) {
-        int k = (int)(eng - eng_st), cs = psp_clash_state();
-        static uint32_t fprev[4];
-        static int fl = 0;
-        uint32_t fe = r & CLASH_ALL & ~fprev[k];
-        fprev[k] = r & CLASH_ALL;
-        if (fe && cs >= 0xB && cs <= 0xD && fl < 60) {
-            fl++;
-            char s[200]; int n = 0; s[0] = 0;
-            for (int a = 0; a < N_ACTIONS; a++) if (TAB_CTX[ACT[a].tab] == ctx && (ACT[a].out & fe))
-                for (int d = 0; d < 2; d++) if (eng->act_v[a][d] >= 0.5f && n < 150) n += snprintf(s + n, sizeof s - n, " %s/%s", ACT[a].id, d ? "teclado" : "mando");
-            if (eng->mac_on && (eng->mac.out & fe) && n < 150) n += snprintf(s + n, sizeof s - n, " secuencia de %s", ACT[eng->mac.src].id);
-            printf("choque: jugador %d envia 0x%04X (estado %d):%s\n", k + 1, fe, cs, n ? s : " sin accion");
-        }
-    }
     *b = r; *sx = x; *sy = y;
 }
 
