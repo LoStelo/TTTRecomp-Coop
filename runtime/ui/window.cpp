@@ -1364,6 +1364,13 @@ void psp_window_rumble_player(int k, float fuerte, float debil, int ms) {
     int pd = local_pad_dev(k);
     if (pd >= 0 && pl_mode[k] == 1) rumble_request_dev(pd, fuerte, debil, ms);
 }
+// BT3 rumble: k -1 the single local pad, k >= 0 local player k; replaces the strength, stops ms after the last call
+void psp_window_rumble_set(int k, float fuerte, float debil, int ms) {
+    if (k < 0 || local_players() < 2 || (k == 0 && player_pads == 0)) { if (k <= 0) rumble_set(fuerte, debil, ms); return; }
+    if (k > 3) return;
+    int pd = local_pad_dev(k);
+    if (pd >= 0 && pl_mode[k] == 1) rumble_set_dev(pd, fuerte, debil, ms);
+}
 void psp_window_stick(uint8_t* x, uint8_t* y) { *x = stick_x; *y = stick_y; }
 bool psp_window_report_requested() { bool p = informe_pedido; informe_pedido = false; return p; }
 bool psp_window_capture_requested() { bool p = captura_pedida || psp_gpu_ab_more(); captura_pedida = false; return p; }
@@ -1421,6 +1428,7 @@ int psp_window_language() { return 1; }
 void psp_window_busy(int, int, int) {}
 void psp_window_rumble(float, float, int) {}
 void psp_window_rumble_player(int, float, float, int) {}
+void psp_window_rumble_set(int, float, float, int) {}
 void psp_window_stick(uint8_t* x, uint8_t* y) { *x = 128; *y = 128; }
 int psp_input_local(int, uint32_t*, uint8_t*, uint8_t*) { return 1; }
 bool psp_window_report_requested() { return false; }

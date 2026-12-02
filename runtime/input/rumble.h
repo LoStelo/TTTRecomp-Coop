@@ -337,6 +337,32 @@ static void rumble_request(float strong, float weak, int ms) {
     if (changed) SetEvent(rumble_event);
 }
 
+// api: replaces the current strength (no max, no extension); it stops by itself ms after the last call
+static void rumble_set_dev(int dv, float strong, float weak, int ms) {
+    if (rumble_level <= 0 || dv < DEV_XI0 || dv >= N_DEVS) return;
+    rumble_start();
+    double h = rumble_ms() + ms;
+    EnterCriticalSection(&rumble_cs_state);
+    rd_used = true;
+    bool changed = strong != rd_strong[dv] || weak != rd_weak[dv];
+    rd_strong[dv] = strong; rd_weak[dv] = weak;
+    rd_until[dv] = strong > 0 || weak > 0 ? h : 0;
+    LeaveCriticalSection(&rumble_cs_state);
+    if (changed) SetEvent(rumble_event);
+}
+
+static void rumble_set(float strong, float weak, int ms) {
+    if (rumble_level <= 0) return;
+    rumble_start();
+    double h = rumble_ms() + ms;
+    EnterCriticalSection(&rumble_cs_state);
+    bool changed = strong != rumble_strong || weak != rumble_weak;
+    rumble_strong = strong; rumble_weak = weak;
+    rumble_until = strong > 0 || weak > 0 ? h : 0;
+    LeaveCriticalSection(&rumble_cs_state);
+    if (changed) SetEvent(rumble_event);
+}
+
 static void rumble_update() {}
 
 static void rumble_stop() {

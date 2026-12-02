@@ -1971,6 +1971,7 @@ static void psp_wrap_body(uint32_t dir, Ctx& c, void (*orig)(Ctx&)) {
         return;
     }
     if (dir == 0x089AD480u) { shake_private(c, orig); return; }
+    if (dir == 0x08942A48u) { vib_update(c, orig, battle60() && battle_active()); return; }   // BtlChar_UpdateVibration (rumble.inc)
     if (dir == 0x088155C0u || dir == 0x08814674u) {   // WLAN sync check: compares +4 (rand count) of each player
         uint32_t tab = c.r[5], n = c.r[6];
         rs_slot = (int32_t)hud_guest(c, 0x0885862Cu, 0);

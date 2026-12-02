@@ -1,4 +1,4 @@
-// Animation events: at 0x089B1A58 the game collects the events whose frame falls between the previous
+// Old system (TTT_RUMBLE=2). Animation events: at 0x089B1A58 the game collects the events whose frame falls between the previous
 // and current frame; that window is replicated here and each table bit triggers rumble.
 // TTT_RUMBLE_EVENTS=bit:percent:ms,... replaces the table. TTT_RUMBLE_LOG=1 events, 2 also animation changes.
 struct RumbleEvent { int bit, pct, ms; const char* nombre; };
@@ -91,6 +91,62 @@ static void rumble_to_slot(int n, int slot, float f, float d, int ms) {
     }
 }
 
+// BT3 rumble: TTT keeps BT3's per-fighter block at +0x1A10 (+4 power, +8 frames, +0xC small motor frames) and every request
+// (SetVibration 0x08942974, SetSmallVibration 0x089429EC, Vibrate 0x08942A1C, RumbleNear 0x0898EFBC); its update 0x08942A48
+// has the switch at 0 and clears them each tick. The wrapper reads them first and runs BtlChar_UpdateVibration as BT3 does.
+// TTT_RUMBLE=0 off, 1 BT3 (default), 2 old animation table; TTT_RUMBLE_SMALL small motor level (0.6)
+static int rumble_mode() { static int m = -1; if (m < 0) { const char* e = getenv("TTT_RUMBLE"); m = e ? atoi(e) : 1; } return m; }
+void psp_window_rumble_set(int k, float strong, float weak, int ms);
+struct VibShadow { uint32_t ent = 0; float power = 0, time = 0, small = 0, phase = 0; int dest = -2; bool sent = false; };
+static VibShadow vib_sh[4];
+static int vib_humans() {
+    static uint32_t vb = ~0u; static int n = 1;
+    uint32_t v = psp_l32(0x08A78E14u);
+    if (v != vb) { vb = v; n = rumble_humans(); }
+    return n;
+}
+static void vib_update(Ctx& c, void (*orig)(Ctx&), bool half) {
+    uint32_t ent = c.r[4], v = ent + 0x1A10u, u = psp_l32(v + 4);
+    float p; memcpy(&p, &u, 4);
+    int t = (int)psp_l32(v + 8), s = (int)psp_l32(v + 0xC);
+    orig(c);
+    if (rumble_mode() != 1) return;
+    uint32_t tb = psp_l32(0x08A7DBC8u), base = tb ? psp_l32(tb + 4) : 0;
+    int nc = tb ? (int)psp_l32(tb) : 0, slot = -1;
+    if (base && ent >= base && ent < base + 0x1A90u * (uint32_t)nc && (ent - base) % 0x1A90u == 0) slot = (int)psp_l32(ent + 0x2C);
+    static int log = -1, logs = 0, first = 0;
+    if (!first) { first = 1; printf("vibra: actualizacion BT3 activa, luchador 0x%08X, puesto %d de %d\n", ent, slot, nc); }
+    if (slot < 0 || slot > 3) return;
+    static float small_lv = -1;
+    if (log < 0) { const char* e = getenv("TTT_RUMBLE_LOG"); log = e ? atoi(e) : 0; e = getenv("TTT_RUMBLE_SMALL"); small_lv = e ? (float)atof(e) : 0.6f; }
+    VibShadow& h = vib_sh[slot];
+    if (h.ent != ent) { if (h.sent) psp_window_rumble_set(h.dest, 0, 0, 0); h = VibShadow(); h.ent = ent; }
+    if (p > 1.0f) p = 1.0f;
+    if (t > 0 && (h.time <= 0 || h.power < p)) { h.power = p; h.time = (float)t; }
+    if (s > h.small) h.small = (float)s;
+    int dest = -2;   // CPU fighters (+0x1690) and remote players get none; -1 the single local pad, k local player k
+    if (!psp_l8(ent + 0x1690)) {
+        int nh = vib_humans();
+        if (nh >= 2) { for (int k = 0; k < nh && k < 4; k++) if (LMP_SLOT[k] == slot) dest = k; }
+        else if ((patch_rumble_local.val ? rumble_local_slot(c) : 0) == slot) dest = -1;
+    }
+    if (log && (t > 0 || s > 0) && logs < 300) { logs++; printf("vibra: luchador %d pide %.2f %d cuadros, motor pequeno %d, destino %d\n", slot, p, t, s, dest); }
+    if (dest == -2) {
+        if (h.sent) psp_window_rumble_set(h.dest, 0, 0, 0);
+        h.time = h.small = h.phase = 0; h.sent = false;
+        return;
+    }
+    float step = half ? 0.5f : 1.0f, big = 0;
+    if (h.time > 0) { big = h.power * ((std::sin(h.phase * 37.6991118f / 30.0f) * 0.5f + 0.5f) * 0.5f + 0.5f); h.phase += step; }
+    else h.phase = 0;
+    big = std::floor(big * 64.0f + 0.5f) / 64.0f;
+    float weak = h.small > 0 ? small_lv : 0;
+    if (h.sent && h.dest != dest) psp_window_rumble_set(h.dest, 0, 0, 0);
+    if (big > 0 || weak > 0 || h.sent) { psp_window_rumble_set(dest, big, weak, 150); h.sent = big > 0 || weak > 0; h.dest = dest; }
+    h.time = std::max(0.0f, h.time - step);
+    h.small = std::max(0.0f, h.small - step);
+}
+
 static void events_rumble(const Ctx& c, uint32_t target) {
     static int modo = -1, log = 0;
     if (modo < 0) {
@@ -123,7 +179,7 @@ static void events_rumble(const Ctx& c, uint32_t target) {
         e = getenv("TTT_RUMBLE_SLOTS"); if (e) rumble_slots = (int)strtol(e, nullptr, 0);
         e = getenv("TTT_RUMBLE_SHIFT"); if (e) rumble_shift = atoi(e);
     }
-    if (!modo) return;
+    if (modo != 2) return;
     uint32_t st = target + 0xB60, anim = psp_l32(st);
     if (!anim || anim < 0x08800000u || anim >= 0x0A000000u) return;
     int slot = -1;
@@ -337,7 +393,7 @@ static void events_fx(const Ctx& c, uint32_t target) {
         float k = k0 >= 1.0f ? 1.0f : std::min(std::max(d.dmg / 900.0f, 0.5f), 1.0f);
         psp_fx_ev[2] += 1.0f; psp_fx_ev[3] = k; psp_fx_ev[5] = (float)(d.vs + 1);
         bool rb = false;
-        if (k0 < 1.0f) for (int r = 0; r < rumble_n; r++) if (rumble_table[r].bit == 1) {   // rush hits keep their own rumble (bit 33)
+        if (k0 < 1.0f && rumble_mode() == 2) for (int r = 0; r < rumble_n; r++) if (rumble_table[r].bit == 1) {   // rush hits keep their own rumble (bit 33)
             float p = rumble_table[r].pct / 100.0f;
             rumble_to_slot(rumble_humans(), att, p, p, rumble_table[r].ms); rb = true;
         }
