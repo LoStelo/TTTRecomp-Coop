@@ -1,6 +1,11 @@
+int psp_song_play_id(int id);
 void psp_hook(uint32_t dir, Ctx& c) {
     if (dir == 0x08A3B28Cu) mpm_box(c);
     if (dir == 0x08A2F7CCu) box_note(c.r[4], c.r[5]);
+    if (dir == 0x0883A430u && c.r[5] == 0) {   // a new song of the stage select (battle start, original menu preview): its own entry
+        int id = (int16_t)c.r[7], to = psp_song_play_id(id);
+        if (to != id) { printf("musica: cancion nueva id %d -> entrada %d\n", id, to); c.r[7] = (uint32_t)to; }
+    }
     if (dir == 0x0883A5A4u || dir == 0x0883A6E8u || dir == 0x0883A430u) {   // music: stop, fade, play (track a1)
         static int n = 0;
         if (n++ < 40) printf("musica: %s canal %u%s desde 0x%08X, banco %d\n", dir == 0x0883A5A4u ? "detener" : dir == 0x0883A6E8u ? "fundido" : "reproducir", c.r[5],

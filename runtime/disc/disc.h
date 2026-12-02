@@ -6958,6 +6958,104 @@ static void cr_voice_entries(uint8_t* header, uint32_t* distinct) {
     (*distinct)++;
     printf("disc: referencia de personajes: %d voces en las entradas %d..%d\n", n, first, (int)cnt - 1);
 }
+// stage select songs: the 9 originals (games/ttt/names/songs.txt, renamed by mods) and the new ones of the mods' Music/songs.txt
+// ("slot|file|English|Spanish": slot 1..9 an original, + a new song; first mod wins), each new song on a virtual AT3 entry.
+// Stage block +4 holds 0..8 or 0x40 + n for the n-th new one; the battle plays 0x1126 + 8 + that (entry.inc maps it back)
+struct SongDef { std::string name[2], mod; int entry = -1; };
+static std::vector<SongDef> song_defs;
+static const int SONG_BASE = 0x112E, SONG_OLD = 9, SONG_CODE = 0x40, SONG_MAX = 64;
+static std::vector<std::string> song_split(std::string l) {
+    while (!l.empty() && (l.back() == '\n' || l.back() == '\r')) l.pop_back();
+    if (l.size() >= 3 && (uint8_t)l[0] == 0xEF && (uint8_t)l[1] == 0xBB && (uint8_t)l[2] == 0xBF) l.erase(0, 3);
+    std::vector<std::string> v;
+    size_t a = 0;
+    for (;;) {
+        size_t b = l.find('|', a);
+        std::string t = l.substr(a, b == std::string::npos ? std::string::npos : b - a);
+        while (!t.empty() && t.back() == ' ') t.pop_back();
+        while (!t.empty() && t[0] == ' ') t.erase(0, 1);
+        v.push_back(t);
+        if (b == std::string::npos) break;
+        a = b + 1;
+    }
+    return v;
+}
+static void song_entries(uint8_t* header, uint32_t* distinct) {
+    song_defs.assign(SONG_OLD, SongDef());
+    for (int i = 0; i < SONG_OLD; i++) song_defs[i].entry = SONG_BASE + i;
+    if (FILE* f = fopen("../../games/ttt/names/songs.txt", "rb")) {
+        char ln[512];
+        while (fgets(ln, sizeof ln, f)) {
+            if (ln[0] == '#') continue;
+            std::vector<std::string> v = song_split(ln);
+            int r = atoi(v[0].c_str());
+            if (v.size() >= 3 && r >= 0 && r < SONG_OLD) { song_defs[r].name[0] = v[1]; song_defs[r].name[1] = v[2]; }
+        }
+        fclose(f);
+    }
+    std::set<int> named;
+    int first = -1, n = 0;
+    for (auto& ma : mod_active) {
+        std::string dir = mods_root_global + "/" + ma.first + "/Music";
+        FILE* f = mods_fopen(dir + "/songs.txt", "rb");
+        if (!f) continue;
+        char ln[1024];
+        while (fgets(ln, sizeof ln, f)) {
+            if (ln[0] == '#') continue;
+            std::vector<std::string> v = song_split(ln);
+            if (v.size() < 2 || v[0].empty()) continue;
+            std::string en = v.size() > 2 ? v[2] : "", es = v.size() > 3 && !v[3].empty() ? v[3] : en;
+            if (v[0] != "+") {
+                int r = atoi(v[0].c_str()) - 1;
+                if (r < 0 || r >= SONG_OLD || named.count(r)) continue;
+                named.insert(r);
+                if (!en.empty()) { song_defs[r].name[0] = en; song_defs[r].name[1] = es; song_defs[r].mod = ma.first; }
+                continue;
+            }
+            if ((int)song_defs.size() >= SONG_OLD + SONG_MAX || disc_pk.size() >= 32767 || v[1].empty()) continue;
+            std::string stem = v[1].substr(0, v[1].find_last_of('.'));
+            PkEntry y = disc_pk[SONG_BASE];
+            y.fpath = "Music/" + ma.first + "/" + stem + ".unk"; y.key.clear(); y.folder = false; y.sz = 0;
+            bool empty = false;
+            if (!at3_entry(y, dir + "/" + stem + ".unk", y.fpath, &empty)) { printf("mods: %s: cancion %s sin wav valido\n", ma.first.c_str(), v[1].c_str()); continue; }
+            SongDef d;
+            d.name[0] = en.empty() ? stem : en; d.name[1] = es.empty() ? d.name[0] : es; d.mod = ma.first; d.entry = (int)disc_pk.size();
+            if (first < 0) first = d.entry;
+            disc_pk.push_back(y);
+            song_defs.push_back(d);
+            n++;
+        }
+        fclose(f);
+    }
+    if (!named.empty()) printf("mods: canciones: %u originales renombradas\n", (unsigned)named.size());
+    if (!n) return;
+    uint32_t cnt = (uint32_t)disc_pk.size();
+    memcpy(header + 4, &cnt, 4);
+    disc_pk_data = std::max(disc_pk_data, sectors_of((cnt + 1) * 16));
+    (*distinct)++;
+    printf("mods: canciones: %d nuevas en las entradas %d..%d\n", n, first, (int)cnt - 1);
+}
+int psp_songs_n() { return song_defs.empty() ? SONG_OLD : (int)song_defs.size(); }
+std::string psp_song_name(int i, int l) {
+    if (i < 0 || i >= (int)song_defs.size()) return std::to_string(i + 1);
+    const SongDef& d = song_defs[(size_t)i];
+    return !d.name[l & 1].empty() ? d.name[l & 1] : !d.name[0].empty() ? d.name[0] : std::to_string(i + 1);
+}
+int psp_song_entry(int i) { return i >= 0 && i < (int)song_defs.size() ? song_defs[(size_t)i].entry : SONG_BASE + (i < 0 ? 0 : i % SONG_OLD); }
+int psp_song_code(int i) { return i < SONG_OLD ? std::max(0, i) : SONG_CODE + i - SONG_OLD; }
+int psp_song_index(uint32_t v) {   // a stage block value back to the song list; an unknown one is the first song
+    int n = psp_songs_n();
+    if ((int)v < SONG_OLD) return (int)v;
+    if (v >= (uint32_t)SONG_CODE && (int)(v - SONG_CODE) + SONG_OLD < n) return (int)(v - SONG_CODE) + SONG_OLD;
+    return 0;
+}
+// battle start plays 0x1126 + 8 + stage block value: a new song's id goes to its entry (missing here: an original)
+int psp_song_play_id(int id) {
+    int k = id - (0x1126 + 8 + SONG_CODE);
+    if (k < 0 || k >= SONG_MAX) return id;
+    int i = SONG_OLD + k;
+    return i < (int)song_defs.size() ? song_defs[(size_t)i].entry : SONG_BASE + k % SONG_OLD;
+}
 int psp_cr_voice(const std::string& name) { auto it = cr_voice_idx.find(lower(name)); return disc_ready && it != cr_voice_idx.end() ? it->second : -1; }
 // which voice language serves a Character Reference voice entry now (diagnostic)
 std::string psp_cr_voice_info(int idx) {
@@ -7441,6 +7539,7 @@ static bool disc_init() {
     dprof_print("trajes rotos");
     cr_entries(header, &distinct);
     cr_voice_entries(header, &distinct);
+    song_entries(header, &distinct);
     psp_boot_mark("disco: entradas de Character Reference");
     sup_entries(header, &distinct);
     resolve_txt1(disc_dir + "/Packfile/");

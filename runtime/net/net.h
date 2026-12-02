@@ -89,7 +89,7 @@ static std::map<uint64_t, std::string> net_peer_mods;
 
 static uint64_t net_rank_sig = 0, net_game_sig = 0;
 // network rules: mixed into the header signature so builds with other gameplay rules never meet; bump on every rule change
-static const uint64_t NET_RULES = 0x52554C4553000002ull;
+static const uint64_t NET_RULES = 0x52554C4553000003ull;
 static std::string net_game_txt;
 // rooms and LAN: the same character and map mods as the host (cosmetic ones are free); ranked: nobody with character or map mods
 static uint64_t net_sig() { return net_online_ranked() ? net_rank_sig : net_game_sig; }
@@ -125,6 +125,14 @@ static void net_mods_init() {
         gn++;
         for (auto& m : mod_active)
             if (f.second.find("/" + m.first + "/") != std::string::npos) { owners.insert(m.first); break; }
+    }
+    for (size_t i = SONG_OLD; i < song_defs.size(); i++) {   // new songs: not ranked, the same as the host in rooms and LAN
+        const SongDef& d = song_defs[i];
+        std::string k = "music/" + d.mod + "/" + std::to_string(i);
+        if (first.empty()) first = k;
+        for (char ch : k) g = (g ^ (uint8_t)ch) * 1099511628211ull;
+        gn++;
+        owners.insert(d.mod);
     }
     net_rank_sig = gn ? (g ? g : 1) : 0;
     for (auto& m : mod_active) if (owners.count(m.first)) net_game_txt += m.first + "\t" + m.second + "\n";

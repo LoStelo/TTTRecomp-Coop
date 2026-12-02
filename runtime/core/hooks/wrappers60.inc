@@ -534,7 +534,7 @@ static bool pl_net() { return ld_on; }
 // item 81 step 10: port commands inside the lockstep input. Bits 26..31 of the buttons are no PSP button: each own entry carries one
 // nibble (bit 31 first nibble of a message, bit 30 valid, 26..29 data); they are taken out of raw pad k before 0x08819FA0 converts
 // it, the same lockstep frame on every machine, so the commands are applied in step everywhere
-static const int NC_LEN[16] = {0, 4, 1, 7, 7, 1, 8};   // data nibbles after the type nibble (1 test counter, 2 select style, 3 select choice, 4 select map, 5 select exit, 6 select choice for a COM row)
+static const int NC_LEN[16] = {0, 4, 1, 7, 8, 1, 8};   // data nibbles after the type nibble (1 test counter, 2 select style, 3 select choice, 4 select map, 5 select exit, 6 select choice for a COM row)
 static std::deque<uint8_t> nc_out;   // 0x10 = first nibble
 static uint8_t nc_msg[4][24];
 static int nc_n[4] = {-1, -1, -1, -1};

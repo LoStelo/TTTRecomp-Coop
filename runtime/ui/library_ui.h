@@ -779,6 +779,7 @@ static std::string lb_fget(int i) {
 // same rule as the ranked signature in net.h: maps, or non-texture files of character colours (damaged textures count)
 static bool lb_rank_blocks(std::string k) {
     for (auto& c : k) c = (char)tolower((unsigned char)c);
+    if (!k.compare(0, 6, "music/") && k != "music/songs.txt") return true;   // new songs
     if (!k.compare(0, 9, "packfile/")) k = k.substr(9);
     bool map = !k.compare(0, 5, "maps/");
     if (!map && (k.compare(0, 11, "characters/") || k.find("/color_") == std::string::npos)) return false;
