@@ -189,8 +189,23 @@ uint32_t icons_epoch(int page) {
     }
     bool dyn = page >= 0 && page < (int)icon_pages.size() && icon_pages[page].dyn;
     int k = icons_player();
-    if (k) return (dyn ? icon_ep_dyn_pl[k] : icon_ep_pl[k]).load(std::memory_order_relaxed);
-    return (dyn ? icon_ep_dyn : icon_ep).load(std::memory_order_relaxed);
+    uint32_t r = k ? (dyn ? icon_ep_dyn_pl[k] : icon_ep_pl[k]).load(std::memory_order_relaxed) : (dyn ? icon_ep_dyn : icon_ep).load(std::memory_order_relaxed);
+    if (dyn) {
+        static uint32_t le[4][64];
+        static int n = 0;
+        if (le[k][page & 63] != r && n < 80) { n++; printf("icons: variante pedida de %s jugador %d -> %08X (aviso %d mantenido %d)\n", icon_pages[page].pat.c_str(), k + 1, r, k ? (int)icon_follow_pl[k] : (int)icon_follow, k ? (int)icon_held_pl[k] : (int)icon_held); }
+        le[k][page & 63] = r;
+        // which dynamic pages are bound while a prompt is up, and for whom
+        uint32_t fs = 0;
+        for (int i = 0; i < 4; i++) if (icon_follow_pl[i].load() > 0) fs |= 1u << i;
+        static uint32_t lf[4][64];
+        static int nb = 0;
+        if (lf[k][page & 63] != fs + 1) {
+            lf[k][page & 63] = fs + 1;
+            if (fs && nb < 60) { nb++; printf("icons: pagina %s enlazada para el jugador %d -> %08X con avisos %X\n", icon_pages[page].pat.c_str(), k + 1, r, fs); }
+        }
+    }
+    return r;
 }
 
 // title screen: its "press start" page was drawn in the last moments

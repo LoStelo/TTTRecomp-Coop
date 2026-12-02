@@ -18,6 +18,7 @@
 0x089B1A58                        # animation events
 0x08930378                        # aura bit
 0x0893BD50                        # clash event manager
+0x0891CBE0                        # dash collision check: aerial clash in sparking (clash.inc ac_check)
 0x0898EFB4 0x08972760 0x0891DF68   # costume break: finishing technique test, action 0x113, throw start
 0x088553F0                        # change loader job: transformation waits for the new character
 0x0893A10C                        # clash event states: survival retries a dropped replacement request

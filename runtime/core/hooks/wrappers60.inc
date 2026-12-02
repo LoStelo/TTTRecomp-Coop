@@ -2060,6 +2060,7 @@ static void psp_wrap_body(uint32_t dir, Ctx& c, void (*orig)(Ctx&)) {
         return;
     }
     if (dir == 0x0893BD50u) { clash_manager(c, orig); return; }
+    if (dir == 0x0891CBE0u) { ac_check(c, orig); return; }
     if (dir == 0x089DC2A0u) {                 // clash HUD, prompt state: waits >= 10 (doubled to 20 by 0x089D1788) and then exactly == 10
         uint32_t o = c.r[4], t = psp_l32(o + 0x54);
         bool twenty = battle_active() && t == 20u;

@@ -102,6 +102,7 @@ static void hud_setup() {
     hud_dx = 0; hud_sc = 1; hud_flip = false;
     hud_cx = (a + b) * 0.5f; hud_cy = (hud_bb[2] + hud_bb[3]) * 0.5f;
     if (ring || a > b) return;
+    if (v == 7) { hud_dx = 480.0f - 2.0f * hud_cx; return; }   // shared full-screen view: the piece goes to the mirrored side
     if (hud_code & 16) {                       // split layout AGS: left design; right views mirror each piece around the view centre
         if (hud_code & 128) hud_piv[v] = hud_cx;
         if (!right) return;
@@ -1781,6 +1782,8 @@ void psp_mattex_live(uint32_t sig, int mat, const uint32_t* px, int w, int h) {
 static bool cp_on();
 static uint64_t cp_tv[8];   // probe: texture state of loose 2D: variant cycles, variant calls, chain, average, target, states
 static int tv_var = -1;
+// icon pages have one variant per local player: the per-frame memos are kept per HUD player too
+static inline uint64_t tv_stamp() { return (frames_drawn << 3) | (uint64_t)(psp_gpu_hud_player() & 7); }
 static uint32_t tex_variant_memo(uint32_t dir) {   // the mod texture variant once per frame per texture (TTT_TEX_VARIANT_MEMO, 0 = every call)
     if (tv_var < 0) { const char* e = getenv("TTT_TEX_VARIANT_MEMO"); tv_var = e && *e ? atoi(e) : 1; printf("texture: variante por cuadro %s\n", tv_var > 0 ? "activa" : "inactiva"); }
     const uint8_t* d = psp_p(dir);
@@ -1791,9 +1794,10 @@ static uint32_t tex_variant_memo(uint32_t dir) {   // the mod texture variant on
         struct E { uint64_t fr; uint32_t id, v; };
         static std::unordered_map<uint32_t, E> m;
         uint32_t id; memcpy(&id, d + 8, 4);
-        auto it = m.find(dir);
+        uint32_t mk = dir | ((uint32_t)(psp_gpu_hud_player() & 7) << 28);
+        auto it = m.find(mk);
         if (it != m.end() && it->second.fr == frames_drawn && it->second.id == id) v = it->second.v;
-        else { v = psp_tex_variant(d); if (m.size() > 8192) m.clear(); m[dir] = {frames_drawn, id, v}; }
+        else { v = psp_tex_variant(d); if (m.size() > 8192) m.clear(); m[mk] = {frames_drawn, id, v}; }
     }
     if (c0) { cp_tv[0] += perf_clock() - c0; cp_tv[1]++; }
     return v;
@@ -3599,7 +3603,8 @@ static inline void view2d_map(Vert& p) {
     else p.x = dual2() ? X0 + p.x * 0.5f : p.x + X0 - sp_crop[v <= 2 ? v : 1];
 }
 static inline void fit_2d(Vert& v, bool corr, float ke) {
-    if (hud_code && split_now) hud_map(v);
+    if ((hud_code & 7) == 7) v.x += hud_dx;
+    else if (hud_code && split_now) hud_map(v);
     else if (view2d_on) view2d_map(v);
     else if (dual_dup == 1 || dual_dup == 2) v.x = (dual_dup == 1 ? 120.0f : 360.0f) + (v.x - 240.0f) * 0.5f;
     else if (dual_dup == 3) v.x *= 0.5f;
@@ -4608,7 +4613,7 @@ static int tsm_mode() {
     return m;
 }
 // a memo hit still checks the mod texture variant once per frame: icon pages (title "press start", input device) change it
-static bool tsm_variant_ok(const TexState& le, uint64_t& fr, uint32_t tv) { if (!psp_tex_variant || !le.texture || fr == frames_drawn) return true; fr = frames_drawn; return tex_variant_memo(le.t.dir) == tv; }
+static bool tsm_variant_ok(const TexState& le, uint64_t& fr, uint32_t tv) { if (!psp_tex_variant || !le.texture || fr == tv_stamp()) return true; fr = tv_stamp(); return tex_variant_memo(le.t.dir) == tv; }
 static void prepare_tex_state_gv(TexState& e, bool texture) {
     struct In { uint32_t r1[13], r2[112]; int g[24]; uint32_t ep; };
     static In last; static TexState last_e; static bool have = false; static uint64_t last_key = 0, vfr = 0; static uint32_t vtv = 0;
@@ -4652,7 +4657,7 @@ static void prepare_tex_state_gv(TexState& e, bool texture) {
         bool vram = texture && (is_vram(e.t.dir) || is_vram_high(e.t.dir) || is_twin(e.t.dir));
         have = !vram && !dual_side;
         last = in; memcpy((void*)&last_e, (const void*)&e, sizeof(e)); last_key = e.chain ? e.chain->key : 0;
-        vtv = have && e.texture && psp_tex_variant ? tex_variant_memo(e.t.dir) : 0; vfr = frames_drawn;
+        vtv = have && e.texture && psp_tex_variant ? tex_variant_memo(e.t.dir) : 0; vfr = tv_stamp();
     }
     tsm_st[m][1] += perf_clock() - c0;
 }
@@ -4696,7 +4701,7 @@ static void prepare_tex_state_sp(TexState& e, bool texture, bool cleared) {   //
     bool vram = texture && (is_vram(e.t.dir) || is_vram_high(e.t.dir) || is_twin(e.t.dir));
     have = !vram;
     last = in; memcpy((void*)&last_e, (const void*)&e, sizeof(e)); last_key = e.chain ? e.chain->key : 0;
-    vtv = have && e.texture && psp_tex_variant ? tex_variant_memo(e.t.dir) : 0; vfr = frames_drawn;
+    vtv = have && e.texture && psp_tex_variant ? tex_variant_memo(e.t.dir) : 0; vfr = tv_stamp();
 }
 // native fighter bodies (TTT_NATIVE_FIGHTERS): the body sublist is walked by the port, the texture state is computed once per state run
 static bool nf_in = false, nf_dirty = true, nf_ev = false;
@@ -6249,7 +6254,7 @@ static void primitive_one(uint32_t arg) {
     // battle (attack darkening; byte "battle active" 0x08B4E688): menu backgrounds keep their shape
     if (corr2d && patch_fit_full.val && n >= 2 && n <= 4096 && (!texture || ((R[0x21] & 1) && psp_l8(0x08B4E688u))) && full_screen_2d(fm, n)) corr2d = false;
     view2d_on = !d3 && split_now && !split_hud && !hud_code && !(n >= 2 && n <= 4096 && full_screen_2d(fm, n));
-    touch2d = !d3 && (corr2d || ke2 != 1.0f || (hud_code && split_now) || view2d_on);
+    touch2d = !d3 && (corr2d || ke2 != 1.0f || (hud_code && (split_now || (hud_code & 7) == 7)) || view2d_on);
     }
     if (type == 6) {
         for (int i = 0; i + 1 < n; i += 2) {

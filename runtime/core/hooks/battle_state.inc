@@ -46,10 +46,13 @@ extern uint32_t psp_story_field_vb;
 static uint32_t walker_vb = 0xFFFFFF00u, anim_vb = 0xFFFFFF00u;
 static bool guest_ptr(uint32_t p) { return p >= 0x08800000u && p < 0x10000000u; }
 // clash events (beam, rush and the others of the manager 0x0893BD50): its state word is not 0
+// struggle remap only for the clashes that mash; the aerial clash (states 0xB..0xD) asks for the real face buttons
 int psp_input_clash() {
     uint32_t t = psp_l32(0x08A7DBC8u);
-    return guest_ptr(t) && psp_l32(t + 0x40) != 0;
+    uint32_t st = guest_ptr(t) ? psp_l32(t + 0x40) : 0;
+    return st != 0 && (st < 0xB || st > 0xD);
 }
+int psp_clash_state() { uint32_t t = psp_l32(0x08A7DBC8u); return guest_ptr(t) ? (int)psp_l32(t + 0x40) : 0; }
 // distance from the local fighter to the nearest active fighter of the other team (entity position +0x950)
 float psp_input_grab_dist() {
     uint32_t t = psp_l32(0x08A7DBC8u);

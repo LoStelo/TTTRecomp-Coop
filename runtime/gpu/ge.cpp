@@ -128,10 +128,17 @@ struct HudNode { uint32_t lo, hi; int code; long at; };
 static HudNode hud_nodes[2][64];
 static int hud_nn[2];
 static bool hud_on = false;
+static int hud_full = 0;   // nodes with code 7 (shared full-screen view): checked outside the HUD passes too
 static uint32_t hud_lo = 0, hud_hi = 0;
+static void icon_drop_slot(int slot);
 void psp_ge_hud_node(int slot, uint32_t lo, uint32_t hi, int code) {
     if (slot < 0 || slot > 1) return;
-    if (code < 0) { hud_nn[slot] = 0; return; }
+    if (code < 0) {   // new HUD list in this buffer: its addresses are reused, the ranges of the frame before go with it
+        hud_nn[slot] = 0; hud_full &= ~(1 << slot);
+        icon_drop_slot(slot);
+        return;
+    }
+    if ((code & 7) == 7 && hi > lo) hud_full |= 1 << slot;
     if (hi > lo && hud_nn[slot] < 64) hud_nodes[slot][hud_nn[slot]++] = {lo & 0x0FFFFFFC, hi & 0x0FFFFFFC, code, lists};
 }
 
@@ -180,18 +187,23 @@ static void hud_scan(uint32_t lo, uint32_t hi, uint32_t base, float* bb) {
 
 // list ranges drawn for another player outside his HUD pass (the clash button of player 2): his button icons
 void psp_gpu_icon_player(int k);
-struct IconRange { uint32_t lo, hi; int k; long at; };
+struct IconRange { uint32_t lo, hi; int k; long at; int slot; };
 static IconRange ic_rng[8];
 static int ic_n = 0;
 static bool ic_on = false;
 static uint32_t ic_lo = 0, ic_hi = 0;
+static void icon_drop_slot(int slot) {
+    int j = 0;
+    for (int i = 0; i < ic_n; i++) if (ic_rng[i].slot != slot) ic_rng[j++] = ic_rng[i];
+    ic_n = j;
+}
 void psp_ge_icon_range(uint32_t lo, uint32_t hi, int k) {
     lo &= 0x0FFFFFFC; hi &= 0x0FFFFFFC;
     if (hi <= lo) return;
     int j = 0;
     for (int i = 0; i < ic_n; i++) if (lists - ic_rng[i].at <= 6) ic_rng[j++] = ic_rng[i];
     ic_n = j;
-    if (ic_n < 8) ic_rng[ic_n++] = {lo, hi, k, lists};
+    if (ic_n < 8) ic_rng[ic_n++] = {lo, hi, k, lists, (int)(psp_l32(0x08AF3214u) & 1)};
 }
 static void icon_check() {
     if (ic_on && (L.pc < ic_lo || L.pc >= ic_hi)) { psp_gpu_icon_player(-1); ic_on = false; }
@@ -258,7 +270,7 @@ static void ge_advance() {
     if (fb_sp) fb_t0 = perf_clock();
     for (long i = 0; i < 2000000; i++) {
         if (L.stop && L.pc == (L.stop & 0x0FFFFFFC)) break;
-        if (split_cur >= 5 || hud_on) hud_check();
+        if (split_cur >= 5 || hud_on || hud_full) hud_check();
         if (ic_n) icon_check();
         uint32_t w = psp_l32(L.pc);
         int c = w >> 24;
