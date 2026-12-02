@@ -131,7 +131,7 @@ static float ol_seg(float px, float py, float ax, float ay, float bx, float by) 
     return hypotf(px - ax - t * dx, py - ay - t * dy);
 }
 static bool ol_ink(int k, float x, float y) {
-    if (k == 0) { float X = (x - 0.5f) * 2.6f, Y = (0.42f - y) * 2.6f, a = X * X + Y * Y - 1; return a * a * a - X * X * Y * Y * Y <= 0; }
+    if (k == 0) return hypotf(x - 0.29f, y - 0.34f) < 0.23f || hypotf(x - 0.71f, y - 0.34f) < 0.23f || (y >= 0.34f && fabsf(x - 0.5f) < (0.9f - y) * 0.95f);   // heart
     if (k == 1) return (fabsf(x - 0.5f) < 0.09f && y > 0.08f && y < 0.55f) || (y >= 0.42f && y < 0.76f && fabsf(x - 0.5f) < (0.76f - y) * 1.05f) || (y > 0.84f && y < 0.95f && x > 0.14f && x < 0.86f);
     if (k == 2) { float d = hypotf(x - 0.42f, y - 0.42f); return (d > 0.2f && d < 0.31f) || ol_seg(x, y, 0.64f, 0.64f, 0.88f, 0.88f) < 0.08f; }
     if (k == 3) return ol_seg(x, y, 0.14f, 0.52f, 0.4f, 0.78f) < 0.09f || ol_seg(x, y, 0.4f, 0.78f, 0.88f, 0.24f) < 0.09f;
@@ -769,13 +769,13 @@ static void ol_draw_card(int i, float x, float y, bool on, float pulse) {
     if (on) ov_spr(OP_CURSOR, x + 1, y + OL_COV + 1.0f, OL_CW - 2, 9, pulse * 0.6f);
     ov_txt(0, 0.4f, ol_fit(m.name, 0.4f, OL_CW - 6.0f), x + 3, y + OL_COV + 1.0f, OL_CW - 4, 9, 0, on ? 0xFFF379 : 0xFFFFFF);
     ol_tags(m, x + 3, y + OL_COV + 11.0f, x + OL_CW - 3, 0.3f, 7, false);
-    float sy = y + OL_COV + 19, sx = x + 3;
     int ins = lb_installed(m);
-    if (ins) {
-        ov_quad(ol_glyph(ins == 2 ? 3 : 1), sx, sy + 1.5f, 6, 6, ins == 2 ? 0x4CD486 : 0xFFA300, 1);
-        ov_txt(0, 0.36f, ins == 2 ? ov_s("Installed", "Instalado") : ov_s("Update", "Actualizar"), sx + 8, sy, 50, 9, 0, ins == 2 ? 0x4CD486 : 0xFFA300);
-        return;
+    if (ins) {   // small mark on the cover corner: installed (check) or update available (arrow)
+        float bx = x + OL_CW - 11.0f, by = y + 2.0f;
+        ov_quad(ov_white, bx, by, 9, 9, ins == 2 ? 0x2E9E5A : 0xD06A2F, 0.92f);
+        ov_quad(ol_glyph(ins == 2 ? 3 : 1), bx + 1.5f, by + 1.5f, 6, 6, 0xFFFFFF, 1);
     }
+    float sy = y + OL_COV + 19, sx = x + 3;
     std::string a = ol_count(m.dl), b = ol_count(m.likes);
     float aw = ceilf(psp_ui_text_w(0, 0.36f, a)) + 2, bw = ceilf(psp_ui_text_w(0, 0.36f, b)) + 2;
     ov_quad(ol_glyph(1), sx, sy + 1.5f, 6, 6, 0x95F1FF, 1);
@@ -783,6 +783,14 @@ static void ol_draw_card(int i, float x, float y, bool on, float pulse) {
     sx += 8 + aw + 5;
     ov_quad(ol_glyph(0), sx, sy + 1.5f, 6, 6, m.liked ? 0xEC5464 : 0x95F1FF, 1);
     ov_txt(0, 0.36f, b, sx + 8, sy, (int)bw + 2, 9, 0, 0x95F1FF);
+    sx += 8 + bw + 4;
+    std::string au = m.author_name.empty() ? m.author : m.author_name;
+    float room = x + OL_CW - 3 - sx;
+    if (!au.empty() && room > 8) {
+        std::string t = ol_fit(au, 0.32f, room);
+        float tw = ceilf(psp_ui_text_w(0, 0.32f, t)) + 1;
+        ov_txt(0, 0.32f, t, x + OL_CW - 3 - tw, sy + 0.5f, (int)tw + 1, 9, 0, 0x9DB4D6);
+    }
 }
 static void ol_draw_grid(bool foc, float pulse) {
     int n = (int)lb_mods.size();
@@ -872,7 +880,13 @@ static void ol_draw_detail(bool foc, float pulse) {
     float aw = ceilf(psp_ui_text_w(0, 0.42f, a)) + 2; ov_txt(0, 0.42f, a, sx + 8, y, (int)aw + 2, 9, 0, 0x95F1FF); sx += 8 + aw + 6;
     ov_quad(ol_glyph(0), sx, y + 1.5f, 6, 6, m.liked ? 0xEC5464 : 0x95F1FF, 1);
     float bw = ceilf(psp_ui_text_w(0, 0.42f, lk)) + 2; ov_txt(0, 0.42f, lk, sx + 8, y, (int)bw + 2, 9, 0, 0x95F1FF); sx += 8 + bw + 6;
-    if (!sz.empty()) ov_txt(0, 0.42f, sz, sx, y, (int)(x + w - sx), 9, 0, 0x9DB4D6);
+    if (m.updated > 0) {   // date of the current version
+        time_t tt = (time_t)(m.updated / 1000);
+        char db[32] = "";
+        if (struct tm* lt = localtime(&tt)) strftime(db, sizeof db, ov_es() ? "%d/%m/%Y" : "%m/%d/%Y", lt);
+        if (*db) sz += (sz.empty() ? "" : " · ") + std::string(db);
+    }
+    if (!sz.empty()) ov_txt(0, 0.42f, ol_fit(sz, 0.42f, x + w - sx), sx, y, (int)(x + w - sx), 9, 0, 0x9DB4D6);
     y += 10;
     ol_tags(m, x, y, x + w, 0.36f, 8, true);
     bool sect = false;
