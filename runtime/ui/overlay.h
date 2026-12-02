@@ -14,6 +14,7 @@ static void ol_leave();
 static void ol_open_id(const std::string& id);
 static void ol_confirm(int c);
 static void ol_publish(const std::string& folder);
+static void ol_hooks();
 static bool ov_lib_page();
 
 struct OvImg { int w = 0, h = 0; std::vector<uint32_t> px; };
@@ -453,6 +454,7 @@ static void ov_mods_load() {
     ov_mods = mods_list(ov_mroot);
     ov_mods_read = true;
     if (ov_msel >= (int)ov_mods.size()) ov_msel = 0;
+    if (!ov_net) lb_vers_check(ov_mods);
 }
 static void ov_mod_toggle(int k) {
     if (k < 0 || k >= (int)ov_mods.size()) return;
@@ -564,10 +566,27 @@ static bool ov_link(const std::string& s) {
 }
 static void ov_library(const std::string& publish) { ol_publish(publish); }
 static const char* OV_MOPT[4][2] = {{"Open folder", "Abrir carpeta"}, {"Export .mkpak", "Exportar .mkpak"}, {"Publish", "Publicar"}, {"Remove", "Quitar"}};
+static std::vector<int> ov_mopt_items(int k) {   // 4 = update from the library
+    std::vector<int> v;
+    if (k >= 0 && k < (int)ov_mods.size() && !lb_dl.st && !lb_upd_ver(ov_mods[k]).empty()) v.push_back(4);
+    for (int i = 0; i < 4; i++) v.push_back(i);
+    return v;
+}
+static std::string ov_mopt_txt(int k, int c) { return c == 4 ? ov_s("Update to v", "Actualizar a v") + lb_upd_ver(ov_mods[k]) : ov_s(OV_MOPT[c][0], OV_MOPT[c][1]); }
 static void ov_mopt_do(int i) {
     int k = ov_opts;
     ov_opts = -1;
     if (k < 0 || k >= (int)ov_mods.size()) return;
+    std::vector<int> it = ov_mopt_items(k);
+    if (i < 0 || i >= (int)it.size()) return;
+    i = it[i];
+    if (i == 4) {
+        const ModInfo& m = ov_mods[k];
+        ol_hooks();
+        printf("ajustes: mod %s: actualizando a v%s desde la biblioteca (%s)\n", m.id.c_str(), lb_upd_ver(m).c_str(), lb_link(m).c_str());
+        lb_get(lb_link(m), mw_name(m), lb_upd_ver(m), m.id);
+        return;
+    }
     if (i == 0) ShellExecuteW(ventana, L"open", mw_w(ov_mroot + "/" + ov_mods[k].id).c_str(), nullptr, nullptr, SW_SHOWNORMAL);
     else if (i == 1) ov_mod_export(k);
     else if (i == 2) ov_library(ov_mods[k].id);
@@ -1049,11 +1068,12 @@ static void ov_step() {
     int n = (int)rows.size();
     if (ov_opts >= 0) {   // mod options popup
         const float px0 = 165, py0 = 88;
-        int hov = -1;
-        for (int i = 0; i < 4; i++) if (mx >= px0 + 10 && mx < px0 + 140 && my >= py0 + 24 + i * 17 && my < py0 + 39 + i * 17) hov = i;
+        int hov = -1, no = (int)ov_mopt_items(ov_opts).size();
+        for (int i = 0; i < no; i++) if (mx >= px0 + 10 && mx < px0 + 140 && my >= py0 + 24 + i * 17 && my < py0 + 39 + i * 17) hov = i;
         if (moved && hov >= 0) ov_opt = hov;
-        if (pr & PB_UP) ov_opt = (ov_opt + 3) % 4;
-        if (pr & PB_DOWN) ov_opt = (ov_opt + 1) % 4;
+        if (ov_opt >= no) ov_opt = 0;
+        if (pr & PB_UP) ov_opt = (ov_opt + no - 1) % no;
+        if (pr & PB_DOWN) ov_opt = (ov_opt + 1) % no;
         if ((pr & PB_CRO) || (click && hov >= 0)) ov_mopt_do(ov_opt);
         else if ((pr & (PB_CIR | PB_TRI)) || rclick || click) ov_opts = -1;
         return;
@@ -1309,8 +1329,17 @@ static void ov_draw(int cw, int ch) {
             if (on || mv) ov_spr(OP_CURSOR, lx, y + 1, (int)lw, ov_rh() - 2, mv ? pulse : pulse * 0.6f);
             float ta = a * (m.enabled ? 1.0f : 0.55f);
             ov_txt(0, 0.4f, std::to_string(k + 1), lx + 4, y, 12, ov_rh(), 1, 0x95F1FF, ta);
-            float px = lx + lw - 22;
-            ov_txt(0, 0.4f, ol_fit(mw_name(m), 0.4f, px - lx - 22), lx + 18, y, (int)(px - lx - 20), ov_rh(), 0, mv ? 0xFFA300 : on ? 0xFFF379 : 0xFFFFFF, ta);
+            float px = lx + lw - 22, nx = px;
+            std::string uv = lb_upd_ver(m);
+            if (!uv.empty()) {   // newer version in the library
+                std::string t = "v" + uv;
+                float tw = ceilf(psp_ui_text_w(0, 0.32f, t)), bw = std::min(60.0f, tw + 13);
+                nx = px - 3 - bw;
+                ov_quad(ov_white, nx, y + 1.5f, bw, 7, 0xD06A2F, 0.92f * a);
+                ov_quad(ol_glyph(1), nx + 2, y + 2.5f, 5, 5, 0xFFFFFF, a);
+                ov_txt(0, 0.32f, ol_fit(t, 0.32f, bw - 10), nx + 8, y + 1.5f, (int)bw - 8, 7, 0, 0xFFFFFF, a);
+            }
+            ov_txt(0, 0.4f, ol_fit(mw_name(m), 0.4f, nx - lx - 22), lx + 18, y, (int)(nx - lx - 20), ov_rh(), 0, mv ? 0xFFA300 : on ? 0xFFF379 : 0xFFFFFF, ta);
             ov_quad(ov_white, px, y + 2, 18, 6, m.enabled ? 0x2E9E5A : 0x5A5E66, a);
             ov_txt(0, 0.36f, m.enabled ? ov_s("On", "Sí") : ov_s("Off", "No"), px, y + 2, 18, 6, 1, 0xFFFFFF, a);
             continue;
@@ -1386,6 +1415,12 @@ static void ov_draw(int cw, int ch) {
         if (!v.empty()) meta = "v" + v;
         if (!au.empty()) meta += (meta.empty() ? "" : ", ") + au;
         if (!meta.empty()) { ov_txt(0, 0.42f, ol_fit(meta, 0.42f, iw - 2), dx, ty, (int)iw, 9, 0, 0x95F1FF); ty += 9; }
+        std::string lid = lb_link(m), uv = lb_upd_ver(m), ul;
+        if (lb_dl.st && !lid.empty() && lb_dl.id == lid) {
+            uint64_t dd = lb_dl_done, dt = lb_dl_total;
+            ul = lb_dl.st == 1 ? ov_s("Downloading ", "Descargando ") + std::to_string(dt ? (int)std::min<uint64_t>(100, dd * 100 / dt) : 0) + " %" : ov_s("Installing...", "Instalando...");
+        } else if (!uv.empty()) ul = ov_s("Update available: v", "Actualización disponible: v") + uv;
+        if (!ul.empty()) { ov_txt(0, 0.42f, ol_fit(ul, 0.42f, iw - 2), dx, ty, (int)iw, 9, 0, 0xFFA300); ty += 9; }
         if (!tg.empty()) for (const std::string& l : ov_wrap(tg, 0.42f, iw - 2, 3)) { ov_txt(0, 0.42f, l, dx, ty, (int)iw, 9, 0, 0x95F1FF); ty += 9; }
         ty += 2;
         float bb = bot - 15;
@@ -1463,13 +1498,14 @@ static void ov_draw(int cw, int ch) {
     }
     if (ov_opts >= 0 && ov_opts < (int)ov_mods.size()) {
         const float px0 = 165, py0 = 88;
-        ov_spr(OP_DIALOG, px0, py0, 150, 26 + 4 * 17 + 6);
-        ov_txt(0, OV_TS, mw_name(ov_mods[ov_opts]), px0 + 10, py0 + 6, 130, 15, 1, 0xFFF379);
-        for (int i = 0; i < 4; i++) {
+        std::vector<int> it = ov_mopt_items(ov_opts);
+        ov_spr(OP_DIALOG, px0, py0, 150, 26 + (int)it.size() * 17 + 6);
+        ov_txt(0, OV_TS, ol_fit(mw_name(ov_mods[ov_opts]), OV_TS, 128), px0 + 10, py0 + 6, 130, 15, 1, 0xFFF379);
+        for (int i = 0; i < (int)it.size(); i++) {
             bool on = i == ov_opt;
             float y = py0 + 24 + i * 17;
             ov_spr(OP_BUTTON, px0 + 10, y, 130, 15, on ? 1.0f : 0.35f);
-            ov_txt(0, OV_TS, ov_s(OV_MOPT[i][0], OV_MOPT[i][1]), px0 + 10, y, 130, 15, 1, on ? 0xEF3300 : i == 3 ? 0xFF8A70 : 0xFFFFFF);
+            ov_txt(0, OV_TS, ol_fit(ov_mopt_txt(ov_opts, it[i]), OV_TS, 124), px0 + 10, y, 130, 15, 1, on ? 0xEF3300 : it[i] == 3 ? 0xFF8A70 : it[i] == 4 ? 0xFFA300 : 0xFFFFFF);
         }
     }
     glDisable(GL_BLEND);

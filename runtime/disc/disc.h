@@ -1727,7 +1727,16 @@ static void mods_init() {
             for (int l = 0; l < 3; l++) { size_t b = t.find('|'); v.name[l] = t.substr(0, b); t = b == std::string::npos ? v.name[l] : t.substr(b + 1); }
             for (int l = 1; l < 3; l++) if (v.name[l].empty()) v.name[l] = v.name[0];
             int other = 0;
-            { DScope ds_(32); voice_walk(root_d + "/" + m.id + "/Lang/" + m.id + "/Packfile", "", v, other); }
+            std::string lr = root_d + "/" + m.id + "/Lang/", ld = lr + m.id;
+            if (!is_dir(ld)) {   // the pack's own folder named differently from the mod (renamed mod): its only Lang folder
+                std::vector<DirEntry> ls;
+                list_dir_fs(lr, ls);
+                std::string one;
+                int nd = 0;
+                for (auto& x : ls) if (x.dir) { one = x.name; nd++; }
+                if (nd == 1) { ld = lr + one; printf("mods: %s: voces en Lang/%s\n", m.id.c_str(), one.c_str()); }
+            }
+            { DScope ds_(32); voice_walk(ld + "/Packfile", "", v, other); }
             printf("mods: %s: voces %s, %u audios, %u paks%s\n", m.id.c_str(), v.name[0].c_str(), (unsigned)v.wav.size(), (unsigned)v.raw.size(), other ? (", " + std::to_string(other) + " archivos ignorados").c_str() : "");
             voice_packs.push_back(v);
             if (patch_mod_on("voice_lang") > 0 && voice_packs.size() == 1) printf("mods: %s: fila de idioma de voces activada\n", m.id.c_str());

@@ -8,13 +8,19 @@ static const int OL_NC = 5, OL_CW = 71, OL_CG = 3, OL_COV = 40, OL_CH = 68, OL_C
 static const int OL_IW = 168, OL_IH = 94, OL_RX = OL_X + OL_IW + 8, OL_RW = OV_PX + OV_PW - 10 - OL_RX, OL_BY0 = OL_TY + 46, OL_DY0 = OL_TY + OL_IH + 23, OL_DL = 6;
 static const float OL_S = 0.45f;
 static const float OL_FX = 208, OL_FW = 222, OL_FTY = 141;
-static const float OL_FR[5][4] = {{0, 0, 0, 0}, {OL_FX, 91, OL_FW, 13}, {OL_FX, 116, 60, 13}, {OL_FX + 64, 116, OL_FW - 64, 13}, {OL_FX, 183, OL_FW, 38}};
+static const float* ol_fr(int f) {   // form fields; the link takes the version's place when editing
+    static const float R[6][4] = {{0, 0, 0, 0}, {OL_FX, 91, OL_FW, 13}, {OL_FX, 116, 60, 13}, {OL_FX + 64, 116, OL_FW - 64, 13}, {OL_FX, 183, OL_FW, 38}, {OL_X, 203, 150, 19}};
+    static const float LK[4] = {OL_FX, 116, OL_FW, 13};
+    return f == 3 && lb_pub.mode == 2 ? LK : R[f];
+}
 
 static bool ol_in = false, ol_typing = false, ol_eat = false;
-static int ol_tgt = 0;   // text being typed: 0 search, 1 name, 2 version, 3 link, 4 description
+static int ol_tgt = 0;   // text being typed: 0 search, 1 name, 2 version, 3 link, 4 description, 5 version notes
 static std::string ol_tagname(int t);
 static void ol_pub_start();
 static int ol_ff = 0;
+static int ol_pk = 0;
+static float ol_pks = 0;
 static int ol_f = 10, ol_df = 0, ol_osk = -1, ol_pop = 0, ol_psel = 0, ol_pcols = 1, ol_lsel = 0, ol_hov = -2;
 static float ol_scroll = 0, ol_ascroll = 0, ol_fscroll = 0;
 static std::string ol_q, ol_ptitle;
@@ -56,6 +62,7 @@ static const OlName OL_TR[] = {
     {"The link must start with http:// or https://", "El enlace debe empezar con http:// o https://"},
     {"Still checking the mod, try again in a moment.", "Todavía se está revisando el mod, inténtalo en un momento."},
     {"Sign in with GitHub again to publish.", "Vuelve a iniciar sesión con GitHub para publicar."},
+    {"Your GitHub session was closed. Sign in again to publish.", "Tu sesión de GitHub se cerró. Inicia sesión de nuevo para publicar."},
     {"Sign in with GitHub to publish.", "Inicia sesión con GitHub para publicar."},
     {"The mod is too big (2 GB or 65535 files at most).", "El mod es demasiado grande (2 GB o 65535 archivos como máximo)."},
     {"The mod is too big (2 GB at most).", "El mod es demasiado grande (2 GB como máximo)."},
@@ -194,6 +201,7 @@ static void ol_fitimg(const OvTex* t, float x, float y, float w, float h, float 
 static std::string ol_desc_text() {
     std::string t;
     if (lb_me.admin && !lb_cur.reports_list.empty()) { t = ov_s("Reports: ", "Reportes: "); for (size_t i = 0; i < lb_cur.reports_list.size(); i++) t += (i ? ", " : "") + lb_cur.reports_list[i]; t += ".\n"; }
+    if (!lb_cur.notes.empty()) t += ov_s("What's new in v", "Novedades de la v") + lb_cur.ver + ":\n" + lb_cur.notes + "\n\n";
     t += lb_cur.descr.empty() ? (lb_cur.full ? ov_s("No description.", "Sin descripción.") : ov_s("Loading...", "Cargando...")) : lb_cur.descr;
     return t;
 }
@@ -214,9 +222,7 @@ static std::vector<std::string> ol_paragraphs(const std::string& s, float size, 
 }
 static bool ol_desc_cut() { return (int)ol_paragraphs(ol_desc_text(), 0.4f, OL_IW - 8.0f).size() > OL_DL; }
 
-static void ol_enter() {
-    if (ol_in) return;
-    ol_in = true;
+static void ol_hooks() {   // library callbacks and mods root, also for updates started from the installed list
     if (mods_root_global.empty()) { const char* e = getenv("TTT_ASSETS"); mods_root_global = mods_root_of(e && *e && strcmp(e, "0") ? e : "../../assets"); }
     mw_root = mods_root_global;
     mw_mods = mods_list(mw_root);
@@ -227,8 +233,13 @@ static void ol_enter() {
         std::string n = lb_cur.name;
         for (auto& m : mw_mods) if (m.id == id) n = mw_name(m);
         ov_notice(ov_s("Installed \"", "Instalado \"") + n + ov_s("\". It applies after restarting.", "\". Se aplica al reiniciar."));
-        printf("ajustes: biblioteca: %s instalado como %s\n", lb_cur.id.c_str(), id.c_str());
+        printf("ajustes: biblioteca: %s instalado como %s\n", lb_dl.id.c_str(), id.c_str());
     };
+}
+static void ol_enter() {
+    if (ol_in) return;
+    ol_in = true;
+    ol_hooks();
     if (!ov_net) ui_activity(1);
     if (!lb_started) { lb_started = true; lb_me_check(); lb_load(false); }
     ol_q = lb_text;
@@ -257,12 +268,12 @@ static void ol_type_end() { ol_typing = false; if (ol_q_due) ol_q_due = GetTickC
 static bool ol_wants_chars() { return ov_open && ov_lib_page() && (ol_typing || ol_osk >= 0); }
 static std::string& ol_tref() { return ol_tgt ? lb_ftxt[ol_tgt - 1] : ol_q; }
 static void ol_tset(std::string q) {
-    static const size_t M[5] = {64, 64, 16, 300, 4000};
+    static const size_t M[6] = {64, 64, 16, 300, 4000, 1000};
     while (q.size() > M[ol_tgt]) { q.pop_back(); while (!q.empty() && ((unsigned char)q.back() & 0xC0) == 0x80) q.pop_back(); if (!q.empty() && ((unsigned char)q.back() & 0xC0) == 0xC0) q.pop_back(); }
     if (ol_tgt == 0) ol_search_set(q); else lb_ftxt[ol_tgt - 1] = q;
 }
 static void ol_char(wchar_t c) {
-    if (c == 27 || (c == 13 && ol_tgt != 4)) { if (ol_osk >= 0) ol_osk = -1; ol_type_end(); ol_eat = true; return; }
+    if (c == 27 || (c == 13 && ol_tgt < 4)) { if (ol_osk >= 0) ol_osk = -1; ol_type_end(); ol_eat = true; return; }
     std::string q = ol_tref();
     if (c == 13) q += "\n";
     else if (c == 8) { while (!q.empty() && ((unsigned char)q.back() & 0xC0) == 0x80) q.pop_back(); if (!q.empty()) q.pop_back(); }
@@ -273,7 +284,7 @@ static void ol_char(wchar_t c) {
         std::string t = w ? mw_u8(w) : "";
         if (w) GlobalUnlock(h);
         CloseClipboard();
-        for (char ch : t) if (ch == '\n' && ol_tgt == 4) q += ch; else if (ch == '\n' || ch == '\t') q += ' '; else if (ch != '\r') q += ch;
+        for (char ch : t) if (ch == '\n' && ol_tgt >= 4) q += ch; else if (ch == '\n' || ch == '\t') q += ' '; else if (ch != '\r') q += ch;
     }
     else if (c >= 32 && (c < 0xD800 || c > 0xDFFF)) { wchar_t w[2] = {c, 0}; q += mw_u8(w); }
     else return;
@@ -391,16 +402,26 @@ static std::vector<OlBtn> ol_btns() {
     }
     y += 14;
     if (ol_desc_cut()) { OlBtn b; b.x = (float)OL_X; b.y = (float)OL_DY0; b.w = (float)OL_IW; b.h = (float)(OL_GB - OL_DY0); b.kind = OL_KDESC; b.fn = [] { ol_popup(5, lb_cur.name, {}, 1, 0); }; a.push_back(b); }
-    std::vector<OlBtn> adm;
+    std::vector<OlBtn> own, adm;
+    if (m.mine || lb_me.admin) {
+        OlBtn b; b.t = ov_s("Edit", "Editar"); b.glyph = 7; b.on = m.full; b.fn = [] { lb_edit_open(); ol_ff = 0; }; own.push_back(b);
+    }
+    if (m.mine) {
+        { OlBtn b; b.t = ov_s("New version", "Nueva versión"); b.glyph = 1; b.fn = [] { ol_pk = 0; ol_pks = 0; lb_act(LA_NEWVER, 0); if (!lb_me.in) ol_lsel = 0; }; own.push_back(b); }
+        if (!lb_me.admin) { OlBtn b; b.t = ov_s("Remove", "Quitar"); b.glyph = 9; b.ic = 0xFF8A70; b.fn = [] { ov_confirm = 9; ov_yes = 0; }; own.push_back(b); }
+    }
     if (lb_me.admin) {
-        std::string id = m.id;
-        { OlBtn b; b.t = ov_s("Edit", "Editar"); b.glyph = 7; b.fn = [] { lb_edit_open(); ol_ff = 0; }; adm.push_back(b); }
         { OlBtn b; b.t = m.hidden ? ov_s("Show", "Mostrar") : ov_s("Hide", "Ocultar"); b.glyph = 8; b.fn = [] { lb_act(LA_HIDE, 0); }; adm.push_back(b); }
         { OlBtn b; b.t = ov_s("Remove", "Quitar"); b.glyph = 9; b.ic = 0xFF8A70; b.fn = [] { ov_confirm = 7; ov_yes = 0; }; adm.push_back(b); }
         if (m.author != lb_me.login) { OlBtn b; b.t = ov_s("Ban", "Bloquear"); b.glyph = 10; b.ic = 0xFF8A70; b.fn = [] { ov_confirm = 8; ov_yes = 0; }; adm.push_back(b); }
-    } else if (m.mine) { OlBtn b; b.t = ov_s("Remove from the library", "Quitar de la biblioteca"); b.glyph = 9; b.ic = 0xFF8A70; b.fn = [] { ov_confirm = 9; ov_yes = 0; }; adm.push_back(b); }
+    }
     y += 10;
-    for (size_t k = 0; k < adm.size(); k++) { adm[k].x = x + k * (bw + 4); adm[k].y = y; adm[k].w = adm.size() == 1 ? w : bw; adm[k].h = 14; adm[k].kind = OL_KADMIN; a.push_back(adm[k]); }
+    for (auto* row2 : {&own, &adm}) {
+        if (row2->empty()) continue;
+        float cw = floorf((w - 4 * (row2->size() - 1)) / row2->size());
+        for (size_t k = 0; k < row2->size(); k++) { OlBtn& t = (*row2)[k]; t.x = x + k * (cw + 4); t.y = y; t.w = cw; t.h = 14; t.kind = OL_KADMIN; a.push_back(t); }
+        y += 18;
+    }
     OlBtn r; r.x = OV_BX; r.y = OV_BY; r.w = OV_BW; r.h = OV_BH; r.kind = OL_KREST; r.fn = [] { ov_restart(); };
     a.push_back(r);
     return a;
@@ -518,7 +539,8 @@ static bool ol_modal_step(const OvIn& in) {
     }
     if (ol_typing) {
         ov_kprev = ov_keys();
-        float rx = ol_tgt ? OL_FR[ol_tgt][0] : OL_BX[0], ry = ol_tgt ? OL_FR[ol_tgt][1] : OL_TY, rw = ol_tgt ? OL_FR[ol_tgt][2] : OL_BW[0], rh = ol_tgt ? OL_FR[ol_tgt][3] : OL_TH;
+        const float* fr = ol_fr(ol_tgt);
+        float rx = ol_tgt ? fr[0] : OL_BX[0], ry = ol_tgt ? fr[1] : OL_TY, rw = ol_tgt ? fr[2] : OL_BW[0], rh = ol_tgt ? fr[3] : OL_TH;
         if (in.rclick || (in.click && !(in.mx >= rx && in.mx < rx + rw && in.my >= ry && in.my < ry + rh))) ol_type_end();
         return true;
     }
@@ -552,9 +574,7 @@ static void ol_detail_step(const OvIn& in) {
 }
 
 // publish: the mod picker (lb_overlay 3) and the form (lb_overlay 4), the same steps as the mods window
-static int ol_pk = 0;
-static float ol_pks = 0;
-static const int OL_KCOVER = 10, OL_KSHOT = 11, OL_KFIELD = 12, OL_KTAG = 13, OL_KBTN = 14, OL_KRANK = 15;
+static const int OL_KCOVER = 10, OL_KSHOT = 11, OL_KFIELD = 12, OL_KTAG = 13, OL_KBTN = 14, OL_KRANK = 15, OL_KMODE = 16;
 static void ol_pub_start() {
     if (!lb_me.in) { lb_login_start(); ol_lsel = 0; return; }
     lb_act(LA_PUBLISH, 0);
@@ -574,14 +594,15 @@ static std::vector<OlBtn> ol_form_btns() {
     auto add = [&](float x, float y, float w, float h, int kind, int arg, std::function<void()> fn, std::function<void()> alt = nullptr) {
         OlBtn b; b.x = x; b.y = y; b.w = w; b.h = h; b.kind = kind; b.arg = arg; b.fn = fn; b.alt = alt; b.on = !busy; a.push_back(b);
     };
-    if (!edit) {
-        add((float)OL_X, 83, 150, 84, OL_KCOVER, 0, [] { lb_act(LA_COVER, 0); }, [] { lb_act(LA_COVER_DEL, 0); });
-        int ns = std::min(4, (int)p.shots.size() + 1);
-        for (int k = 0; k < ns; k++) add(OL_X + k * 38.0f, 171, 34, 19, OL_KSHOT, k, [k] { if (k >= (int)lb_pub.shots.size()) lb_act(LA_SHOT_ADD, 0); }, [k] { lb_act(LA_SHOT_DEL, k); });
-    } else add((float)OL_X, 194, 150, 11, OL_KRANK, 0, [] { lb_act(LA_PRANKED, 0); });
-    for (int f = 1; f <= 4; f++) {
-        if (edit && (f == 2 || f == 3)) continue;
-        add(OL_FR[f][0], OL_FR[f][1], OL_FR[f][2], OL_FR[f][3], OL_KFIELD, f, [f] { ol_tgt = f; if (ov_pad()) ol_osk = 0; else ol_typing = true; });
+    if (p.can_upd && !edit) for (int k = 0; k < 2; k++) add(k ? OL_FX + 72.0f : OL_FX, (float)OL_TY, k ? OL_FW - 72.0f : 70.0f, 11, OL_KMODE, k, [k] { lb_act(LA_PMODE, k); });
+    add((float)OL_X, 83, 150, 84, OL_KCOVER, 0, [] { lb_act(LA_COVER, 0); }, [] { lb_act(LA_COVER_DEL, 0); });
+    int ns = std::min(4, (int)p.shots.size() + 1);
+    for (int k = 0; k < ns; k++) add(OL_X + k * 38.0f, 171, 34, 19, OL_KSHOT, k, [k] { if (k >= (int)lb_pub.shots.size()) lb_act(LA_SHOT_ADD, 0); }, [k] { lb_act(LA_SHOT_DEL, k); });
+    if (edit && lb_me.admin) add((float)OL_X, 227, 150, 11, OL_KRANK, 0, [] { lb_act(LA_PRANKED, 0); });
+    for (int f = 1; f <= 5; f++) {
+        if ((edit && f == 2) || (f == 5 && p.mode == 0)) continue;
+        const float* r = ol_fr(f);
+        add(r[0], r[1], r[2], r[3], OL_KFIELD, f, [f] { ol_tgt = f; if (ov_pad()) ol_osk = 0; else ol_typing = true; });
     }
     float x = OL_FX, y = OL_FTY;
     for (int t = 0; t < 12; t++) {
@@ -871,7 +892,7 @@ static void ol_draw_detail(bool foc, float pulse) {
             bool ad = t.kind == OL_KADMIN;
             if (ad && !sect) {
                 sect = true;
-                const char* h = lb_me.admin ? "ADMIN" : ov_s("YOUR MOD", "TU MOD");
+                const char* h = m.mine ? ov_s("YOUR MOD", "TU MOD") : "ADMIN";
                 float hy = ol_sect_y(), hw = ceilf(psp_ui_text_w(0, 0.36f, h)) + 3;
                 ov_txt(0, 0.36f, h, x, hy, (int)hw + 2, 8, 0, 0xFFA300);
                 ov_quad(ov_white, x + hw + 3, hy + 4, w - hw - 3, 1, 0xFFA300, 0.4f);
@@ -890,7 +911,8 @@ static void ol_draw_detail(bool foc, float pulse) {
 }
 
 static void ol_draw_pick(bool foc, float pulse) {
-    ov_txt(0, 0.5f, ov_s("Choose the mod to publish", "Elige el mod que quieres publicar"), OL_X, (float)OL_TY, OL_GW, 12, 0, 0xFFF379);
+    std::string pt = lb_pub_force.empty() ? ov_s("Choose the mod to publish", "Elige el mod que quieres publicar") : ov_s("Choose the new version of ", "Elige la nueva versión de ") + lb_cur.name;
+    ov_txt(0, 0.5f, ol_fit(pt, 0.5f, OL_GW), OL_X, (float)OL_TY, OL_GW, 12, 0, 0xFFF379);
     ov_txt(0, 0.38f, ov_s("One of your installed mods, or a .mkpak from any folder.", "Uno de tus mods instalados o un .mkpak de cualquier carpeta."), OL_X, OL_TY + 12.0f, OL_GW, 9, 0, 0x9DB4D6);
     int n = (int)mw_mods.size() + 1;
     float top = 94, area = OL_GB - top, lw = OL_GW - (n * 13 > area ? 10.0f : 0);
@@ -910,7 +932,7 @@ static void ol_draw_pick(bool foc, float pulse) {
         const ModInfo& m = mw_mods[k - 1];
         float rx = OL_X + lw - 6;
         std::string v = mw_field(m, "version");
-        if (!mw_field(m, "biblioteca").empty()) { const char* t = ov_s("IN LIBRARY", "EN BIBLIOTECA"); float w = ceilf(psp_ui_text_w(0, 0.32f, t)) + 5; rx -= w; ol_pill(rx, y + 2.5f, t, 0x2F7FD0, 0.32f, 7, rx + w); rx -= 5; }
+        if (!lb_link(m).empty()) { const char* t = ov_s("IN LIBRARY", "EN BIBLIOTECA"); float w = ceilf(psp_ui_text_w(0, 0.32f, t)) + 5; rx -= w; ol_pill(rx, y + 2.5f, t, 0x2F7FD0, 0.32f, 7, rx + w); rx -= 5; }
         if (!v.empty()) { float w = ceilf(psp_ui_text_w(0, 0.4f, "v" + v)) + 2; rx -= w; ov_txt(0, 0.4f, "v" + v, rx, y, (int)w + 1, 12, 0, 0x9DB4D6); rx -= 6; }
         ov_txt(0, 0.42f, ol_fit(mw_name(m), 0.42f, rx - OL_X - 12), OL_X + 8.0f, y, (int)(rx - OL_X - 9), 12, 0, on ? 0xFFF379 : 0xFFFFFF);
     }
@@ -923,7 +945,7 @@ static void ol_draw_pick(bool foc, float pulse) {
 }
 static std::string ol_step_tr(const std::wstring& s) {
     static const OlName T[] = {{"Packing the mod...", "Empaquetando el mod..."}, {"Preparing your GitHub repository...", "Preparando tu repositorio de GitHub..."}, {"Creating the release...", "Creando el release..."},
-                               {"Uploading the mod...", "Subiendo el mod..."}, {"Uploading the images...", "Subiendo las imágenes..."}, {"Publishing in the library...", "Publicando en la biblioteca..."}};
+                               {"Uploading the mod...", "Subiendo el mod..."}, {"Uploading the images...", "Subiendo las imágenes..."}, {"Publishing in the library...", "Publicando en la biblioteca..."}, {"Saving...", "Guardando..."}};
     std::string u = mw_u8(s.c_str());
     if (ov_es()) for (const OlName& t : T) if (u == t.en) return t.es;
     return u;
@@ -931,10 +953,9 @@ static std::string ol_step_tr(const std::wstring& s) {
 static void ol_draw_form(bool foc, float pulse) {
     const LbPub& p = lb_pub;
     bool edit = p.mode == 2, busy = p.st == 1;
-    std::string title = edit ? ov_s("Edit mod (admin)", "Editar mod (admin)") : p.mode == 1 ? ov_s("Publish an update", "Publicar una actualización") : ov_s("Publish a mod", "Publicar un mod");
-    ov_txt(0, 0.5f, title, OL_X, (float)OL_TY, 200, 12, 0, 0xFFF379);
-    std::string st = p.checking ? ov_s("Checking the mod...", "Revisando el mod...") : p.blocked ? ov_s("Only the author can publish it", "Solo el autor puede publicarlo") : p.mode == 1 ? ov_s("Now in the library: v", "En la biblioteca: v") + p.old_ver : "";
-    if (!st.empty()) ov_txt(0, 0.4f, ol_fit(st, 0.4f, 170), OL_X + OL_GW - 172.0f, OL_TY + 1.0f, 172, 10, 2, p.blocked ? 0xFF8A70 : 0x95F1FF);
+    std::string title = edit ? (lb_cur.mine ? ov_s("Edit mod", "Editar mod") : ov_s("Edit mod (admin)", "Editar mod (admin)")) : p.mode == 1 ? ov_s("Publish an update", "Publicar una actualización") : ov_s("Publish a mod", "Publicar un mod");
+    ov_txt(0, 0.5f, ol_fit(title, 0.5f, 150), OL_X, (float)OL_TY, 152, 12, 0, 0xFFF379);
+    if (p.checking) ov_txt(0, 0.4f, ov_s("Checking the mod...", "Revisando el mod..."), OL_X + OL_GW - 172.0f, OL_TY + 1.0f, 172, 10, 2, 0x95F1FF);
     std::vector<OlBtn> b = ol_form_btns();
     for (int k = 0; k < (int)b.size(); k++) {
         const OlBtn& t = b[k];
@@ -946,17 +967,23 @@ static void ol_draw_form(bool foc, float pulse) {
             if (const OvTex* tx = ol_img(u, t.kind == OL_KCOVER ? 1 : 0)) ol_fitimg(tx, t.x + 1, t.y + 1, t.w - 2, t.h - 2);
             else if (u.empty()) ov_txt(0, t.kind == OL_KCOVER ? 0.45f : 0.6f, t.kind == OL_KCOVER ? ov_s("+ Cover", "+ Portada") : "+", t.x, t.y, (int)t.w, (int)t.h, 1, on ? 0xFFF379 : 0x9DB4D6);
             if (t.kind == OL_KCOVER && !u.empty()) { const char* l = ov_s("COVER", "PORTADA"); ol_pill(t.x + 2, t.y + 2, l, 0x16365F, 0.3f, 7, t.x + t.w); }
+        } else if (t.kind == OL_KMODE) {
+            bool sel = p.mode == t.arg;
+            ol_box(t.x, t.y, t.w, t.h, sel ? 0x24508A : 0x16365F, 0.9f, on ? 0xFFA300 : sel ? 0x95F1FF : 0x3D6A9A);
+            std::string l = t.arg ? ov_s("Update of ", "Actualización de ") + p.upd_name + " (v" + p.old_ver + ")" : ov_s("New mod", "Mod nuevo");
+            ov_txt(0, 0.38f, ol_fit(l, 0.38f, t.w - 6), t.x, t.y, (int)t.w, (int)t.h, 1, on ? 0xFFF379 : sel ? 0xFFFFFF : 0x9DB4D6);
         } else if (t.kind == OL_KRANK) {
             std::string l = ov_s("Ranked OK: ", "Clasificatorio: ") + std::string(p.ranked ? ov_s("yes", "sí") : ov_s("no", "no"));
             ol_box(t.x, t.y, t.w, t.h, p.ranked ? 0x1E5A38 : 0x16365F, 0.9f, bc);
             ov_txt(0, 0.38f, l, t.x, t.y, (int)t.w, (int)t.h, 1, on ? 0xFFF379 : 0xFFFFFF);
         } else if (t.kind == OL_KFIELD) {
-            static const OlName L[5] = {{"", ""}, {"Name", "Nombre"}, {"Version", "Versión"}, {"Link (optional)", "Enlace (opcional)"}, {"Description", "Descripción"}};
-            ov_txt(0, 0.36f, ov_s(L[t.arg].en, L[t.arg].es), t.x + 1, t.y - 8, (int)t.w, 8, 0, 0x9DB4D6);
+            static const OlName L[6] = {{"", ""}, {"Name", "Nombre"}, {"Version", "Versión"}, {"Link (optional)", "Enlace (opcional)"}, {"Description", "Descripción"}, {"What's new (optional)", "Novedades (opcional)"}};
+            std::string lt = t.arg == 5 && edit ? ov_s("What's new in v", "Novedades de la v") + p.old_ver : ov_s(L[t.arg].en, L[t.arg].es);
+            ov_txt(0, 0.36f, ol_fit(lt, 0.36f, t.w - 2), t.x + 1, t.y - 8, (int)t.w, 8, 0, 0x9DB4D6);
             bool ty = (ol_typing || ol_osk >= 0) && ol_tgt == t.arg;
             ol_box(t.x, t.y, t.w, t.h, 0x0E2547, 0.92f, ty ? 0xFFA300 : bc);
             const std::string& v = lb_ftxt[t.arg - 1];
-            if (t.arg == 4) {
+            if (t.arg >= 4) {
                 std::vector<std::string> ls = ol_paragraphs(v, 0.4f, t.w - 8);
                 int nl = (int)((t.h - 2) / 8.5f), s0 = ty ? std::max(0, (int)ls.size() - nl) : 0;
                 for (int i = 0; i < nl && s0 + i < (int)ls.size(); i++) ov_txt(0, 0.4f, ls[s0 + i], t.x + 4, t.y + 1 + i * 8.5f, (int)t.w - 6, 9, 0, 0xFFFFFF);
@@ -986,12 +1013,17 @@ static void ol_draw_form(bool foc, float pulse) {
             ov_txt(0, 0.45f, l, t.x, t.y, (int)t.w, (int)t.h, 1, on ? 0xEF3300 : t.on ? 0xFFFFFF : 0x9DB4D6);
         }
     }
-    if (!edit) {
+    if (p.mode == 0) {
         float y = 194;
         if (p.ranked < 0) ov_txt(0, 0.38f, ov_s("Checking if it is ranked OK...", "Revisando si es clasificatorio..."), OL_X, y, 150, 9, 0, 0x9DB4D6);
         else ol_pill((float)OL_X, y + 1, p.ranked ? ov_s("Ranked OK", "Clasificatorio") : ov_s("Not ranked", "No clasificatorio"), p.ranked ? 0x2E9E5A : 0x6A7280, 0.36f, 8, OL_X + 150.0f);
         if (p.files) ov_txt(0, 0.38f, std::to_string(p.files) + ov_s(" files · ", " archivos · ") + ol_size((long long)p.bytes), OL_X, y + 11, 150, 9, 0, 0x9DB4D6);
         ov_txt(0, 0.34f, ol_fit(ov_s("The file is kept on your GitHub.", "El archivo se guarda en tu GitHub."), 0.34f, 148), OL_X, y + 22, 150, 8, 0, 0x7F93B4);
+    } else if (p.mode == 1 || !lb_me.admin) {
+        float y = 228, pw = 0;
+        const char* rl = p.ranked < 0 ? nullptr : p.ranked ? ov_s("Ranked OK", "Clasificatorio") : ov_s("Not ranked", "No clasificatorio");
+        if (rl) pw = ol_pill((float)OL_X, y, rl, p.ranked ? 0x2E9E5A : 0x6A7280, 0.36f, 8, OL_X + 150.0f) + 4;
+        if (p.files) ov_txt(0, 0.36f, ol_fit(std::to_string(p.files) + ov_s(" files · ", " archivos · ") + ol_size((long long)p.bytes), 0.36f, 146 - pw), OL_X + pw, y - 0.5f, (int)(150 - pw), 9, 0, 0x9DB4D6);
     }
     if (busy) {
         ov_spr(OP_DIALOG, 140, 110, 200, 52);
@@ -1017,7 +1049,7 @@ static void ol_draw(bool pad) {
     float x = OV_BX - 10;
     if (!ov_confirm) {
         if (ol_osk >= 0) { x = ov_prompt(ov_bind(A_M_RANDOM, true), ov_s("Space", "Espacio"), x, OV_BY + 1.5f); x = ov_prompt(ov_bind(A_M_SWITCH, true), ov_s("Delete", "Borrar"), x, OV_BY + 1.5f); }
-        else if (ol_typing) x = ov_prompt(C_KEY(ol_tgt == 4 ? VK_ESCAPE : VK_RETURN), ov_s("Done", "Listo"), x, OV_BY + 1.5f);
+        else if (ol_typing) x = ov_prompt(C_KEY(ol_tgt >= 4 ? VK_ESCAPE : VK_RETURN), ov_s("Done", "Listo"), x, OV_BY + 1.5f);
         else if (lb_overlay == 4 && !lb_pub.st && !ol_pop) {
             std::vector<OlBtn> b = ol_form_btns();
             if (ol_ff >= 0 && ol_ff < (int)b.size() && b[ol_ff].alt && (b[ol_ff].kind == OL_KCOVER ? !lb_pub.cover.empty() : b[ol_ff].arg < (int)lb_pub.shots.size()))
@@ -1096,7 +1128,7 @@ static void ol_draw_modal() {
     }
     if (ol_osk >= 0) {
         ov_spr(OP_DIALOG, OL_KX, OL_KY, (int)OL_KW, (int)OL_KH);
-        static const OlName KT[5] = {{"Search", "Buscar"}, {"Name", "Nombre"}, {"Version", "Versión"}, {"Link", "Enlace"}, {"Description", "Descripción"}};
+        static const OlName KT[6] = {{"Search", "Buscar"}, {"Name", "Nombre"}, {"Version", "Versión"}, {"Link", "Enlace"}, {"Description", "Descripción"}, {"What's new", "Novedades"}};
         ov_txt(0, OV_TS, ov_s(KT[ol_tgt].en, KT[ol_tgt].es), OL_KX + 10, OL_KY + 5, (int)OL_KW - 20, 15, 1, 0xFFF379);
         ol_box(OL_KX + 10, OL_KY + 21, OL_KW - 20, 15, 0x0E2547, 0.92f, 0xFFA300);
         std::string q = ol_tref();
