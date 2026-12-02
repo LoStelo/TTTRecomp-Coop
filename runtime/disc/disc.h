@@ -6593,6 +6593,37 @@ static void closed_hud_mark(int idx, uint32_t from, uint8_t* d, uint32_t amount)
 
 // damaged colours (item 30): one entry per colour folder with 1_p_dmg, after every other entry
 static std::map<uint32_t, uint32_t> dmg_of, dmg_base;   // 0-based colour entry -> damaged entry, and back
+static int dmg_reused = 0, dmg_listed = 0;
+static void bt3_regs_copy(const std::string& from, const std::string& to) {
+    Bt3Lock g;
+    { std::lock_guard<std::mutex> g2(bt3_of_mx); auto it = bt3_of.find(from); if (it != bt3_of.end()) bt3_of[to] = it->second; }
+    { auto it = bt3_anm_of.find(from); if (it != bt3_anm_of.end()) bt3_anm_of[to] = it->second; }
+    { auto it = bt3_eff_of.find(from); if (it != bt3_eff_of.end()) bt3_eff_of[to] = it->second; }
+    std::string fp = from + "/";
+    for (auto* m : {&bt3_tex_of, &bt3_hud_of}) {
+        std::vector<std::pair<std::string, Bt3Src>> add;
+        for (auto it = m->lower_bound(fp); it != m->end() && it->first.compare(0, fp.size(), fp) == 0; ++it) add.push_back({to + "/" + it->first.substr(fp.size()), it->second});
+        for (auto& a : add) (*m)[a.first] = a.second;
+    }
+}
+// the colour's pak already listed and scanned: same parts and BT3 sources under the #dmg key, textures and sounds listed again
+static bool dmg_clone(const std::string& to, const std::string& from, const std::string& folder) {
+    const Container* s = container_of(from);
+    if (!s || s->type != 1) return false;
+    Container c = *s;
+    c.sz = 0;
+    bt3_regs_copy(from, to);
+    if (dmg_key(to)) dmg_scan(c, to, folder);
+    for (auto& q : c.parts) {
+        if (!q.type || q.type >= 6) continue;
+        if (q.type == 1 && dmg_clone(to + "/" + q.fpath, from + "/" + q.fpath, folder + "/" + q.fpath)) continue;
+        Container child;
+        if (!list_container(child, to + "/" + q.fpath, folder + "/" + q.fpath, q.type)) return false;
+    }
+    disc_containers[to] = std::move(c);
+    dmg_reused++;
+    return true;
+}
 static void dmg_entries(uint8_t* header, uint32_t* distinct) {
     size_t n0 = disc_pk.size();
     for (size_t k = 0; k < n0; k++) {
@@ -6631,7 +6662,12 @@ static void dmg_entries(uint8_t* header, uint32_t* distinct) {
         } else {
             Container c;
             DScope ds_c(23);
-            if (!list_container(c, y.key, folder, 1)) { printf("disc: %s: no se pudo abrir 1_p_dmg\n", x.key.c_str()); continue; }
+            static int reuse = -1;
+            if (reuse < 0) { const char* e = getenv("TTT_DMG_REUSE"); reuse = e && *e == '0' ? 0 : 1; }
+            if (!(reuse && dmg_clone(y.key, x.key, folder))) {
+                dmg_listed++;
+                if (!list_container(c, y.key, folder, 1)) { printf("disc: %s: no se pudo abrir 1_p_dmg\n", x.key.c_str()); continue; }
+            }
         }
         if (disc_pk.size() >= 32767) break;
         dmg_of[(uint32_t)k] = (uint32_t)disc_pk.size();
@@ -6644,7 +6680,7 @@ static void dmg_entries(uint8_t* header, uint32_t* distinct) {
     memcpy(header + 4, &n, 4);
     disc_pk_data = std::max(disc_pk_data, sectors_of((n + 1) * 16));
     ro_appended = true;
-    printf("disc: %u colores con traje danado, PACKFILE con %u entradas\n", (unsigned)dmg_of.size(), n);
+    printf("disc: %u colores con traje danado, PACKFILE con %u entradas (%d contenedores reutilizados del color, %d listados)\n", (unsigned)dmg_of.size(), n, dmg_reused, dmg_listed);
 }
 
 // Character Reference (G 63): menu pak of a mod (Packfile/Menus/menu_chara_reference, pak or folder), appended as one entry
