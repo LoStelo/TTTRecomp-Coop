@@ -23,9 +23,15 @@ TTTRecomp is not an emulator. The game's MIPS code is translated ahead of time i
 
 ## Requirements
 
-- Windows 10 or 11, 64-bit.
-- A GPU with OpenGL 3.3 support.
-- About **8 GB** of free disk space.
+| | Minimum | Recommended (60 fps, higher internal resolution) |
+|---|---|---|
+| System | Windows 10 or 11, 64-bit | Windows 10 or 11, 64-bit |
+| CPU | Dual core at 2 GHz (Intel Core i3 2nd gen, AMD A6) | Quad core (Intel Core i5 4th gen, AMD Ryzen 3) |
+| RAM | 4 GB | 8 GB |
+| GPU | OpenGL 3.3: Intel HD Graphics 4000, NVIDIA GeForce 400 series, AMD Radeon HD 5000 series or newer | Dedicated GPU (NVIDIA GTX 1050, AMD RX 470 or better) |
+| Disk | About **8 GB** free | About **8 GB** free (more with large mods) |
+
+Older Intel graphics (HD Graphics of 2011 and before, such as the ones in Celeron 847/B800 or Core i 1st/2nd gen) only reach OpenGL 3.1 on Windows: the game warns at startup and runs very slowly there.
 - An internet connection for the first build (the setup downloads its own compiler and Python).
 - Your own ISO of **Dragon Ball Z: Tenkaichi Tag Team (USA, ULUS10537)**. Other regions are not supported.
 

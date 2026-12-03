@@ -1170,6 +1170,13 @@ bool psp_window_init(int esc) {
     }
     timeBeginPeriod(1);   // sin esto Sleep redondea a 15.6 ms y el ritmo se queda en 32 fps
     settings_load();
+    {   // without OpenGL 3.3 the image is drawn by the CPU: the player is told once, before the game starts
+        const char* e = getenv("TTT_GL");
+        if (!usar_gl && (!e || atoi(e) != 0))
+            MessageBoxW(nullptr, psp_window_language() == 3 ? L"Tu tarjeta gráfica no es compatible con OpenGL 3.3, que el juego necesita.\n\nEl juego abrirá, pero irá muy lento. Actualiza el driver de tu tarjeta gráfica; si ya está al día, tu equipo no cumple los requisitos mínimos."
+                                                 : L"Your graphics card does not support OpenGL 3.3, which the game needs.\n\nThe game will open but run very slowly. Update your graphics driver; if it is already up to date, your PC does not meet the minimum requirements.",
+                        L"TTTRecomp", MB_OK | MB_ICONWARNING);
+    }
     ShowWindow(ventana, SW_SHOW);
     if (saved_fullscreen) alternar_completa();
     input_init();
