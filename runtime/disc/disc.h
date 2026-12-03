@@ -6963,6 +6963,7 @@ static void cr_voice_entries(uint8_t* header, uint32_t* distinct) {
 // Stage block +4 holds 0..8 or 0x40 + n for the n-th new one; the battle plays 0x1126 + 8 + that (entry.inc maps it back)
 struct SongDef { std::string name[2], mod; int entry = -1; };
 static std::vector<SongDef> song_defs;
+static bool song_named = false;
 static const int SONG_BASE = 0x112E, SONG_OLD = 9, SONG_CODE = 0x40, SONG_MAX = 64;
 static std::vector<std::string> song_split(std::string l) {
     while (!l.empty() && (l.back() == '\n' || l.back() == '\r')) l.pop_back();
@@ -7027,6 +7028,7 @@ static void song_entries(uint8_t* header, uint32_t* distinct) {
         }
         fclose(f);
     }
+    song_named = !named.empty();
     if (!named.empty()) printf("mods: canciones: %u originales renombradas\n", (unsigned)named.size());
     if (!n) return;
     uint32_t cnt = (uint32_t)disc_pk.size();

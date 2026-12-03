@@ -2309,6 +2309,51 @@ static const std::vector<std::array<std::string, 2>>& sm_songs() {   // the stag
     if ((int)songs.size() != n) { songs.resize((size_t)n); for (int i = 0; i < n; i++) songs[(size_t)i] = {psp_song_name(i, 0), psp_song_name(i, 1)}; }
     return songs;
 }
+void psp_song_row(int i);
+// original stage select: the music row walks every song (0..8 and the mods' new ones); a new song's name goes on row 9 of the names texture
+static bool ms_song_wrap(Ctx& c, void (*orig)(Ctx&)) {   // 0x08A0777C, music row handler (wraps 0..8 by itself)
+    uint32_t o = c.r[4], d = psp_l32(o + 0x68);
+    int n = psp_songs_n();
+    if (!d || mp.on || mz.on) return false;
+    uint32_t slot = o + 0x8C + 4 * psp_l32(o + 0x78), v = psp_l32(slot);
+    if (n <= 9 && v < 9) return false;
+    int32_t p = (int32_t)psp_l32(o + 0x80);
+    if (p == -1 || (int32_t)psp_l32(o + 0x88) == -1) return false;
+    uint32_t pad = 0x08B4E990u + (uint32_t)p * 0x58u, w0 = psp_l32(pad + 0x30), w1 = psp_l32(pad + 0x34);
+    if (v >= 9 && psp_song_index(v) == 0) { psp_s32(slot, 0); v = 0; }   // a song no longer loaded
+    if ((w0 & psp_l32(0x08A793D4u)) || (w0 & psp_l32(0x08A793D0u)) || (w1 & 8) || !(w1 & 3)) return false;
+    mpm_sfx(c, 1, 3);
+    int i = psp_song_index(v);
+    i = (w1 & 1) ? (i + n - 1) % n : (i + 1) % n;
+    uint32_t nv = (uint32_t)psp_song_code(i), b = d + 0x214;
+    psp_s32(slot, nv);
+    if (psp_l32(b + 4) != nv) {
+        Ctx c2 = c; c2.r[4] = psp_l32(0x08A78EE8u); c2.r[5] = 0; c2.r[6] = 0; c2.r[7] = (uint32_t)psp_song_entry(i); c2.r[8] = 0; c2.r[9] = 0; c2.f[12].f = 0.0f; c2.r[31] = 0;
+        psp_call(c2, 0x0883A430u);
+        psp_s32(b + 4, nv);
+    }
+    return true;
+}
+static void ms_page(Ctx& c, void (*orig)(Ctx&)) {   // 0x089F6688, music bar: the name holder plays AGS animation 7 + song
+    uint32_t pg = c.r[4], o = psp_l32(pg + 0xC), b = 0;
+    if (o) {
+        uint32_t e = psp_l32(o + 0x40) + 0xB0;
+        Ctx c2 = c; c2.r[4] = o + (int32_t)(int16_t)psp_l16(e); c2.r[31] = 0;
+        psp_call(c2, psp_l32(e + 4));
+        b = c2.r[2];
+    }
+    if (!b) { orig(c); return; }
+    uint32_t v = psp_l32(b + 4);
+    int i = psp_song_index(v);
+    uint32_t dv = i < 9 ? (uint32_t)i : 8u;
+    psp_song_row(i < 9 ? 8 : i);
+    if (dv == v) { orig(c); return; }
+    { static int n = 0; if (n < 8) { n++; printf("musica: menu original muestra la cancion %d (codigo 0x%X) en la fila 9\n", i + 1, v); fflush(stdout); } }
+    psp_s32(b + 4, dv);
+    orig(c);
+    psp_s32(b + 4, v);
+    psp_s32(pg + 0x80, v);
+}
 static void mz_txt(const std::string& s, int kind, float x, float y, float w, float h, int al, uint32_t col, int CH = 14, int mg = 2) {   // text drawn smaller than its cell: no clipped glyphs
     float k = h / CH;
     sm_text_at(sm_text(s, kind, (int)(w / k + 0.5f), CH, al, mg), x, y, w, h, col);

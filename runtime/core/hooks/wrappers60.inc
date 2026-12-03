@@ -1874,6 +1874,8 @@ static void psp_wrap_body(uint32_t dir, Ctx& c, void (*orig)(Ctx&)) {
     if ((dir == 0x089C34ACu || dir == 0x089C4214u) && mpm_wrap(dir, c, orig)) return;
     if ((dir == 0x08A0758Cu || dir == 0x08A07AE0u || dir == 0x08A07D18u || dir == 0x08A07284u) && mo_opt_wrap(dir, c, orig)) return;
     if (dir == 0x08A064B0u && mo_row_wrap(c, orig)) return;
+    if (dir == 0x08A0777Cu && ms_song_wrap(c, orig)) return;
+    if (dir == 0x089F6688u) { ms_page(c, orig); return; }
     if ((dir == 0x089D15F0u || dir == 0x089D161Cu) && box_wrap(dir, c, orig)) return;
     if (dir >= 0x088404D8u && dir <= 0x089F6474u && hud_wrap(dir, c, orig)) return;
     if (dir == 0x08A642D4u && lmp_tflip) lmp_text_flip(c);
@@ -1967,8 +1969,11 @@ static void psp_wrap_body(uint32_t dir, Ctx& c, void (*orig)(Ctx&)) {
             c.r[2] = c.r[4] ? x % c.r[4] : 0;
             return;
         }
+        bool ms = site == 0x08A07AB4u && psp_songs_n() > 9;   // original stage select random song: the whole list
+        if (ms) c.r[4] = (uint32_t)psp_songs_n();
         if (!rand_private) { rand_note(site); ws_rand_rec(site); }
         orig(c);
+        if (ms) c.r[2] = (uint32_t)psp_song_code((int)c.r[2]);
         return;
     }
     if (dir == 0x089AD480u) { shake_private(c, orig); return; }
