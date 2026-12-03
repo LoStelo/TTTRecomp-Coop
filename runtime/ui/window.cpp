@@ -866,6 +866,7 @@ static void busy_dibujar(int dx, int dy, int dw, int dh) {
 extern std::atomic<int> psp_dbg_ko;
 extern std::atomic<int> psp_dbg_freeze;
 extern std::atomic<int> psp_dbg_planet;
+extern uint32_t psp_afx_dbg[4];
 #include "input/input.h"
 void psp_disc_reload_request();
 void psp_gpu_vtx_toggle();
@@ -1084,6 +1085,21 @@ static void leer_teclado() {
     bool f6 = (GetAsyncKeyState(VK_F6) & 0x8000) != 0;
     if (dbg_keys && f6 && !f6_antes) { sesgo_idx = (sesgo_idx + 1) % 4; printf("sesgo de lod: paso %d\n", (int)sesgo_idx); fflush(stdout); }
     f6_antes = f6;
+    {   // Ctrl+1..4 (TTT_DEBUG): cycle the animation event effects on the first fighter (impact frame, outline, trail, metallic)
+        static bool k_antes[4];
+        static const uint32_t CYC[4][4] = {{0x01FFFFFFu, 0x01FF2020u, 0x01000000u, 0}, {0x01000000u, 0x01FF8800u, 0, 0}, {0x01000000u, 0x014080FFu, 0, 0}, {0x01000000u, 0x01FFC830u, 0, 0}};
+        static int k_idx[4] = {-1, -1, -1, -1};
+        for (int k = 0; k < 4; k++) {
+            bool d = ctrl && (GetAsyncKeyState('1' + k) & 0x8000) != 0 && GetForegroundWindow() == ventana;
+            if (dbg_keys && d && !k_antes[k]) {
+                int m = k == 0 ? 4 : 3;
+                k_idx[k] = (k_idx[k] + 1) % m;
+                psp_afx_dbg[k] = CYC[k][k_idx[k]];
+                printf("efectos: prueba Ctrl+%d, efecto %d valor %08X\n", k + 1, k, (unsigned)psp_afx_dbg[k]); fflush(stdout);
+            }
+            k_antes[k] = d;
+        }
+    }
     static bool rl_antes = false;
     bool rl = ctrl && (GetAsyncKeyState('R') & 0x8000) != 0 && GetForegroundWindow() == ventana;
     if (dbg_keys && rl && !rl_antes) { psp_disc_reload_request(); printf("recarga: pedida (Ctrl+R)\n"); fflush(stdout); }

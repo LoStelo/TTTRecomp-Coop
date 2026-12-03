@@ -694,6 +694,11 @@ static std::vector<OvRow> ov_page() {
         r.push_back(ov_gw("Rain", "Lluvia", &g.rain, lv({{"BT3", "BT3"}, {"Enhanced", "Mejorada"}})));
         r.push_back(ov_gw("Wet surfaces", "Superficies mojadas", &g.wet, OFF()));
         r.push_back(ov_gw("Impact effects", "Efectos de impacto", &g.impact, lv({{"Off", "No"}, {"Shake", "Temblor"}, {"Lines + shake", "Líneas + temblor"}, {"Flash frames + shake", "Destellos + temblor"}})));
+        r.push_back(ov_head("Animation effects", "Efectos de animación"));
+        r.push_back(ov_gw("Impact frame", "Cuadro de impacto", &g.afximp, OFF()));
+        r.push_back(ov_gw("Aura outline", "Contorno de aura", &g.afxol, OFF()));
+        r.push_back(ov_gw("Afterimage trail", "Estela de imágenes", &g.afxtr, OFF()));
+        r.push_back(ov_gw("Metallic body", "Cuerpo metálico", &g.afxmt, OFF()));
     } else if (ov_sub == 2) {
         r.push_back(ov_head("Shading", "Sombreado"));
         r.push_back(ov_gw("Cel shading", "Cel shading", &g.cel, lv({{"Off", "No"}, {"Cel shading", "Cel shading"}, {"Cel BT3", "Cel BT3"}, {"Mixed", "Mixto"}, {"Mixed BT3", "Mixto BT3"}})));
@@ -807,6 +812,10 @@ static const OvDesc OV_DESC[] = {
     {"Original close-cam silhouette", "Original flat silhouette when the camera gets inside a fighter.", "Silueta plana original cuando la cámara entra en un luchador."},
     {"Mid-air floating", "The fighters float softly while they stay still in the air.", "Los luchadores flotan suavemente mientras están quietos en el aire."},
     {"Transform wait", "Wait time of the transformation loop.", "Tiempo de espera del loop de transformación."},
+    {"Impact frame", "Animations can turn the screen into a manga style frame or leave only the effects on black.", "Las animaciones pueden volver la pantalla un cuadro estilo manga o dejar solo los efectos sobre negro."},
+    {"Aura outline", "Animations can surround the fighter with a soft colored outline.", "Las animaciones pueden rodear al luchador con un contorno suave de color."},
+    {"Afterimage trail", "Animations can leave translucent copies of the fighter while moving.", "Las animaciones pueden dejar copias translúcidas del luchador al moverse."},
+    {"Metallic body", "Animations can give the fighter a shiny metallic look.", "Las animaciones pueden dar al luchador un aspecto metálico brillante."},
     {"Aerial clash", "Two fighters in Sparking mode colliding in a dash start BT3's aerial clash.", "Dos luchadores en modo Sparking que chocan en acometida inician el choque aéreo de BT3."},
     {"Quick blast recovery (fix)", "Recover quickly after a blast attack. Fixes an error of the original game.", "Recuperarse rápido tras un ataque blast. Corrige un error del juego original."},
     {"Two-phase charge (SZ)", "Ki charge in two phases with its own effects, based on Sparking Zero.", "Carga de ki en dos fases con sus propios efectos, basada en Sparking Zero."},

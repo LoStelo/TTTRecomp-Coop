@@ -107,6 +107,39 @@ static void rush_end_check() {
     static int logs = 0;
     if (logs < 40) { logs++; printf("fx: fin de la acometida contra el luchador %d (%s): fin del blur\n", c, b < 0 ? "salio de la animacion" : "el atacante termino"); }
 }
+// effects called from animation events (bits free in TTT and BT3): 61 impact frame, 62 aura outline, 63 afterimage trail, 54 metallic body;
+// the bit alone turns it on with the event's bones word as RGB (R byte 0), the bit + bit 20 turns it off
+uint32_t psp_afx[4][4], psp_afx_dbg[4]; uint64_t psp_afx_t[4]; float psp_afx_pos[4][3];   // positions: the trail moves its ghosts with the camera
+static void afx_events(uint32_t target, uint32_t anim, int n, int slot, int id0, bool fresh, int s2, int s4) {
+    static const int BIT[4] = {61, 62, 63, 54};
+    static const char* NAME[4] = {"impact frame", "contorno", "estela", "metalico"};
+    static uint32_t ent[4];
+    static int logs = 0;
+    psp_afx_t[slot] = psp_time_us();
+    for (int j = 0; j < 3; j++) { uint32_t u = psp_l32(target + 0x950 + 4 * j); memcpy(&psp_afx_pos[slot][j], &u, 4); }
+    if (ent[slot] != target) { ent[slot] = target; memset(psp_afx[slot], 0, sizeof(psp_afx[slot])); }
+    bool dmg = (id0 >= 158 && id0 <= 211) || (id0 >= 215 && id0 <= 225) || (id0 >= 232 && id0 <= 239) || id0 == 151 || id0 == 154 ||
+               (id0 >= 289 && id0 <= 294) || (id0 >= 323 && id0 <= 328) || (id0 >= 357 && id0 <= 362);
+    if (fresh && dmg) for (int k = 0; k < 4; k++) if (psp_afx[slot][k]) {
+        psp_afx[slot][k] = 0;
+        if (logs < 60) { logs++; printf("efectos: luchador %d apaga %s al recibir dano (animacion %d)\n", slot, NAME[k], id0); }
+    }
+    for (int i = 0; i < n && i < 255; i++) {
+        uint32_t ev = anim + 0x94 + i * 16, hi = psp_l32(ev + 4);
+        if (!(hi & 0xE0400000u)) continue;
+        int fr = psp_l16(ev + 8);
+        if (fr <= s2 || fr > s4) continue;
+        bool off = (psp_l32(ev) >> 20) & 1;
+        uint32_t b = psp_l32(ev + 12), rgb = (b & 0xFF) << 16 | (b & 0xFF00) | ((b >> 16) & 0xFF);
+        for (int k = 0; k < 4; k++) {
+            if (!((hi >> (BIT[k] - 32)) & 1)) continue;
+            uint32_t v = off ? 0 : 0x01000000u | rgb;
+            if (psp_afx[slot][k] == v) continue;
+            psp_afx[slot][k] = v;
+            if (logs < 60) { logs++; printf("efectos: luchador %d %s %s color %06X (animacion %d cuadro %d)\n", slot, off ? "apaga" : "enciende", NAME[k], rgb, id0, fr); }
+        }
+    }
+}
 static void events_fx(const Ctx& c, uint32_t target) {
     rush_end_check();
     uint32_t st = target + 0xB60, anim = psp_l32(st);
@@ -170,6 +203,7 @@ static void events_fx(const Ctx& c, uint32_t target) {
     int s4 = (int)(cur + 1.0f / 60.0f), s2 = (int)(prev + 1.0f / 60.0f);
     if (s4 == s2) s2--;
     if (fresh) s2 = -1;   // a new animation: its frame 0 counts
+    afx_events(target, anim, n, slot, id0, fresh, s2, s4);
     float shake = 0, hit = 0;
     bool thr = (id0 >= 148 && id0 <= 157) || (id0 >= 390 && id0 <= 394);   // throws
     for (int i = 0; i < n && i < 255; i++) {
