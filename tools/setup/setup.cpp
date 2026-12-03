@@ -275,7 +275,7 @@ static void bstep(int k) {
 }
 
 // ---- updates: a newer release replaces this setup (and then the game); setup.cfg in the install folder keeps the options
-static bool upd_mode = false;
+static bool upd_mode = false, upd_need_iso = false;   // update without the ISO it was installed from: ask for it first
 static std::atomic<int> upd_state(0);   // 0 checking, 1 none, 2 available, 3 downloading, 4 failed
 static UpdRelease upd_rel;
 static fs::path self_path() { wchar_t b[MAX_PATH]; GetModuleFileNameW(nullptr, b, MAX_PATH); return b; }
@@ -683,7 +683,8 @@ static void page_welcome(float t) {
     if (button(VW - 190, VH - 52, 160, 36, T("Start", "Empezar"), true) || kenter) page = 1;
 }
 static void page_iso(float t) {
-    text(1, 60, 92, 28, T("Choose your ISO", "Elige tu ISO"), 0xFFFFFF);
+    text(1, 60, 92, 28, upd_need_iso ? T("Open your ISO to update", "Abre tu ISO para actualizar") : T("Choose your ISO", "Elige tu ISO"), 0xFFFFFF);
+    if (upd_need_iso) text(0, 60, 122, 15, T("The ISO you installed from was not found. Choose it again.", "No se encontró la ISO con la que instalaste. Vuelve a elegirla."), 0xFFB54E, 1, 0, false);
     float x = 60, y = 140, w = VW - 120, h = 120;
     bool hv = hover(x, y, w, h);
     rrect(x, y, w, h, 12, hv ? 0x1E2636 : 0x181E2A, 1);
@@ -704,8 +705,8 @@ static void page_iso(float t) {
         if (ok) { std::string pill = T("Compatible", "Compatible"); float pw = text_w(0, 14, pill) + 22; rrect(VW - 80 - pw, 296, pw, 24, 12, 0x1E4A30, 1); text(0, VW - 80 - pw / 2, 300, 14, pill, 0x4CD486, 1, 1, false); }
     }
     footer_line();
-    if (button(30, VH - 52, 120, 36, T("Back", "Atrás"), false) || kesc) page = 0;
-    if (button(VW - 190, VH - 52, 160, 36, T("Continue", "Continuar"), true, ok) || (kenter && ok)) page = 2;
+    if (!upd_need_iso && (button(30, VH - 52, 120, 36, T("Back", "Atrás"), false) || kesc)) page = 0;
+    if (button(VW - 190, VH - 52, 160, 36, upd_need_iso ? T("Update", "Actualizar") : T("Continue", "Continuar"), true, ok) || (kenter && ok)) page = upd_need_iso ? 3 : 2;
 }
 static void page_options(float t) {
     text(1, 60, 92, 28, T("Options", "Opciones"), 0xFFFFFF);
@@ -874,8 +875,12 @@ int WINAPI wWinMain(HINSTANCE hi, HINSTANCE, LPWSTR, int) {
             }
             fclose(f);
         }
-        if ((O.iso.empty() || !fs::exists(fs::path(O.iso))) && fs::exists(O.root / "game" / "game.iso")) O.iso = (O.root / "game" / "game.iso").wstring();
-        page = 3;
+        bool copy = !O.iso.empty() && !_wcsicmp(fs::path(O.iso).lexically_normal().wstring().c_str(), (O.root / "game" / "game.iso").lexically_normal().wstring().c_str());
+        if (copy) O.iso = O.cfg_iso = L"";   // only the ISO the user chose counts, never the copy older versions kept
+        if (!O.iso.empty()) set_iso(O.iso);
+        upd_need_iso = O.iso.empty() || !iso.game || !iso.eboot;
+        if (upd_need_iso) O.iso.clear();
+        page = upd_need_iso ? 1 : 3;
     }
     upd_check();
     WNDCLASSW wc; memset(&wc, 0, sizeof(wc));
@@ -923,7 +928,7 @@ int WINAPI wWinMain(HINSTANCE hi, HINSTANCE, LPWSTR, int) {
         draw_header((float)t);
         if (upd_mode && !build_started) {   // update: first this setup (newer release), then the game
             if (upd_state == 2) upd_apply();
-            else if (upd_state == 1 || upd_state == 4) start_build();
+            else if ((upd_state == 1 || upd_state == 4) && page == 3) start_build();
         }
         if (page == 0) page_welcome((float)t);
         else if (page == 1) page_iso((float)t);
