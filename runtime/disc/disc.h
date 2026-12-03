@@ -2180,12 +2180,14 @@ static std::string at3_key_of(uint32_t id) { return id && id <= at3_reg.size() ?
 // ---------------- lip sync from the voice audio (item 29.2) ----------------
 // each character voice gets a mouth level per 1/60 s (0 closed, 1 slightly open, 2 half, 3 open) from its wav the first time it plays;
 // a voice that starts playing belongs to the character folder of its key (Characters/<x>/Voices/...)
-struct LipTalk { uint32_t id; std::string dir; uint64_t t0, last; int64_t frames; };
+struct LipTalk { uint32_t id; std::string dir; uint64_t t0, last; int64_t frames; int slot; };   // slot: fighter table slot that started the voice (-1 unknown)
+struct LipStart { int slot; std::string dir; uint64_t t; };
 struct LipShout { uint32_t id; int slot; uint64_t t0; int64_t lp0, lp1; std::vector<uint8_t> lv; };   // a fighter shout (ki charge, transformation) by its slot of the fighter table; lp0..lp1 = loop in steps
 static std::vector<LipShout> lip_shouts;
 std::atomic<int> lip_shout_n{0};
 static std::map<uint32_t, std::vector<uint8_t>> lip_env;
 static std::vector<LipTalk> lip_talk;
+static std::vector<LipStart> lip_starts;   // voice starts of the fighters (stream channel = slot + 1), taken by the voice that then begins to play
 static std::mutex lip_mx;
 static std::map<uint32_t, int> lip_paks;   // guest address where a Characters/ entry was read -> PACKFILE entry
 
@@ -2259,14 +2261,29 @@ static void lip_fill(uint32_t id, At3Wav& w, int64_t frame) {   // at3_mutex hel
             if (logs++ < 20) printf("lip: %s, %u pasos en %llu ms (en el hilo del juego)\n", w.key.c_str(), (unsigned)lip_env[id].size(), (unsigned long long)((disc_us() - t0) / 1000));
         }
         lip_talk.erase(std::remove_if(lip_talk.begin(), lip_talk.end(), [&](const LipTalk& t) { return t.id == id; }), lip_talk.end());
-        lip_talk.push_back({id, lower(w.key.substr(0, v)), now, now, 1});
+        std::string dir = lower(w.key.substr(0, v));
+        int slot = -1;
+        lip_starts.erase(std::remove_if(lip_starts.begin(), lip_starts.end(), [&](const LipStart& t) { return now - t.t > 3000000; }), lip_starts.end());
+        for (size_t i = 0; i < lip_starts.size(); i++) if (lip_starts[i].dir == dir) { slot = lip_starts[i].slot; lip_starts.erase(lip_starts.begin() + (long)i); break; }
+        lip_talk.push_back({id, dir, now, now, 1, slot});
         return;
     }
     for (auto& t : lip_talk) if (t.id == id) { t.last = now; t.frames = std::max(t.frames, frame + 1); }
 }
 
-// mouth level of the character whose PACKFILE entry was read at guest address pak (-1 = not speaking or unknown)
-int psp_lip_level(uint32_t pak, int* known) {
+// a fighter's voice starts on stream channel slot + 1 (0x08852F64, 0x08907CDC): its PACKFILE entry gives the voice folder
+void psp_lip_voice_start(int slot, uint32_t idx) {
+    if (!disc_ready || idx >= disc_pk.size()) return;
+    std::string f = lower(disc_pk[idx].fpath);
+    size_t v = f.find("/voices/");
+    if (v == std::string::npos) return;
+    std::lock_guard<std::mutex> g(lip_mx);
+    lip_starts.push_back({slot, f.substr(0, v), disc_us()});
+    if (lip_starts.size() > 16) lip_starts.erase(lip_starts.begin());
+}
+// mouth level of the fighter in slot (voices it started), else of the character whose PACKFILE entry was read at guest address pak
+// (-1 = not speaking or unknown)
+int psp_lip_level(uint32_t pak, int* known, int slot) {
     std::lock_guard<std::mutex> g(lip_mx);
     auto it = lip_paks.find(pak);
     *known = it != lip_paks.end();
@@ -2281,7 +2298,7 @@ int psp_lip_level(uint32_t pak, int* known) {
         size_t n = env == lip_env.end() ? 0 : env->second.size();
         size_t k = dt < delay ? 0 : (size_t)((dt - delay) * 60 / 1000000);
         if (k >= n || dt > (uint64_t)t.frames * 46440 + 150000) { lip_talk.erase(lip_talk.begin() + (long)i); continue; }
-        if (t.dir != dir) continue;
+        if (t.slot >= 0 && slot >= 0 ? t.slot != slot : t.dir != dir) continue;   // two fighters of the same character: only the one that speaks
         return dt < delay ? 0 : env->second[k];
     }
     return -1;
