@@ -1443,7 +1443,10 @@ static void roster_assets(const std::string& root_d) {
         char n1[64], n2[64], n3[64];
         snprintf(n1, sizeof(n1), "/%03u_new_%d.ags", a, c->sysid);
         snprintf(n2, sizeof(n2), "/%03u_new_%d_room.ags", a + 1, c->sysid);
-        snprintf(n3, sizeof(n3), "/%03u_render_new_%d.rhg.png", a + 2, c->sysid);
+        int w = 0, h = 0, cols = 0, x = 1;   // a big.png at a multiple of 264x172 is that render at higher resolution (@Nx), like mid and small
+        if (png_cabecera(f, &w, &h, &cols) && w % 264 == 0 && h % 172 == 0 && w / 264 == h / 172 && w / 264 > 1) x = w / 264;
+        if (x > 1) snprintf(n3, sizeof(n3), "/%03u_render_new_%d.rhg@%dx.png", a + 2, c->sysid, x);
+        else snprintf(n3, sizeof(n3), "/%03u_render_new_%d.rhg.png", a + 2, c->sysid);
         ro_force(rr + n1, sel0, files);
         ro_force(rr + n2, room0, files);
         ro_force(rr + n3, f, files);
