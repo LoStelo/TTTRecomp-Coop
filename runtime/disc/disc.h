@@ -3573,6 +3573,8 @@ static uint32_t mq_variant(uint32_t id);
 static bool mq_serve(uint32_t id, int* w, int* h, const uint32_t** px);
 static uint32_t tn_variant(uint32_t id);
 static bool tn_serve(uint32_t id, int* w, int* h, const uint32_t** px);
+static uint32_t mi_variant(uint32_t id);
+static bool mi_serve(uint32_t id, int* w, int* h, const uint32_t** px);
 static uint32_t tex_variant(const uint8_t* d) {
     uint32_t id, chk;
     if (memcmp(d, TEX_MARKER, 8)) return 0;
@@ -3581,7 +3583,7 @@ static uint32_t tex_variant(const uint8_t* d) {
     if (psp_windows_on > 0) tex_window(id);
     int pg = tex_icon_page(tex_reg[id - 1]);
     if (pg >= 0) icons_bound(pg);
-    return (pg >= 0 ? icons_epoch(pg) : 0) ^ rov_variant(id) ^ tw_variant(id) ^ rq_variant(id) ^ mq_variant(id) ^ tn_variant(id) ^ (patch_tex_idkey ? id * 0x9E3779B1u : 0);
+    return (pg >= 0 ? icons_epoch(pg) : 0) ^ rov_variant(id) ^ tw_variant(id) ^ rq_variant(id) ^ mq_variant(id) ^ tn_variant(id) ^ mi_variant(id) ^ (patch_tex_idkey ? id * 0x9E3779B1u : 0);
 }
 
 extern uint32_t psp_tex_force;
@@ -3648,6 +3650,7 @@ static bool tex_png_buscar(const uint8_t* d, uint32_t dir, uint32_t cdir, int gw
     { int sw = 0, sh = 0; const uint32_t* spx = nullptr; if (!psp_tex_force && rq_serve(id, &sw, &sh, &spx)) { tw = sw; th = sh; tpx = spx; } }   // map select 3D: Random's mark
     { int sw = 0, sh = 0; const uint32_t* spx = nullptr; if (!psp_tex_force && mq_serve(id, &sw, &sh, &spx)) { tw = sw; th = sh; tpx = spx; } }   // generated map renders
     { int sw = 0, sh = 0; const uint32_t* spx = nullptr; if (!psp_tex_force && tn_serve(id, &sw, &sh, &spx)) { tw = sw; th = sh; tpx = spx; } }   // names as text
+    { int sw = 0, sh = 0; const uint32_t* spx = nullptr; if (!psp_tex_force && mi_serve(id, &sw, &sh, &spx)) { tw = sw; th = sh; tpx = spx; } }   // BT3 main menu icons
     int page = tex_icon_page(*t);
     if (page >= 0) icons_compose(page, id, t->width0, t->height0, t->w, t->h, t->px.data(), t->psp, &tw, &th, &tpx);
     // the texel space the GE declares can be larger than the game image (non power of two sizes):
@@ -8002,6 +8005,7 @@ static void disc_verify(uint64_t pos, const uint8_t* dst, uint32_t n) {
 #include "disc/reload.h"
 #include "disc/renders.h"
 #include "disc/text_names.h"
+#include "disc/menu_icons.h"
 
 // settings overlay (ui/overlay.h): a texture of a game pak (found by its file name) as RGBA, and text with the app's fonts.
 // Entry numbers come from the menu editor (counted from 1): entry - 1 is tried first, then the number itself and the next one,
