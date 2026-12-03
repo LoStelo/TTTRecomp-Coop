@@ -1693,7 +1693,7 @@ static void pc_tick(Ctx& c, uint32_t cb) {   // 0x08919EB4(combatant), per fight
     if (!dm || psp_l32(dm + 0x7A0) != pc_on[slot].cma || !(psp_l32(dm + 0x7E8) & 1)) { pc_on[slot] = PreCam(); return; }
     if (psp_l32(cb + 0x984) != pc_on[slot].act) { mpm_call(c, 0x089AA53Cu, 0); pc_on[slot] = PreCam(); }
 }
-// transformation kits (TTT_TF_KITS): <colour>/1_p/transform/form{N}_in.tanm, form{N}.tanm (loop), form{N}_aura.pak, form{N}.cma for transformation N
+// transformation kits: <colour>/1_p/transform/form{N}_in.tanm, form{N}.tanm (loop), form{N}_aura.pak, form{N}.cma for transformation N
 // (1..4) of the parameters, each optional: a missing file keeps the original (375/376, the effect byte's aura set, event camera 036); 377 stays
 std::string psp_char_sub(uint32_t pak, const std::string& sub, const std::string& name, std::string* where);
 static const char* const TK_EL[4] = {"_in.tanm", ".tanm", "_aura.pak", ".cma"};
@@ -1701,12 +1701,7 @@ struct TkFighter { uint32_t pak = 0, file[4] = {0, 0, 0, 0}; int form = -1; bool
 static TkFighter tk_f[8];
 struct TkSet { uint32_t mgr = 0, S = 0; bool on = false; };
 static std::map<uint32_t, TkSet> tk_sets;   // aura pak -> its emitter set, parsed again for every transformation manager
-static bool tk_on() {
-    static int v = 1, n = 0;
-    if ((n++ & 63) == 0) { const char* e = getenv("TTT_TF_KITS"); v = !e || !*e || atoi(e) != 0; }
-    uint32_t md = psp_l32(0x08B48A28u);
-    return v || (md >= 11 && md <= 13);   // network battles: always on (the kits travel with the character mods every player shares)
-}
+static bool tk_on() { return true; }   // a character with a kit always uses it
 static uint32_t tk_fighter(uint32_t slot) {
     uint32_t t = psp_l32(0x08A7DBC8u);
     if (!t || t >= 0x10000000u) return 0;

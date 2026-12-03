@@ -27,7 +27,7 @@ static std::string ol_q, ol_ptitle;
 static unsigned ol_q_due = 0;
 static std::vector<std::pair<std::string, std::function<void()>>> ol_pitems;
 
-static bool ov_lib_page() { return ov_tab == 4 && ov_sub == 1; }
+static bool ov_lib_page() { return ov_tab == OV_TAB_MODS && ov_sub == 1; }
 
 struct OlName { const char* en; const char* es; };
 static const OlName OL_CAT[14] = {{"All", "Todas"}, {"Ranked OK", "Clasificatorios"}, {"Textures", "Texturas"}, {"Audio", "Audio"}, {"Characters", "Personajes"}, {"Roster", "Roster"},

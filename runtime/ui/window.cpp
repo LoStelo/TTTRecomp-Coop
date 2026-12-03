@@ -1053,7 +1053,7 @@ static void leer_teclado() {
     f5_antes = f5;
     static bool f2_antes = false;
     bool f2 = (GetAsyncKeyState(VK_F2) & 0x8000) != 0;
-    if (dbg_keys && f2 && !f2_antes) { if (GetAsyncKeyState(VK_CONTROL) & 0x8000) { pos_pedida = true; printf("busqueda de posicion pedida\n"); fflush(stdout); } else if (!ov_open && !psp_net_live()) ov_pend = [] { ov_tab_set(5); }; }
+    if (dbg_keys && f2 && !f2_antes) { if (GetAsyncKeyState(VK_CONTROL) & 0x8000) { pos_pedida = true; printf("busqueda de posicion pedida\n"); fflush(stdout); } else if (!ov_open && !psp_net_live()) ov_pend = [] { ov_tab_set(OV_TAB_DEV); }; }
     f2_antes = f2;
     static bool f4_antes = false;
     bool f4 = (GetAsyncKeyState(VK_F4) & 0x8000) != 0;

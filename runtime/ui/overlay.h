@@ -46,11 +46,12 @@ struct OvRow {
     int action = -1;   // RK_BIND: input action
 };
 struct OvTabName { const char* en; const char* es; };
-static const OvTabName OV_TABS[] = {{"System", "Sistema"}, {"Graphics", "Gráficos"}, {"Sound", "Sonido"}, {"Controls", "Controles"}, {"Mods", "Mods"}, {"Developer", "Desarrollo"}};
-static const OvTabName OV_SUBS[] = {{"Display", "Pantalla"}, {"Effects", "Efectos"}, {"Characters", "Personajes"}, {"Battle", "Combate"}, {"Renders", "Renders"}, {"Performance", "Rendimiento"}};
+static const OvTabName OV_TABS[] = {{"System", "Sistema"}, {"Graphics", "Gráficos"}, {"Game", "Juego"}, {"Sound", "Sonido"}, {"Controls", "Controles"}, {"Mods", "Mods"}, {"Developer", "Desarrollo"}};
+static const OvTabName OV_SUBS[] = {{"Display", "Pantalla"}, {"Effects", "Efectos"}, {"Characters", "Personajes"}, {"Renders", "Renders"}, {"Performance", "Rendimiento"}};
+static const OvTabName OV_GSUBS[] = {{"Gameplay", "Jugabilidad"}, {"HUD", "HUD"}, {"Menus", "Menús"}};
 static const OvTabName OV_MSUBS[] = {{"Installed", "Instalados"}, {"Library", "Biblioteca"}};
 static const OvTabName OV_CSUBS[] = {{"Battle", "Combate"}, {"Specials", "Especiales"}, {"Menus", "Menús"}, {"Story", "Historia"}, {"Rumble", "Vibración"}};
-enum { OV_NTABS = 6, OV_TAB_GFX = 1, OV_TAB_CTL = 3 };
+enum { OV_NTABS = 7, OV_TAB_GFX = 1, OV_TAB_GAME = 2, OV_TAB_SND = 3, OV_TAB_CTL = 4, OV_TAB_MODS = 5, OV_TAB_DEV = 6 };
 static int ov_subs_t[OV_NTABS];
 
 static bool ov_open = false, ov_net = false, ov_hold = false;
@@ -255,9 +256,9 @@ static void ov_txt(int style, float size, const std::string& s, float x, float y
 static const int OV_PX = 40, OV_PY = 8, OV_PW = 400, OV_PH = 256, OV_TY = OV_PY + 26, OV_TH = 13, OV_SY = OV_PY + 43, OV_SH = 12, OV_RH = 15, OV_RS = 17, OV_HS = 13;
 static const int OV_BX = OV_PX + OV_PW - 128, OV_BY = OV_PY + OV_PH - 21, OV_BW = 116, OV_BH = 15, OV_DY = OV_BY - 27, OV_DH = 24, OV_SIDE = 26;
 static const float OV_TS = 0.62f, OV_DS = 0.55f;   // text size of rows and tabs, of the description (1 = the font's game size)
-static void ov_tab_rect(int i, float* x, float* w) { float tw = (OV_PW - 2 * OV_SIDE - 4 * 2) / (float)OV_NTABS; *x = OV_PX + OV_SIDE + i * (tw + 2); *w = tw; }
-static int ov_nsubs() { return ov_tab == OV_TAB_GFX ? 6 : ov_tab == OV_TAB_CTL ? 5 : ov_tab == 4 ? 2 : 0; }
-static const OvTabName& ov_subname(int i) { return ov_tab == OV_TAB_GFX ? OV_SUBS[i] : ov_tab == 4 ? OV_MSUBS[i] : OV_CSUBS[i]; }
+static void ov_tab_rect(int i, float* x, float* w) { float tw = (OV_PW - 2 * OV_SIDE - (OV_NTABS - 1) * 2) / (float)OV_NTABS; *x = OV_PX + OV_SIDE + i * (tw + 2); *w = tw; }
+static int ov_nsubs() { return ov_tab == OV_TAB_GFX ? 5 : ov_tab == OV_TAB_GAME ? 3 : ov_tab == OV_TAB_CTL ? 5 : ov_tab == OV_TAB_MODS ? 2 : 0; }
+static const OvTabName& ov_subname(int i) { return ov_tab == OV_TAB_GFX ? OV_SUBS[i] : ov_tab == OV_TAB_GAME ? OV_GSUBS[i] : ov_tab == OV_TAB_MODS ? OV_MSUBS[i] : OV_CSUBS[i]; }
 static void ov_sub_rect(int i, float* x, float* w) { float tw = (OV_PW - 2 * OV_SIDE) / (float)std::max(1, ov_nsubs()); *x = OV_PX + OV_SIDE + i * tw; *w = tw; }
 static int ov_list_top() { return ov_nsubs() ? OV_SY + OV_SH + 6 : OV_TY + OV_TH + 6; }
 static bool ov_mods_page();
@@ -440,7 +441,7 @@ static int ov_mmove = -1, ov_mdrag = -1, ov_msel = 0, ov_opts = -1, ov_opt = 0, 
 static std::string ov_note;
 static unsigned ov_note_t = 0;
 static void ov_notice(const std::string& t) { ov_note = t; ov_note_t = GetTickCount() + 5000; }
-static bool ov_mods_page() { return ov_tab == 4 && ov_sub == 0; }
+static bool ov_mods_page() { return ov_tab == OV_TAB_MODS && ov_sub == 0; }
 static int ov_rh() { return ov_mods_page() ? 10 : OV_RH; }
 static int ov_rs() { return ov_mods_page() ? 11 : OV_RS; }
 static const int OV_MLW = 196, OV_MDX = OV_PX + 10 + OV_MLW + 10, OV_MDW = OV_PX + OV_PW - 12 - OV_MDX;   // list width, details column
@@ -602,6 +603,41 @@ static void ov_tool(int act, void (*f)()) {   // the modding tools keep their ow
     if (restart_requested) { ov_open = false; ov_confirm = 0; ov_hold = true; }
 }
 
+// Game tab: rules and styles of play, HUD and menus (not graphics)
+static void ov_game_page(std::vector<OvRow>& r, GwValues& g) {
+    auto lv = [](std::initializer_list<std::pair<const char*, const char*>> l) { return ov_names(l); };
+    auto OFF = []() { return ov_onoff(); };
+    if (ov_sub == 0) {
+        r.push_back(ov_head("Battle", "Combate"));
+        r.push_back(ov_gw("Mid-air floating", "Flotar en el aire", &g.floating, OFF()));
+        r.push_back(ov_gw("Transform wait", "Espera de transformación", &g.trwait, lv({{"Off", "No"}, {"Until loaded", "Hasta cargar"}, {"Loaded + 1 s", "Cargado + 1 s"}, {"Loaded + 2 s", "Cargado + 2 s"}, {"Loaded + 3 s", "Cargado + 3 s"}})));
+        r.push_back(ov_gw("Quick blast recovery (fix)", "Recuperación rápida de ráfaga (fix)", &g.blastend, OFF()));
+        r.push_back(ov_gw("Aerial clash", "Choque aéreo", &g.aclash, OFF()));
+        r.push_back(ov_exp(ov_gw("Two-phase charge (SZ)", "Carga en dos fases (SZ)", &g.chg2, OFF())));
+        r.push_back(ov_head("Camera", "Cámara"));
+        r.push_back(ov_gw("BT3 camera", "Cámara BT3", &g.bt3cam, OFF()));
+        r.push_back(ov_gw("Original close-cam silhouette", "Silueta original en cámara cercana", &g.camsil, OFF()));
+    } else if (ov_sub == 1) {
+        std::vector<std::string> bars;
+        static const char* BAR_ES[4] = {"Original", "Original (completa)", "BT3", "Sparking Zero"};
+        for (int i = 0; i < gw_bars_n; i++) bars.push_back(ov_es() ? BAR_ES[gw_bars_v[i]] : (gw_bars_v[i] == 1 ? "Original (Full)" : BAR_ES[gw_bars_v[i]]));
+        r.push_back(ov_head("Battle interface", "Interfaz de combate"));
+        r.push_back(ov_gw("Battle HUD", "HUD de combate", &g.hud, OFF()));
+        r.push_back(ov_val("Life bars", "Barras de vida", [] { return gw_bars_sel(); }, [](int v) { if (v >= 0 && v < gw_bars_n) gw_v.bars = gw_bars_v[v]; gw_save(); }, bars));
+        r.push_back(ov_gw("Life bar names", "Nombres en las barras", &g.names, OFF()));
+        r.push_back(ov_gw("Bars behind fighters", "Barras detrás de los luchadores", &g.barsback, OFF()));
+        r.push_back(ov_gw("Technique list (SZ)", "Lista de técnicas (SZ)", &g.charge, OFF()));
+        r.push_back(ov_gw("Transformation wheel (SZ)", "Rueda de transformación (SZ)", &g.trwheel, OFF()));
+    } else {
+        r.push_back(ov_head("Select screens", "Pantallas de selección"));
+        r.push_back(ov_gw("Character select style", "Estilo de la selección de personajes", &g.selstyle, lv({{"Original", "Original"}, {"BT3", "BT3"}, {"Sparking", "Sparking"}})));
+        r.push_back(ov_gw("3D model in select", "Modelo 3D en la selección", &g.sel3d, OFF(), true));
+        if (g.sel3d) r.push_back(ov_gw("3D view entrance", "Entrada en la vista 3D", &g.selentry, lv({{"Fall", "Caída"}, {"Teleport", "Teletransporte"}})));
+        r.push_back(ov_gw("3D map in select", "Mapa 3D en la selección", &g.map3d, OFF()));
+        r.push_back(ov_gw("Names as text", "Nombres como texto", &g.textn, OFF()));
+    }
+}
+
 static std::vector<OvRow> ov_page() {
     ov_gw_ready();
     std::vector<OvRow> r;
@@ -614,7 +650,7 @@ static std::vector<OvRow> ov_page() {
         r.push_back(ov_gw("Discord", "Discord", &g.discord, OFF()));
         r.push_back(ov_gw("Skip intro credits", "Saltar créditos iniciales", &g.skipcr, OFF()));
         r.push_back(ov_act("Quit game", "Cerrar el juego", "", [] { ov_quit(); }));
-    } else if (ov_tab == 2) {
+    } else if (ov_tab == OV_TAB_SND) {
         r.push_back(ov_val("Sound", "Sonido", [] { return snd_3d < 0 ? 0 : snd_3d > 2 ? 2 : snd_3d; }, [](int v) { snd_3d = v; settings_save(); },
                            lv({{"Original stereo", "Estéreo original"}, {"3D stereo", "Estéreo 3D"}, {"Wide 3D stereo", "Estéreo 3D amplio"}})));
         r.push_back(ov_gw("Underwater sound", "Sonido bajo el agua", &g.sndw, OFF()));
@@ -640,19 +676,21 @@ static std::vector<OvRow> ov_page() {
             printf("ajustes: controles predeterminados (seccion %d, %s)\n", tab, pad ? "mando" : "teclado");
             ov_cfg_done(-1, pad);
         }));
-    } else if (ov_tab == 4 && ov_sub == 0) {
+    } else if (ov_tab == OV_TAB_MODS && ov_sub == 0) {
         ov_mods_load();
         if (ov_mods.empty()) r.push_back(ov_head("No mods installed", "No hay mods instalados"));
         for (size_t k = 0; k < ov_mods.size(); k++) { OvRow m; m.kind = RK_MOD; m.action = (int)k; m.on = !ov_net; r.push_back(m); }
         r.push_back(ov_act("+ Install .mkpak...", "+ Instalar .mkpak...", "", [] { ov_mod_pick(); }, !ov_net));
-    } else if (ov_tab == 4) {
-    } else if (ov_tab == 5) {
+    } else if (ov_tab == OV_TAB_MODS) {
+    } else if (ov_tab == OV_TAB_DEV) {
         r.push_back(ov_head("Mod tools", "Herramientas de modding"));
         r.push_back(ov_act("Create mod...", "Crear mod...", "", [] { ov_tool(3, createmod_window); }, !ov_net));
         r.push_back(ov_destr(ov_act("Characters and maps...", "Personajes y mapas...", "", [] { ov_tool(4, characters_window); }, !ov_net)));
         r.push_back(ov_act("Render editor...", "Editor de renders...", "", [] { ov_tool(5, render_editor); }, !ov_net));
         r.push_back(ov_act("Map renders...", "Renders de mapas...", "", [] { ov_tool(8, map_chooser); }, !ov_net));
         r.push_back(ov_act("Rebuild file index", "Rehacer índice de archivos", ov_s("Rebuild", "Rehacer"), [] { psp_disc_index_drop(); ov_restart(); }, !ov_net));
+    } else if (ov_tab == OV_TAB_GAME) {
+        ov_game_page(r, g);
     } else if (ov_sub == 0) {
         std::vector<std::string> sizes;
         for (int i = 0; i < 8; i++) { std::string t = GW_SIZE_C[i]; size_t x = t.find('x'); sizes.push_back(t.substr(0, x) + " x " + t.substr(x + 1)); }
@@ -714,27 +752,6 @@ static std::vector<OvRow> ov_page() {
         r.push_back(ov_gw("Lip sync", "Sincronía labial", &g.lip, OFF()));
         r.push_back(ov_gw("Blinking", "Parpadeo", &g.blink, OFF()));
     } else if (ov_sub == 3) {
-        std::vector<std::string> bars;
-        static const char* BAR_ES[4] = {"Original", "Original (completa)", "BT3", "Sparking Zero"};
-        for (int i = 0; i < gw_bars_n; i++) bars.push_back(ov_es() ? BAR_ES[gw_bars_v[i]] : (gw_bars_v[i] == 1 ? "Original (Full)" : BAR_ES[gw_bars_v[i]]));
-        r.push_back(ov_head("HUD", "HUD"));
-        r.push_back(ov_gw("Battle HUD", "HUD de combate", &g.hud, OFF()));
-        r.push_back(ov_val("Life bars", "Barras de vida", [] { return gw_bars_sel(); }, [](int v) { if (v >= 0 && v < gw_bars_n) gw_v.bars = gw_bars_v[v]; gw_save(); }, bars));
-        r.push_back(ov_gw("Life bar names", "Nombres en las barras", &g.names, OFF()));
-        r.push_back(ov_gw("Bars behind fighters", "Barras detrás de los luchadores", &g.barsback, OFF()));
-        r.push_back(ov_gw("Technique list (SZ)", "Lista de técnicas (SZ)", &g.charge, OFF()));
-        r.push_back(ov_gw("Transformation wheel (SZ)", "Rueda de transformación (SZ)", &g.trwheel, OFF()));
-        r.push_back(ov_head("Camera", "Cámara"));
-        r.push_back(ov_exp(ov_gw("BT3 camera", "Cámara BT3", &g.bt3cam, OFF())));
-        r.push_back(ov_gw("Original close-cam silhouette", "Silueta original en cámara cercana", &g.camsil, OFF()));
-        r.push_back(ov_head("Gameplay", "Jugabilidad"));
-        r.push_back(ov_gw("Mid-air floating", "Flotar en el aire", &g.floating, OFF()));
-        r.push_back(ov_gw("Transform wait", "Espera de transformación", &g.trwait, lv({{"Off", "No"}, {"Until loaded", "Hasta cargar"}, {"Loaded + 1 s", "Cargado + 1 s"}, {"Loaded + 2 s", "Cargado + 2 s"}, {"Loaded + 3 s", "Cargado + 3 s"}})));
-        r.push_back(ov_gw("Quick blast recovery (fix)", "Recuperación rápida de ráfaga (fix)", &g.blastend, OFF()));
-        r.push_back(ov_gw("Aerial clash", "Choque aéreo", &g.aclash, OFF()));
-        r.push_back(ov_gw("Transformation kits", "Kits de transformación", &g.tfkit, OFF()));
-        r.push_back(ov_exp(ov_gw("Two-phase charge (SZ)", "Carga en dos fases (SZ)", &g.chg2, OFF())));
-    } else if (ov_sub == 4) {
         const char* q0 = ov_s("Regenerate", "Regenerar"), *q1 = ov_s("Queued", "En cola");
         r.push_back(ov_head("Generated renders", "Renders generados"));
         r.push_back(ov_gw("Renders from 3D", "Renders desde el 3D", &g.genr, OFF()));
@@ -742,12 +759,6 @@ static std::vector<OvRow> ov_page() {
         r.push_back(ov_act("Character renders", "Renders de personajes", ov_queued[0] ? q1 : q0, [] { char nb[16]; snprintf(nb, sizeof(nb), "%d", gw_env("TTT_GEN_RENDERS_GO", 0) + 1); _putenv_s("TTT_GEN_RENDERS_GO", nb); ov_queued[0] = true; }, g.genr != 0));
         r.push_back(ov_gw("Map renders from 3D", "Renders de mapas desde el 3D", &g.genm, OFF()));
         r.push_back(ov_act("Map renders", "Renders de mapas", ov_queued[1] ? q1 : q0, [] { char nb[16]; snprintf(nb, sizeof(nb), "%d", gw_env("TTT_GEN_MAP_RENDERS_GO", 0) + 1); _putenv_s("TTT_GEN_MAP_RENDERS_GO", nb); ov_queued[1] = true; }, g.genm != 0));
-        r.push_back(ov_head("Select screens", "Pantallas de selección"));
-        r.push_back(ov_gw("Character select style", "Estilo de la selección de personajes", &g.selstyle, lv({{"Original", "Original"}, {"BT3", "BT3"}, {"Sparking", "Sparking"}})));
-        r.push_back(ov_gw("3D model in select", "Modelo 3D en la selección", &g.sel3d, OFF(), true));
-        if (g.sel3d) r.push_back(ov_gw("3D view entrance", "Entrada en la vista 3D", &g.selentry, lv({{"Fall", "Caída"}, {"Teleport", "Teletransporte"}})));
-        r.push_back(ov_gw("3D map in select", "Mapa 3D en la selección", &g.map3d, OFF()));
-        r.push_back(ov_gw("Names as text", "Nombres como texto", &g.textn, OFF()));
     } else {
         r.push_back(ov_head("Performance", "Rendimiento"));
         r.push_back(ov_gw("GPU rendering", "Dibujo por GPU", &g.gpu, OFF(), true));
@@ -817,7 +828,6 @@ static const OvDesc OV_DESC[] = {
     {"Afterimage trail", "Animations can leave translucent copies of the fighter while moving.", "Las animaciones pueden dejar copias translúcidas del luchador al moverse."},
     {"Metallic body", "Animations can give the fighter a shiny metallic look.", "Las animaciones pueden dar al luchador un aspecto metálico brillante."},
     {"Aerial clash", "Two fighters in Sparking mode colliding in a dash start BT3's aerial clash.", "Dos luchadores en modo Sparking que chocan en acometida inician el choque aéreo de BT3."},
-    {"Transformation kits", "Mod characters can bring their own animation, aura and camera for each transformation.", "Los personajes de mods pueden traer animación, aura y cámara propias en cada transformación."},
     {"Quick blast recovery (fix)", "Recover quickly after a blast attack. Fixes an error of the original game.", "Recuperarse rápido tras un ataque blast. Corrige un error del juego original."},
     {"Two-phase charge (SZ)", "Ki charge in two phases with its own effects, based on Sparking Zero.", "Carga de ki en dos fases con sus propios efectos, basada en Sparking Zero."},
     {"Renders from 3D", "Creates the character pictures of the menus from their 3D models.", "Crea las imágenes de los personajes en los menús a partir de sus modelos 3D."},
@@ -1002,7 +1012,7 @@ static void ov_begin(bool net) {
         auto rows = ov_page();
         ov_row = std::max(0, std::min(ov_mem_row, (int)rows.size())); ov_scroll = ov_mem_scroll;
     } else ov_tab_set(0);
-    if (ov_pend) { auto f = ov_pend; ov_pend = nullptr; ov_tab_set(4); ov_sub_set(0); ov_mods_load(); f(); }
+    if (ov_pend) { auto f = ov_pend; ov_pend = nullptr; ov_tab_set(OV_TAB_MODS); ov_sub_set(0); ov_mods_load(); f(); }
     ov_prev = ov_buttons(); ov_dev = ov_im_prev = input_mode; ov_pad_prev = true; ov_kprev = 15; ov_rs_prev = 2; ov_combo_prev = true; ov_f1_prev = true; ov_lb_prev = ov_rb_prev = true; ov_t0 = GetTickCount(); ov_hover = -2;
     InterlockedExchange(&wheel_acc, 0);
     printf("ajustes: menu abierto%s\n", net ? " (sesion de red: el juego sigue)" : ", juego congelado");
@@ -1535,7 +1545,7 @@ static void ov_mask_local() { for (int k = 0; k < 4; k++) { loc_b[k] = 0; loc_x[
 
 static void ov_drop(const std::string& f) {
     if (f.size() <= 6 || _stricmp(f.c_str() + f.size() - 6, ".mkpak")) return;
-    if (ov_open && !ov_net) { ov_mods_load(); ov_tab_set(4); ov_sub_set(0); ov_mod_install(f); }
+    if (ov_open && !ov_net) { ov_mods_load(); ov_tab_set(OV_TAB_MODS); ov_sub_set(0); ov_mod_install(f); }
     else if (!ov_open) psp_link_queue(f.c_str());
 }
 static void pintar_gl();

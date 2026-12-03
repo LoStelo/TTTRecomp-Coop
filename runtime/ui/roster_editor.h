@@ -52,7 +52,6 @@ static const wchar_t* const RE_TK_N[4] = {L"in", L"loop", L"aura", L"CMAN"}, *co
 static bool re_tk_open = false;   // the kits section (last on the General page), collapsed by default
 static int re_gscroll = 0, re_gmax = 0;
 static const int RE_GBOTTOM = 676;   // General page scroll (px), needed while the kits section is open
-static bool re_tk_on() { const char* e = getenv("TTT_TF_KITS"); return !e || !*e || atoi(e) != 0; }
 static bool re_tk_any(const ReChar& o) { for (int j = 0; j < RE_COLS; j++) for (int k = 0; k < 4; k++) for (int e = 0; e < 4; e++) if (!o.tk[j][k][e].empty()) return true; return false; }
 static std::wstring RE_DMG_N(int j) { return L"Color " + std::to_wstring(j + 1) + L" damaged"; }
 static std::wstring RE_TEX1_N(int j) { return L"Color " + std::to_wstring(j + 1) + L" damaged textures"; }
@@ -853,7 +852,7 @@ static void re_panel() {
         for (int k = 0; k < 2; k++) re_show(IDR_F6 + k, chg);
     }
     {   // transformation kits of the colour (one button per element): gray none, orange added now, violet already in the mod
-        bool tk = (nw || orig) && re_tk_on();
+        bool tk = (nw || orig);
         ReChar* fc = tk ? re_fchar(s) : nullptr;
         bool any = false, allmod = true;
         for (int k = 0; k < 4; k++) {
@@ -1209,7 +1208,7 @@ static void re_general_layout(int s, bool nw, bool orig, bool base, bool chg) {
     for (int k = 0; k < n; k++) file(IDR_LANG0 + k, L"Voices " + mw_w(re_pk_codes[k]));
     if (chg) { file(IDR_F6, L"Charge aura (P2)"); file(IDR_F7, L"Charge anims (P1)"); }
     place(IDR_PCM, 1188, y + 3, 76, 26); row(L"Pre CMAN", 32, -1, -1);
-    if (re_tk_on()) {   // own section at the end: a header that opens it, then one transformation per row (in, loop, aura, camera)
+    {   // own section at the end: a header that opens it, then one transformation per row (in, loop, aura, camera)
         y += 10;
         place(IDR_TKH, 884, y, 380, 34);
         { ReRow c; c.y = y; c.h = 34; c.cap = true; re_grows.push_back(c); y += 34; }
