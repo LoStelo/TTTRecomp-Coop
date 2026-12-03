@@ -72,14 +72,15 @@ static bool hud_has(uint32_t pak, uint32_t code) {
 }
 // battle_ui pieces with a layout copy per HUD mode (asset patch hud_bt3): BT3 bars, 2 views, 4 views
 static void hud_redirect(Ctx& c) {
-    static const uint32_t RA[6] = {0x089DB198u, 0x089D8484u, 0x089E9F9Cu, 0x089EAB30u, 0x089F1ED0u, 0x089D6844u};
-    static const uint32_t CODE[6] = {14, 146, 40, 140, 129, 90};
-    static const uint32_t BT3[6] = {281, 282, 295, 0, 0, 294};
-    static const uint32_t V2[6] = {281, 285, 283, 284, 286, 287};
-    static const uint32_t V4[6] = {281, 291, 289, 290, 292, 293};
+    // the originals (mode Original) stay untouched: every other mode loads its own copy (target ring 131, defeated counter 153 too)
+    static const uint32_t RA[8] = {0x089DB198u, 0x089D8484u, 0x089E9F9Cu, 0x089EAB30u, 0x089F1ED0u, 0x089D6844u, 0x089F3064u, 0x089F3E28u};
+    static const uint32_t CODE[8] = {14, 146, 40, 140, 129, 90, 131, 153};
+    static const uint32_t BT3[8] = {281, 282, 295, 300, 0, 294, 301, 302};
+    static const uint32_t V2[8] = {281, 285, 283, 284, 286, 287, 301, 302};
+    static const uint32_t V4[8] = {281, 291, 289, 290, 292, 293, 301, 302};
     int i = 0;
-    while (i < 6 && (c.r[31] != RA[i] || c.r[6] != CODE[i])) i++;
-    if (i == 6 || !hud_bt3_want()) return;
+    while (i < 8 && (c.r[31] != RA[i] || c.r[6] != CODE[i])) i++;
+    if (i == 8 || !hud_bt3_want()) return;
     int lay = hud_split_layout();
     uint32_t to = lay == 4 ? V4[i] : lay == 2 ? V2[i] : BT3[i];
     if (!to) return;
