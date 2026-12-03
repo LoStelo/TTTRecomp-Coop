@@ -2043,8 +2043,9 @@ static bool re_cname_export(const ReAdd& add, const std::string& folder, const s
     files++;
     return add(folder + "/color_name.txt", std::vector<uint8_t>(t.begin(), t.end()));
 }
+static bool mt_dropped(const std::string& src);
 static bool re_add_file(const ReAdd& add, const std::string& name, const std::string& src, int& files) {
-    if (re_dropped(src)) return true;
+    if (re_dropped(src) || mt_dropped(src)) return true;
     if (re_copy) { int r = re_copy(name, src); if (r) { files++; return r > 0; } }
     std::vector<uint8_t> d;
     if (!cm_read(src, d)) return false;

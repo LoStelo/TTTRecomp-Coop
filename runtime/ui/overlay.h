@@ -650,7 +650,6 @@ static std::vector<OvRow> ov_page() {
         r.push_back(ov_head("Mod tools", "Herramientas de modding"));
         r.push_back(ov_act("Create mod...", "Crear mod...", "", [] { ov_tool(3, createmod_window); }, !ov_net));
         r.push_back(ov_destr(ov_act("Characters and maps...", "Personajes y mapas...", "", [] { ov_tool(4, characters_window); }, !ov_net)));
-        r.push_back(ov_act("Material editor...", "Editor de materiales...", "", [] { ov_tool(6, tpal_window); }, !ov_net));
         r.push_back(ov_act("Render editor...", "Editor de renders...", "", [] { ov_tool(5, render_editor); }, !ov_net));
         r.push_back(ov_act("Map renders...", "Renders de mapas...", "", [] { ov_tool(8, map_chooser); }, !ov_net));
         r.push_back(ov_act("Rebuild file index", "Rehacer índice de archivos", ov_s("Rebuild", "Rehacer"), [] { psp_disc_index_drop(); ov_restart(); }, !ov_net));
@@ -846,7 +845,6 @@ static const OvDesc OV_DESC[] = {
     {"Mods", "Install, enable and order the mods, and open the library.", "Instala, activa y ordena los mods, y abre la biblioteca."},
     {"Create mod...", "Builds a mod with characters, maps and files, and installs it.", "Arma un mod con personajes, mapas y archivos, y lo instala."},
     {"Characters and maps...", "Destructive: edits the roster, character slots and maps directly in the game assets. It cannot be undone.", "Destructivo: edita el roster, los espacios de personajes y los mapas directamente en los assets del juego. No se puede deshacer."},
-    {"Material editor...", "Edits the colours and materials of the characters.", "Edita los colores y materiales de los personajes."},
     {"Render editor...", "Edits the character renders of the menus.", "Edita los renders de personajes de los menús."},
     {"Map renders...", "Edits the map images of the stage select.", "Edita las imágenes de los mapas en la selección de escenario."},
     {"Rebuild file index", "Scans the game files again and restarts. Use it after copying files into assets by hand.", "Vuelve a revisar los archivos del juego y reinicia. Úsalo tras copiar archivos a mano en assets."},

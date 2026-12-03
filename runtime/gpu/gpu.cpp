@@ -1777,6 +1777,21 @@ void psp_mattex_live(uint32_t sig, int mat, const uint32_t* px, int w, int h) {
     e->off = !px || w <= 0 || h <= 0; e->w = w; e->h = h; e->gen = ++mat_live_gen;
     if (e->off) e->px.clear(); else e->px.assign(px, px + (size_t)w * h);
 }
+// models without cel (TTT fighters in the mixed modes or with cel off): a material still takes its own texture (mNN.png or a live one)
+static bool mat_own(int mt) {
+    if (!psp_tex_matid || mt < 0) return false;
+    const uint8_t* p = psp_p((R[0xA0] & 0xFFFFFF) | ((R[0xA8] & 0xFF0000) << 8));
+    static const uint8_t* la = nullptr; static uint32_t lid = 0; static bool lany = false;
+    uint32_t id; memcpy(&id, p + 8, 4);
+    if (p != la || id != lid) { la = p; lid = id; lany = false; for (int m = 0; m < 64 && !lany; m++) lany = psp_tex_matid(p, m) != 0; }   // once per texture: does it have any
+    if (lany && psp_tex_matid(p, mt)) return true;
+    if (mat_live.empty() || !toon_last_hdr) return false;
+    static uint32_t lh = 0, ls = 0;
+    if (lh != toon_last_hdr) { lh = toon_last_hdr; ls = toon_sig_mem(lh); }
+    std::lock_guard<std::mutex> g(mat_live_mx);
+    for (auto& x : mat_live) if (x.sig == ls && x.mat == mt) return true;
+    return false;
+}
 
 
 static bool cp_on();
@@ -6105,11 +6120,13 @@ static void primitive_one(uint32_t arg) {
         cap_face_prim = false;
         if (pnl_on && !cap_zoom) { int mt = -1, fl = 0; cap_face_prim = tpart(&mt, &fl) >= 0 && fl == 6; }
         prim_mat = -1; prim_blink = false;
-        if (patch_char_textures.val && psp_tex_matid && toon_who && (!toon_only_nrm || fm.nrm)) { int mt = -1, fl = 0; if (tpart(&mt, &fl) >= 0 && mt >= 0) { prim_mat = mt; prim_blink = fl == 6 && (toon_eyes || blink_now(toon_who - 1)); } }
+        bool mixed = toon_only_nrm && toon_who && !fm.nrm, tp_only = false;   // no cel on this model: own material textures and ramps of a mod still apply
+        if (patch_char_textures.val && psp_tex_matid && toon_who) { int mt = -1, fl = 0; if (tpart(&mt, &fl) >= 0 && mt >= 0) { if (!mixed) { prim_mat = mt; prim_blink = fl == 6 && (toon_eyes || blink_now(toon_who - 1)); } else if (mat_own(mt)) prim_mat = mt; } }
+        if (mixed && !toon_none) { int mt = -1, fl = 0; tp_only = tpart(&mt, &fl) >= 0 && mt >= 0 && (toon_tpal(toon_last_hdr, mt) >> 16 & 0xFF); }
         pqk(2);
         nf_atm += (uint64_t)n;
         pqk(3);
-        if ((!fm.nrm || toon_who) && !(R[0x17] & 1) && (toon_all() || toon_force || (toon_only_nrm && !toon_none && toon_who && fm.nrm))) {
+        if ((!fm.nrm || toon_who) && !(R[0x17] & 1) && (toon_all() || toon_force || (toon_only_nrm && !toon_none && toon_who && fm.nrm) || tp_only)) {
             if (!nf_sun) {
                 float sx = -0.146f, sy = -0.862f, sz = 0.485f;
                 uint32_t b = psp_l32(0x08A7E278u);
@@ -6183,11 +6200,13 @@ static void primitive_one(uint32_t arg) {
     cap_face_prim = false;
     if ((cap_on || pnl_on) && fig_now) { int m = -1, f = 0; cap_face_prim = tpart(&m, &f) >= 0 && f == 6; }
     prim_mat = -1; prim_blink = false;
-    if (patch_char_textures.val && psp_tex_matid && toon_who && (!toon_only_nrm || fm.nrm) && d3 && fm.wt && texture) { int mt = -1, fl = 0; if (tpart(&mt, &fl) >= 0 && mt >= 0) { prim_mat = mt; prim_blink = fl == 6 && !cap_on && (toon_eyes || blink_now(toon_who - 1)); } }
+    bool mixed = toon_only_nrm && toon_who && !fm.nrm && d3 && fm.wt && texture, tp_only = false;   // no cel on this model: own material textures and ramps of a mod still apply
+    if (patch_char_textures.val && psp_tex_matid && toon_who && (!toon_only_nrm || fm.nrm || mixed) && d3 && fm.wt && texture) { int mt = -1, fl = 0; if (tpart(&mt, &fl) >= 0 && mt >= 0) { if (!mixed) { prim_mat = mt; prim_blink = fl == 6 && !cap_on && (toon_eyes || blink_now(toon_who - 1)); } else if (mat_own(mt)) prim_mat = mt; } }
+    if (mixed && !toon_none) { int mt = -1, fl = 0; tp_only = tpart(&mt, &fl) >= 0 && mt >= 0 && (toon_tpal(toon_last_hdr, mt) >> 16 & 0xFF); }
     pqk(2);
     if (d3 && !split_now && !cap_zoom && !rm_zoom && !pnl_on && fb().width >= 480) atm_note(n);
     pqk(3);
-    if (d3 && fm.wt && (!fm.nrm || toon_who) && texture && !(R[0x17] & 1) && glr_enabled() && fb().width >= 480 && (toon_all() || toon_force || (toon_only_nrm && !toon_none && toon_who && fm.nrm))) {   // BT3 models carry normals
+    if (d3 && fm.wt && (!fm.nrm || toon_who) && texture && !(R[0x17] & 1) && glr_enabled() && fb().width >= 480 && (toon_all() || toon_force || (toon_only_nrm && !toon_none && toon_who && fm.nrm) || tp_only)) {   // BT3 models carry normals
         float sx = -0.146f, sy = -0.862f, sz = 0.485f; int sun_src = 0;
         uint32_t b = psp_l32(0x08A7E278u);
         if (b && b < 0x10000000u) {
