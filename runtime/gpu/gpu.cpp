@@ -273,6 +273,7 @@ static void split_params(int p) {
 // at N times their size; read as textures they are declared just as large
 // and coordinates scale by themselves.
 static int scale_var = -1;
+static bool scale_auto = false;
 
 // TTT_SCALE: integer from 1 to 10, or "auto" to cover the monitor with supersampling.
 int psp_scale() {
@@ -287,6 +288,7 @@ int psp_scale() {
 #endif
         int nx = (mw + 479) / 480, ny = (mh + 271) / 272;
         n = nx > ny ? nx : ny;
+        scale_auto = true;
     } else if (e) n = atoi(e);
     if (n < 1) n = 1;
     if (n > 10) n = 10;
@@ -296,6 +298,17 @@ int psp_scale() {
     return n;
 }
 static int scale_int() { return psp_scale(); }
+// Auto with integrated graphics (Intel other than Arc, AMD APU): the monitor size alone asked x4 of a UHD 600; capped at x2
+int psp_scale_refine(const char* vendor, const char* renderer) {
+    int n = psp_scale();
+    if (!scale_auto || n <= 2 || !vendor || !renderer) return n;
+    bool igpu = (strstr(vendor, "Intel") && !strstr(renderer, "Arc")) || strstr(renderer, "Radeon(TM) Graphics") || (strstr(renderer, "Vega") && !strstr(renderer, "RX Vega"));
+    if (!igpu) return n;
+    scale_var = 2;
+    printf("resolucion interna: Auto con grafica integrada (%s), x2 (960 x 544) en vez de x%d\n", renderer, n);
+    fflush(stdout);
+    return scale_var;
+}
 
 static const uint32_t VRAM_ALTA = 0x10000000u;   // outside the 28-bit range the game can give the GE
 // the address may come through the uncached mirror (0x44000000) and must be normalized
