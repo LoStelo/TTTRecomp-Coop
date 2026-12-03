@@ -1122,15 +1122,8 @@ static std::shared_ptr<gr::Img> tw_compose(uint32_t id, int* nserved) {
         int s = tw_cell[i];
         if (s < 0) continue;
         std::shared_ptr<gr::Img> src;
-        int from = 0;
-        for (int qq : {q, 4, 2, 1}) if (qq && gr::have(s, 0, qq) && (src = gr::raw_img(qq, s, 0, gr::K_MID))) { from = qq; break; }
+        for (int qq : {q, 4, 2, 1}) if (qq && gr::have(s, 0, qq) && (src = gr::raw_img(qq, s, 0, gr::K_MID))) break;
         if (!src) src = tw_mid_orig(s);
-        static int clog = 0;
-        if (clog < 48) {   // diagnostic: where each cell's portrait comes from and how much of it is visible
-            clog++;
-            int vis = 0; if (src) for (uint32_t p : src->px) vis += (p >> 24) > 8;
-            printf("rueda: celda %d, personaje %d, %s %dx%d, pixeles visibles %d\n", i, s, !src ? "sin render" : from ? "render generado" : "render original", src ? src->w : 0, src ? src->h : 0, vis);
-        }
         if (!src || !src->w || !src->h) continue;
         int side = std::min(src->w, src->h);
         float fx = (src->w - side) * 0.5f, fy = (src->h - side) * 0.35f;

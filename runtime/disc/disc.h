@@ -3581,14 +3581,7 @@ static uint32_t tex_variant(const uint8_t* d) {
     if (psp_windows_on > 0) tex_window(id);
     int pg = tex_icon_page(tex_reg[id - 1]);
     if (pg >= 0) icons_bound(pg);
-    uint32_t twv = tw_variant(id);
-    if (twv) {   // diagnostic: every new variant the GPU asks for the wheel portraits
-        static uint32_t last[4] = {0, 0, 0, 0}, lid[4] = {0, 0, 0, 0}; static int lg = 0;
-        int k = 0; while (k < 3 && lid[k] && lid[k] != id) k++;
-        if ((lid[k] != id || last[k] != twv) && lg < 16) { lg++; printf("rueda: la GPU pide la textura %u con variante 0x%08X\n", id, twv); }
-        lid[k] = id; last[k] = twv;
-    }
-    return (pg >= 0 ? icons_epoch(pg) : 0) ^ rov_variant(id) ^ twv ^ rq_variant(id) ^ mq_variant(id) ^ tn_variant(id) ^ (patch_tex_idkey ? id * 0x9E3779B1u : 0);
+    return (pg >= 0 ? icons_epoch(pg) : 0) ^ rov_variant(id) ^ tw_variant(id) ^ rq_variant(id) ^ mq_variant(id) ^ tn_variant(id) ^ (patch_tex_idkey ? id * 0x9E3779B1u : 0);
 }
 
 extern uint32_t psp_tex_force;
@@ -3651,12 +3644,7 @@ static bool tex_png_buscar(const uint8_t* d, uint32_t dir, uint32_t cdir, int gw
     int tw = t->w, th = t->h;
     const uint32_t* tpx = t->px.data();
     { int sw = 0, sh = 0; const uint32_t* spx = nullptr; if (!psp_tex_force && rov_serve(id, &sw, &sh, &spx)) { tw = sw; th = sh; tpx = spx; } }   // generated render (same game size, any resolution)
-    bool twh = false;
-    { int sw = 0, sh = 0; const uint32_t* spx = nullptr; if (!psp_tex_force && tw_serve(id, &sw, &sh, &spx)) { tw = sw; th = sh; tpx = spx; twh = true; } }   // transformation wheel portraits
-    if (twh) {   // diagnostic: sizes of the wheel portrait texture on its way to the GPU
-        static int lg = 0;
-        if (lg < 12) { lg++; int v4 = 0; for (int y = 16; y < 240 && y < th; y++) for (int x = 784; x < 1008 && x < tw; x++) v4 += (tpx[(size_t)y * tw + x] >> 24) > 8; printf("rueda: textura servida %dx%d, GE %dx%d, juego %dx%d, ajuste %d, pixeles visibles en la columna 4 %d\n", tw, th, gw, gh, t->width0, t->height0, tex_fit, v4); }
-    }
+    { int sw = 0, sh = 0; const uint32_t* spx = nullptr; if (!psp_tex_force && tw_serve(id, &sw, &sh, &spx)) { tw = sw; th = sh; tpx = spx; } }   // transformation wheel portraits
     { int sw = 0, sh = 0; const uint32_t* spx = nullptr; if (!psp_tex_force && rq_serve(id, &sw, &sh, &spx)) { tw = sw; th = sh; tpx = spx; } }   // map select 3D: Random's mark
     { int sw = 0, sh = 0; const uint32_t* spx = nullptr; if (!psp_tex_force && mq_serve(id, &sw, &sh, &spx)) { tw = sw; th = sh; tpx = spx; } }   // generated map renders
     { int sw = 0, sh = 0; const uint32_t* spx = nullptr; if (!psp_tex_force && tn_serve(id, &sw, &sh, &spx)) { tw = sw; th = sh; tpx = spx; } }   // names as text
