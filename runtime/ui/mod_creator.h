@@ -601,6 +601,30 @@ static void cm_command(int id) {
 }
 
 static void cm_paint_rows(HDC dc, const std::vector<ReRow>& rows, const wchar_t* added);
+// transformation kits section header: separator, arrow, title and the colour's state (gray none, orange added now, violet in the mod)
+static void cm_tk_head(const DRAWITEMSTRUCT* d) {
+    HDC dc = d->hDC; RECT r = d->rcItem;
+    HBRUSH bg = CreateSolidBrush(THEME_BG); FillRect(dc, &r, bg); DeleteObject(bg);
+    HPEN line = CreatePen(PS_SOLID, 1, THEME_BORDER); HGDIOBJ op = SelectObject(dc, line);
+    MoveToEx(dc, r.left, r.top, nullptr); LineTo(dc, r.right, r.top);
+    SelectObject(dc, op); DeleteObject(line);
+    SetBkMode(dc, TRANSPARENT);
+    RECT a = {r.left, r.top + E(2), r.left + E(18), r.bottom};
+    rv_text(dc, re_tk_open ? L"\u25BE" : L"\u25B8", a, THEME_TEXT2, theme_f_bold, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+    RECT t = {r.left + E(18), r.top + E(2), r.right - E(120), r.bottom};
+    rv_text(dc, L"Transformation kits", t, THEME_TEXT, theme_f_bold);
+    ReChar* c = re_selected() >= 0 ? re_fchar(re_selected()) : nullptr;
+    int n = 0; bool mod = true;
+    for (int k = 0; c && k < 4; k++) for (int e = 0; e < 4; e++) { const std::string& v = c->tk[re_col][k][e]; if (v.empty()) continue; n++; mod = mod && re_is_mod(v); }
+    int st = !n ? 0 : mod ? 2 : 3;
+    static const COLORREF BG[4] = {RGB(42, 48, 59), RGB(29, 53, 80), RGB(58, 43, 85), RGB(74, 50, 21)}, FG[4] = {THEME_TEXT2, RGB(156, 198, 240), RGB(205, 184, 242), RGB(255, 207, 143)};
+    std::wstring s = !n ? L"None" : std::to_wstring(n) + (n == 1 ? L" file" : L" files");
+    HGDIOBJ of = SelectObject(dc, theme_f_normal); SIZE sz; GetTextExtentPoint32W(dc, s.c_str(), (int)s.size(), &sz); SelectObject(dc, of);
+    int w = sz.cx + E(16), x = r.right - w - E(4), y = (r.top + r.bottom) / 2 - E(10) + E(1);
+    rv_round(dc, x, y, w, E(20), E(10), BG[st]);
+    RECT b = {x, y, x + w, y + E(20)};
+    rv_text(dc, s, b, FG[st], theme_f_normal, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+}
 // Select screen right column: header (render, name, kind) and the General rows laid out by re_general_layout
 static void cm_paint_general(HDC dc, int s, bool nw, bool orig) {
     SetBkMode(dc, TRANSPARENT);
@@ -624,6 +648,7 @@ static void cm_paint_rows(HDC dc, const std::vector<ReRow>& rows, const wchar_t*
     HPEN sep = CreatePen(PS_SOLID, 1, RGB(42, 48, 59));
     HGDIOBJ op = SelectObject(dc, sep);
     for (auto& r : rows) {
+        if (r.y < 142 || r.y + r.h > RE_GBOTTOM + 2) continue;   // General page rows scrolled out
         if (r.cap) { RECT c = {E(884), E(r.y + 8), E(1264), E(r.y + r.h)}; rv_text(dc, r.label, c, THEME_TEXT2, theme_f_normal); continue; }
         if (!r.label.empty()) { RECT c = {E(884), E(r.y), E(1060), E(r.y + r.h)}; rv_text(dc, r.label, c, THEME_TEXT, theme_f_normal); }
         MoveToEx(dc, E(884), E(r.y + r.h) - 1, nullptr); LineTo(dc, E(1264), E(r.y + r.h) - 1);
@@ -675,8 +700,12 @@ static LRESULT CALLBACK cm_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
         if (cm && (HIWORD(w) == BN_CLICKED || id < IDC_NAME || id > IDC_DESC)) cm_command(id);
         return 0;
     }
-    if (m == WM_DRAWITEM) { if (!rv_draw((DRAWITEMSTRUCT*)l)) theme_button((DRAWITEMSTRUCT*)l); return TRUE; }
-    if (m == WM_CONTEXTMENU) { int id = GetDlgCtrlID((HWND)w); if (id == IDR_F0) re_file_clear(re_col); if (id == IDR_F4) re_file_clear(RF_SFX); if (id == IDR_F5) re_file_clear(RF_VOICES); if (id == IDR_F6) re_file_clear(RF_AURA); if (id == IDR_F7) re_file_clear(RF_CHG1); if (id == IDR_D0) re_dmg_clear(re_col); if (id >= IDR_LANG0 && id <= IDR_LANG3) re_lang_clear(id - IDR_LANG0); if (id == IDS_MAP || id == IDS_SFX) se_file_clear(id == IDS_SFX); return 0; }
+    if (m == WM_DRAWITEM) { if (((DRAWITEMSTRUCT*)l)->CtlID == IDR_TKH) cm_tk_head((DRAWITEMSTRUCT*)l); else if (!rv_draw((DRAWITEMSTRUCT*)l)) theme_button((DRAWITEMSTRUCT*)l); return TRUE; }
+    if (m == WM_MOUSEWHEEL && re_page == 0 && re_gmax > 0) {   // General page rows scroll while the kits section makes them taller than the window
+        POINT p = {GET_X_LPARAM(l), GET_Y_LPARAM(l)}; ScreenToClient(h, &p);
+        if (p.x >= E(868)) { re_gscroll_by(-GET_WHEEL_DELTA_WPARAM(w) * 64 / WHEEL_DELTA); return 0; }
+    }
+    if (m == WM_CONTEXTMENU) { int id = GetDlgCtrlID((HWND)w); if (id == IDR_F0) re_file_clear(re_col); if (id == IDR_F4) re_file_clear(RF_SFX); if (id == IDR_F5) re_file_clear(RF_VOICES); if (id == IDR_F6) re_file_clear(RF_AURA); if (id == IDR_F7) re_file_clear(RF_CHG1); if (id == IDR_D0) re_dmg_clear(re_col); if (id >= IDR_LANG0 && id <= IDR_LANG3) re_lang_clear(id - IDR_LANG0); if (id >= IDR_TK0 && id < IDR_TK_END) re_tk_clear(id); if (id == IDS_MAP || id == IDS_SFX) se_file_clear(id == IDS_SFX); return 0; }
     if (m == WM_CTLCOLORSTATIC) {
         int id = GetDlgCtrlID((HWND)l);
         if (id == IDC_SUB || id == IDC_NOTICE || id == IDC_HINT || id == IDR_SUB || id == IDR_INFO || id == IDR_PINFO || id == IDR_SUM || id == IDR_FORMS_L || id == IDR_LHELP || id == IDR_FTN0 || id == IDR_FTN1 || (id >= IDR_LN0 && id < IDR_LN0 + 9) || id == IDS_SUB || id == IDS_INFO || id == IDS_SUM || id == IDS_IMG_L || id == IDS_F_L) {
@@ -835,6 +864,8 @@ static void cm_open() {
         cm_ctl(L"BUTTON", L"Charge aura (P2)", BS_OWNERDRAW | WS_TABSTOP, 16, 561, 146, 26, IDR_F6);
         cm_ctl(L"BUTTON", L"Charge anims (P1)", BS_OWNERDRAW | WS_TABSTOP, 168, 561, 146, 26, IDR_F7);
         for (int k = 0; k < 4; k++) cm_ctl(L"BUTTON", L"", BS_OWNERDRAW | WS_TABSTOP, 16, 561, 70, 26, IDR_LANG0 + k);
+        cm_ctl(L"BUTTON", L"", BS_OWNERDRAW | WS_TABSTOP, 16, 561, 380, 34, IDR_TKH);
+        for (int k = 0; k < 16; k++) cm_ctl(L"BUTTON", RE_TK_B[k % 4], BS_OWNERDRAW | WS_TABSTOP, 16, 561, 46, 26, IDR_TK0 + k);
         cm_ctl(L"STATIC", L"", SS_ENDELLIPSIS, 16, 591, 300, 18, IDR_INFO);
         static const wchar_t* LN[2] = {L"EN", L"ES"}, *LT[3] = {L"Name", L"Transformation, right", L"Transformation, left"};
         for (int k = 0; k < 3; k++) {

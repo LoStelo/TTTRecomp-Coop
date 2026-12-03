@@ -1011,6 +1011,7 @@ void psp_render_apply(int q) {   // the captures whose cuts changed since the la
 // each the mid render of the target cut in a circle (generated mid render first, else the select's mid atlas cell)
 extern volatile int tw_cell[12];
 extern volatile uint32_t tw_cell_epoch;
+extern std::atomic<uint32_t> psp_icon_gen;
 static bool tw_is(uint32_t id) {
     static std::mutex m;
     static std::map<uint32_t, bool> seen;
@@ -1121,8 +1122,15 @@ static std::shared_ptr<gr::Img> tw_compose(uint32_t id, int* nserved) {
         int s = tw_cell[i];
         if (s < 0) continue;
         std::shared_ptr<gr::Img> src;
-        for (int qq : {q, 4, 2, 1}) if (qq && gr::have(s, 0, qq) && (src = gr::raw_img(qq, s, 0, gr::K_MID))) break;
+        int from = 0;
+        for (int qq : {q, 4, 2, 1}) if (qq && gr::have(s, 0, qq) && (src = gr::raw_img(qq, s, 0, gr::K_MID))) { from = qq; break; }
         if (!src) src = tw_mid_orig(s);
+        static int clog = 0;
+        if (clog < 48) {   // diagnostic: where each cell's portrait comes from and how much of it is visible
+            clog++;
+            int vis = 0; if (src) for (uint32_t p : src->px) vis += (p >> 24) > 8;
+            printf("rueda: celda %d, personaje %d, %s %dx%d, pixeles visibles %d\n", i, s, !src ? "sin render" : from ? "render generado" : "render original", src ? src->w : 0, src ? src->h : 0, vis);
+        }
         if (!src || !src->w || !src->h) continue;
         int side = std::min(src->w, src->h);
         float fx = (src->w - side) * 0.5f, fy = (src->h - side) * 0.35f;
@@ -1151,7 +1159,7 @@ static uint32_t tw_find_id() {
 }
 static void tw_store(uint32_t id, uint32_t key, std::shared_ptr<gr::Img> out, int served, bool bg) {
     std::lock_guard<std::mutex> g(tw_m);
-    if (key == tw_variant(id)) { tw_img = out; tw_made = key; }
+    if (key == tw_variant(id)) { tw_img = out; tw_made = key; psp_icon_gen.fetch_add(1, std::memory_order_relaxed); }   // the GPU drops its texture state memos, else it keeps drawing the old portraits
     if (tw_job == key) tw_job = 0;
     tw_cv.notify_all();
     static int logs = 0;

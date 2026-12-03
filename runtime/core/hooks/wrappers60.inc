@@ -1628,6 +1628,7 @@ static uint32_t tfm_get(Ctx& c) {
     printf("luna artificial: efecto del mod listo (cabecera 0x%08X, grupos %u, partes %u)\n", h, h ? psp_l8(h + 4) : 0, h ? psp_l8(h + 5) : 0);
     return tf_moon.S;
 }
+static void tk_mgr(uint32_t dir, Ctx& c);
 static bool tfm_wrap(uint32_t dir, Ctx& c, void (*orig)(Ctx&)) {
     if (dir == 0x088F5600u) {
         uint32_t k = c.r[4];
@@ -1635,8 +1636,8 @@ static bool tfm_wrap(uint32_t dir, Ctx& c, void (*orig)(Ctx&)) {
         if (k == 6 && !c.r[2]) c.r[2] = tfm_get(c);
         return true;
     }
-    if (dir == 0x088F70ECu) { orig(c); if (tf_moon.on && tf_moon.mgr == psp_l32(0x08A7D3E0u)) mpm_call(c, 0x08897458u, tf_moon.S, tf_moon.pak); return true; }
-    if (dir == 0x088F7080u) { if (tf_moon.on) mpm_call(c, 0x088973B0u, tf_moon.S, tf_moon.pak); tf_moon.on = false; orig(c); return true; }
+    if (dir == 0x088F70ECu) { orig(c); if (tf_moon.on && tf_moon.mgr == psp_l32(0x08A7D3E0u)) mpm_call(c, 0x08897458u, tf_moon.S, tf_moon.pak); tk_mgr(dir, c); return true; }
+    if (dir == 0x088F7080u) { if (tf_moon.on) mpm_call(c, 0x088973B0u, tf_moon.S, tf_moon.pak); tf_moon.on = false; tk_mgr(dir, c); orig(c); return true; }
     return false;
 }
 // CMAN in pre-animations: the camera cut of a technique (0x0896F3D8: class 2..4 -> attack 1..3, 0..1 -> skill), of the ultimate's start
@@ -1691,6 +1692,112 @@ static void pc_tick(Ctx& c, uint32_t cb) {   // 0x08919EB4(combatant), per fight
     uint32_t dm = psp_l32(0x08A7E248u);
     if (!dm || psp_l32(dm + 0x7A0) != pc_on[slot].cma || !(psp_l32(dm + 0x7E8) & 1)) { pc_on[slot] = PreCam(); return; }
     if (psp_l32(cb + 0x984) != pc_on[slot].act) { mpm_call(c, 0x089AA53Cu, 0); pc_on[slot] = PreCam(); }
+}
+// transformation kits (TTT_TF_KITS): <colour>/1_p/transform/form{N}_in.tanm, form{N}.tanm (loop), form{N}_aura.pak, form{N}.cma for transformation N
+// (1..4) of the parameters, each optional: a missing file keeps the original (375/376, the effect byte's aura set, event camera 036); 377 stays
+std::string psp_char_sub(uint32_t pak, const std::string& sub, const std::string& name, std::string* where);
+static const char* const TK_EL[4] = {"_in.tanm", ".tanm", "_aura.pak", ".cma"};
+struct TkFighter { uint32_t pak = 0, file[4] = {0, 0, 0, 0}; int form = -1; bool done[4] = {false, false, false, false}; };
+static TkFighter tk_f[8];
+struct TkSet { uint32_t mgr = 0, S = 0; bool on = false; };
+static std::map<uint32_t, TkSet> tk_sets;   // aura pak -> its emitter set, parsed again for every transformation manager
+static bool tk_on() {
+    static int v = 1, n = 0;
+    if ((n++ & 63) == 0) { const char* e = getenv("TTT_TF_KITS"); v = !e || !*e || atoi(e) != 0; }
+    uint32_t md = psp_l32(0x08B48A28u);
+    return v || (md >= 11 && md <= 13);   // network battles: always on (the kits travel with the character mods every player shares)
+}
+static uint32_t tk_fighter(uint32_t slot) {
+    uint32_t t = psp_l32(0x08A7DBC8u);
+    if (!t || t >= 0x10000000u) return 0;
+    int cnt = (int)psp_l32(t);
+    if (cnt <= 0 || cnt > 8) return 0;
+    uint32_t base = psp_l32(t + 4);
+    for (int i = 0; i < cnt; i++) { uint32_t f = base + 0x1A90u * (uint32_t)i; if (psp_l32(f + 0x2C) == slot) return f; }
+    return 0;
+}
+static int tk_form(uint32_t f) {   // transformation index while a transformation action (0xFA..0xFE) runs
+    uint32_t a = f ? psp_l32(f + 0x984) : 0, i = f ? psp_l32(f + 0x16E8) : 9;
+    return a >= 0xFA && a <= 0xFE && i < 4 ? (int)i : -1;
+}
+static uint32_t tk_get(uint32_t slot, int form, int el) {
+    if (slot >= 8 || form < 0 || !tk_on()) return 0;
+    uint32_t ent = psp_l32(0x08B61178u + 4u * slot), hdr = ent && ent < 0x10000000u ? psp_l32(ent + 0x14) : 0;
+    uint32_t pak = hdr && hdr < 0x10000000u && psp_l32(hdr) == 0x6C644D70u ? lip_pak(hdr) : 0;
+    if (!pak) return 0;
+    TkFighter& k = tk_f[slot];
+    if (k.pak != pak || k.form != form) { k = TkFighter(); k.pak = pak; k.form = form; }
+    if (k.done[el]) return k.file[el];
+    k.done[el] = true;
+    std::string where, nm = "form" + std::to_string(form + 1) + TK_EL[el], f = psp_char_sub(pak, "transform", nm, &where);
+    k.file[el] = f.empty() ? 0 : pc_file(f);
+    if (k.file[el] && el < 2) {
+        uint32_t g = k.file[el], sz = (uint32_t)psp_l8(g) << 24 | (uint32_t)psp_l8(g + 1) << 16 | (uint32_t)psp_l8(g + 2) << 8 | psp_l8(g + 3);
+        if (!sz || sz > 0xD000u) { printf("kit: %s demasiado grande (%u bytes descomprimida, maximo 53248), se usa la original\n", f.c_str(), sz); k.file[el] = 0; }
+    }
+    static std::set<std::string> seen;
+    if (seen.size() < 96 && seen.insert(where + "|" + nm).second)
+        printf("kit: luchador %u, transformacion %d, %s: %s\n", slot, form + 1, nm.c_str(), k.file[el] ? f.c_str() : ("sin archivo en " + where + ", se usa el original").c_str());
+    return k.file[el];
+}
+static void tk_tick(uint32_t cb) {   // 0x08919EB4: leaving the transformation forgets the kit (the next one resolves again)
+    uint32_t slot = cb ? psp_l32(cb + 0x2C) : 99;
+    if (slot < 8 && tk_f[slot].pak && tk_form(cb) < 0) tk_f[slot] = TkFighter();
+}
+static bool tk_anim(Ctx& c, void (*orig)(Ctx&)) {   // 0x089B0278(ent, dest, motion, out): 375 in / 376 loop of the kit
+    uint32_t ent = c.r[4], id = c.r[6];
+    if ((id != 0x177 && id != 0x178) || !ent) return false;
+    uint32_t k = 0; while (k < 8 && psp_l32(0x08B61178u + 4u * k) != ent) k++;
+    if (k >= 8) return false;
+    uint32_t a = tk_get(k, tk_form(tk_fighter(k)), id == 0x177 ? 0 : 1);
+    if (!a) return false;
+    uint32_t slot = ent + 0xC0u + 4u * id, keep = psp_l32(slot);
+    psp_s32(slot, a);
+    orig(c);
+    psp_s32(slot, keep);
+    return true;
+}
+static uint32_t tk_aura_of(uint32_t slot) { return tk_get(slot, tk_form(tk_fighter(slot)), 2); }
+static uint32_t tk_set(Ctx& c, uint32_t pak) {
+    uint32_t mgr = psp_l32(0x08A7D3E0u);
+    if (!mgr || !pak) return 0;
+    TkSet& t = tk_sets[pak];
+    if (t.on && t.mgr == mgr) return t.S;
+    if (!t.S) t.S = psp_reserve(0x340);
+    memset(psp_p(t.S), 0, 0x324);
+    psp_s32(t.S + 0x320, pak);
+    mpm_call(c, 0x0889BB64u, 0, t.S, 0, pak, 2, 1);
+    t.mgr = mgr; t.on = true;
+    uint32_t h = psp_l32(t.S);
+    printf("kit: aura lista (cabecera 0x%08X, grupos %u, partes %u)\n", h, h ? psp_l8(h + 4) : 0, h ? psp_l8(h + 5) : 0);
+    return t.S;
+}
+static bool tk_kind(Ctx& c, void (*orig)(Ctx&)) {   // 0x088F5600(kind) from the effect task init (s1 = request {slot, kind}): the kit's aura set
+    uint32_t rq = c.r[17], slot = rq && rq < 0x10000000u ? psp_l32(rq) : 99;
+    uint32_t a = slot < 8 ? tk_aura_of(slot) : 0, S = a ? tk_set(c, a) : 0;
+    if (!S) return false;
+    orig(c);
+    c.r[2] = S;
+    return true;
+}
+static void tk_mgr(uint32_t dir, Ctx& c) {   // manager update: tick the kit sets; manager term: free them
+    uint32_t mgr = psp_l32(0x08A7D3E0u);
+    for (auto& t : tk_sets) {
+        if (!t.second.on) continue;
+        if (dir == 0x088F70ECu) { if (t.second.mgr == mgr) mpm_call(c, 0x08897458u, t.second.S, t.first); }
+        else { mpm_call(c, 0x088973B0u, t.second.S, t.first); t.second.on = false; }
+    }
+}
+static void tk_spawn(Ctx& c, void (*orig)(Ctx&)) {   // 0x0892A9A0(fighter): an effect byte without aura (0) still starts the kit's aura (kind 1)
+    uint32_t f = c.r[4];
+    if (!f || f >= 0x10000000u || psp_l32(f + 0x16F8) || (!psp_l8(f + 0x15FF) && !psp_l8(f + 0x1600)) || tk_form(f) < 0 || !tk_aura_of(psp_l32(f + 0x2C))) { orig(c); return; }
+    psp_s32(f + 0x16F8, 1);
+    orig(c);
+    psp_s32(f + 0x16F8, 0);
+}
+static uint32_t tk_cam(uint32_t ent) {   // 0x089AAC48 (event camera 036): the kit's CMAN
+    uint32_t k = 0; while (k < 8 && psp_l32(0x08B61178u + 4u * k) != ent) k++;
+    return k < 8 ? tk_get(k, tk_form(tk_fighter(k)), 3) : 0;
 }
 static void psp_wrap_body(uint32_t dir, Ctx& c, void (*orig)(Ctx&));
 // game message boxes (0x08A2EBFC class): progress boxes of the savedata ("... No apagues el sistema PSP") are never opened, so
@@ -1883,12 +1990,14 @@ static void psp_wrap_body(uint32_t dir, Ctx& c, void (*orig)(Ctx&)) {
     if (dir == 0x0880E480u && sh_wrap(c, orig)) return;
     if (dir == 0x088B540Cu) { cel_aura(c); ch_aura(c, orig); return; }
     if (dir == 0x088B446Cu) { ch_aura_spawn(c, orig); return; }
-    if (dir == 0x089B0278u) { ch_anim(c, orig); return; }
+    if (dir == 0x089B0278u) { if (!tk_anim(c, orig)) ch_anim(c, orig); return; }
     if (dir == 0x089B14C8u) { sup_play(c, orig); return; }
     if (dir == 0x088F7140u) { moon_start(c, orig); return; }
     if (dir == 0x088871A4u) { moon_draw(c, orig); return; }
     if (dir == 0x0891A464u && pc_cut(c, orig)) return;
-    if (dir == 0x08919EB4u) { pc_tick(c, c.r[4]); ro_fighter(c.r[4]); }
+    if (dir == 0x08919EB4u) { pc_tick(c, c.r[4]); tk_tick(c.r[4]); ro_fighter(c.r[4]); }
+    if (dir == 0x088F5600u && tk_kind(c, orig)) return;
+    if (dir == 0x0892A9A0u) { tk_spawn(c, orig); return; }
     if ((dir == 0x088F5600u || dir == 0x088F70ECu || dir == 0x088F7080u) && tfm_wrap(dir, c, orig)) return;
     if (dir == 0x088C95BCu) { ch_a_create(c, orig); return; }
     if (dir == 0x088C958Cu || dir == 0x088C9534u) { ch_a_loader(dir, c, orig); return; }

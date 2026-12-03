@@ -733,6 +733,7 @@ static std::vector<OvRow> ov_page() {
         r.push_back(ov_gw("Transform wait", "Espera de transformación", &g.trwait, lv({{"Off", "No"}, {"Until loaded", "Hasta cargar"}, {"Loaded + 1 s", "Cargado + 1 s"}, {"Loaded + 2 s", "Cargado + 2 s"}, {"Loaded + 3 s", "Cargado + 3 s"}})));
         r.push_back(ov_gw("Quick blast recovery (fix)", "Recuperación rápida de ráfaga (fix)", &g.blastend, OFF()));
         r.push_back(ov_gw("Aerial clash", "Choque aéreo", &g.aclash, OFF()));
+        r.push_back(ov_gw("Transformation kits", "Kits de transformación", &g.tfkit, OFF()));
         r.push_back(ov_exp(ov_gw("Two-phase charge (SZ)", "Carga en dos fases (SZ)", &g.chg2, OFF())));
     } else if (ov_sub == 4) {
         const char* q0 = ov_s("Regenerate", "Regenerar"), *q1 = ov_s("Queued", "En cola");
@@ -817,6 +818,7 @@ static const OvDesc OV_DESC[] = {
     {"Afterimage trail", "Animations can leave translucent copies of the fighter while moving.", "Las animaciones pueden dejar copias translúcidas del luchador al moverse."},
     {"Metallic body", "Animations can give the fighter a shiny metallic look.", "Las animaciones pueden dar al luchador un aspecto metálico brillante."},
     {"Aerial clash", "Two fighters in Sparking mode colliding in a dash start BT3's aerial clash.", "Dos luchadores en modo Sparking que chocan en acometida inician el choque aéreo de BT3."},
+    {"Transformation kits", "Mod characters can bring their own animation, aura and camera for each transformation.", "Los personajes de mods pueden traer animación, aura y cámara propias en cada transformación."},
     {"Quick blast recovery (fix)", "Recover quickly after a blast attack. Fixes an error of the original game.", "Recuperarse rápido tras un ataque blast. Corrige un error del juego original."},
     {"Two-phase charge (SZ)", "Ki charge in two phases with its own effects, based on Sparking Zero.", "Carga de ki en dos fases con sus propios efectos, basada en Sparking Zero."},
     {"Renders from 3D", "Creates the character pictures of the menus from their 3D models.", "Crea las imágenes de los personajes en los menús a partir de sus modelos 3D."},

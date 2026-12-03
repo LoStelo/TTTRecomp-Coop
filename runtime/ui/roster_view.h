@@ -12,7 +12,7 @@ static bool rv_ochar_used(int s) {   // re_fchar fills re_ochar on select: only 
     auto it = re_ochar.find(s);
     if (it == re_ochar.end()) return false;
     const ReChar& o = it->second;
-    if (o.pcm) return true;
+    if (o.pcm || re_tk_any(o)) return true;
     for (auto& f : o.file) if (!f.empty()) return true;
     for (int j = 0; j < RE_COLS; j++) if (!o.dmg[j].empty() || !o.tex1[j].empty() || !o.bt3[j].empty()) return true;
     for (auto& l : o.lang) if (!l.second.empty()) return true;

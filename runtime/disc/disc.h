@@ -108,7 +108,7 @@ static bool ignore_file(const std::string& name) {
     std::string n = name;
     for (auto& c : n) c = (char)tolower((unsigned char)c);
     return n.empty() || n[0] == '.' || n == "thumbs.db" || n == "desktop.ini" || n == "_pak.txt" || n == "_cola.bin" || n == "_txt1.bin" || n == "texto.txt" || n == "_vagp.txt" || n == "_tex.txt" || n == "config.set" || n == "preview_txts.txt" ||
-           n == "043_move_list_en.txt" || n == "color_name.txt" || n == "1_p_dmg" || n == "pre_cman" || n.compare(0, 17, "011_textures_dmg.") == 0 || n == "043_move_list_es.txt" || (n.size() > 4 && n.compare(n.size() - 4, 4, ".vfx") == 0);
+           n == "043_move_list_en.txt" || n == "color_name.txt" || n == "1_p_dmg" || n == "pre_cman" || n == "transform" || n.compare(0, 17, "011_textures_dmg.") == 0 || n == "043_move_list_es.txt" || (n.size() > 4 && n.compare(n.size() - 4, 4, ".vfx") == 0);
 }
 
 static bool ends_with(const std::string& s, const char* suffix) {
@@ -3581,7 +3581,14 @@ static uint32_t tex_variant(const uint8_t* d) {
     if (psp_windows_on > 0) tex_window(id);
     int pg = tex_icon_page(tex_reg[id - 1]);
     if (pg >= 0) icons_bound(pg);
-    return (pg >= 0 ? icons_epoch(pg) : 0) ^ rov_variant(id) ^ tw_variant(id) ^ rq_variant(id) ^ mq_variant(id) ^ tn_variant(id) ^ (patch_tex_idkey ? id * 0x9E3779B1u : 0);
+    uint32_t twv = tw_variant(id);
+    if (twv) {   // diagnostic: every new variant the GPU asks for the wheel portraits
+        static uint32_t last[4] = {0, 0, 0, 0}, lid[4] = {0, 0, 0, 0}; static int lg = 0;
+        int k = 0; while (k < 3 && lid[k] && lid[k] != id) k++;
+        if ((lid[k] != id || last[k] != twv) && lg < 16) { lg++; printf("rueda: la GPU pide la textura %u con variante 0x%08X\n", id, twv); }
+        lid[k] = id; last[k] = twv;
+    }
+    return (pg >= 0 ? icons_epoch(pg) : 0) ^ rov_variant(id) ^ twv ^ rq_variant(id) ^ mq_variant(id) ^ tn_variant(id) ^ (patch_tex_idkey ? id * 0x9E3779B1u : 0);
 }
 
 extern uint32_t psp_tex_force;
@@ -3644,7 +3651,12 @@ static bool tex_png_buscar(const uint8_t* d, uint32_t dir, uint32_t cdir, int gw
     int tw = t->w, th = t->h;
     const uint32_t* tpx = t->px.data();
     { int sw = 0, sh = 0; const uint32_t* spx = nullptr; if (!psp_tex_force && rov_serve(id, &sw, &sh, &spx)) { tw = sw; th = sh; tpx = spx; } }   // generated render (same game size, any resolution)
-    { int sw = 0, sh = 0; const uint32_t* spx = nullptr; if (!psp_tex_force && tw_serve(id, &sw, &sh, &spx)) { tw = sw; th = sh; tpx = spx; } }   // transformation wheel portraits
+    bool twh = false;
+    { int sw = 0, sh = 0; const uint32_t* spx = nullptr; if (!psp_tex_force && tw_serve(id, &sw, &sh, &spx)) { tw = sw; th = sh; tpx = spx; twh = true; } }   // transformation wheel portraits
+    if (twh) {   // diagnostic: sizes of the wheel portrait texture on its way to the GPU
+        static int lg = 0;
+        if (lg < 12) { lg++; int v4 = 0; for (int y = 16; y < 240 && y < th; y++) for (int x = 784; x < 1008 && x < tw; x++) v4 += (tpx[(size_t)y * tw + x] >> 24) > 8; printf("rueda: textura servida %dx%d, GE %dx%d, juego %dx%d, ajuste %d, pixeles visibles en la columna 4 %d\n", tw, th, gw, gh, t->width0, t->height0, tex_fit, v4); }
+    }
     { int sw = 0, sh = 0; const uint32_t* spx = nullptr; if (!psp_tex_force && rq_serve(id, &sw, &sh, &spx)) { tw = sw; th = sh; tpx = spx; } }   // map select 3D: Random's mark
     { int sw = 0, sh = 0; const uint32_t* spx = nullptr; if (!psp_tex_force && mq_serve(id, &sw, &sh, &spx)) { tw = sw; th = sh; tpx = spx; } }   // generated map renders
     { int sw = 0, sh = 0; const uint32_t* spx = nullptr; if (!psp_tex_force && tn_serve(id, &sw, &sh, &spx)) { tw = sw; th = sh; tpx = spx; } }   // names as text
@@ -7293,8 +7305,8 @@ std::string psp_pak_char_dir(uint32_t pak) {
     size_t s = f.find_last_of('/');
     return s == std::string::npos ? "" : f.substr(0, s);
 }
-// pre-animation camera of a character pak: <colour>/1_p/pre_cman/<name> (or <colour>/pre_cman/<name>), a mod first, then the game's tree; colour 1 as fallback; empty files skipped
-std::string psp_pre_cman(uint32_t pak, const std::string& name, std::string* where) {
+// a file of a character pak's colour: <colour>/1_p/<sub>/<name> (or <colour>/<sub>/<name>), a mod first, then the game's tree; colour 1 as fallback; empty files skipped
+std::string psp_char_sub(uint32_t pak, const std::string& sub, const std::string& name, std::string* where) {
     int idx = -1;
     { std::lock_guard<std::mutex> g(lip_mx); auto it = lip_paks.find(pak); if (it != lip_paks.end()) idx = it->second; }
     if (!disc_ready || idx < 0 || (size_t)idx >= disc_pk.size()) return "";
@@ -7308,14 +7320,15 @@ std::string psp_pre_cman(uint32_t pak, const std::string& name, std::string* whe
         if (lower(k1) != lower(k)) ks.push_back(k1);
     }
     for (auto& d : ks)
-        for (const char* sub : {"/1_p/pre_cman/", "/pre_cman/"}) {
-            std::string rel = d + sub + name, m = psp_cr_file("Packfile/" + rel);
+        for (const std::string& sd : {"/1_p/" + sub + "/", "/" + sub + "/"}) {
+            std::string rel = d + sd + name, m = psp_cr_file("Packfile/" + rel);
             uint64_t sz = 0;
             if (!m.empty() && is_file(m, &sz) && sz >= 0x20) return m;
             if (is_file(disc_dir + "/Packfile/" + rel, &sz) && sz >= 0x20) return disc_dir + "/Packfile/" + rel;
         }
     return "";
 }
+std::string psp_pre_cman(uint32_t pak, const std::string& name, std::string* where) { return psp_char_sub(pak, "pre_cman", name, where); }
 // the game has that file of an original character (group k; kinds as psp_original_path)
 bool psp_original_exists(int k, int kind) {
     if (!disc_ready || k < 0 || kind < 0 || kind > 5) return false;
