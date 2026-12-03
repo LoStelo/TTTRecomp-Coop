@@ -33,7 +33,7 @@ TTTRecomp is not an emulator. The game's MIPS code is translated ahead of time i
 
 1. Download **`TTTRecomp-Setup-vX.Y.Z-windows-x64.exe`** (or the `.zip` with the same name) from the [Releases](../../releases) page and run it. It is a single file: everything the port needs is inside. If Windows SmartScreen stops it, click *More info* and then *Run anyway* (the setup is not code-signed).
 2. Drop your ISO onto the window, or click to browse for it. The setup checks that it is the right game and version.
-3. Choose your options: character colours (all or only the originals), everything unlocked from the start, install folder, and desktop shortcut. The port files, the generated C++ code, and the extracted assets all go into that install folder.
+3. Choose your options: character colours (all or only the originals), install folder, and desktop shortcut. The port files, the generated C++ code, and the extracted assets all go into that install folder.
 4. Press **Build**. The first build takes a while (around 20 to 30 minutes, depending on your PC). Your ISO is only read and is never changed.
 5. When it finishes, press **Play**, or use the desktop shortcut or `launcher.exe` in the install folder.
 
@@ -72,7 +72,6 @@ python tools/build_from_iso.py --iso "C:\path\to\game.iso" --root .
 | `--iso PATH` | Your game ISO (required) |
 | `--root DIR` | Folder where the port is built (default: the repo) |
 | `--colors all\|original` | Extract all character colours or only the original ones |
-| `--no-unlock` | Keep the original unlock progression |
 | `--jobs N` | Parallel compile jobs |
 | `--until STEP` | Stop after a given step |
 | `--force` | Redo every step |

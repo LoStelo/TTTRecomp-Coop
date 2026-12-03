@@ -2,7 +2,7 @@
 # Builds the port from a PSP ISO (ULUS10537): game files, patches, C++ translation, compilation and assets.
 # The setup assistant runs it and reads the lines that start with @: "@paso K N clave", "@avance a b", "@error clave texto", "@fin".
 #   --iso PATH  --root DIR (install folder; the port's own folders are copied there when missing)  --colors all|original
-#   --until iso|juego|parches|traducir|compilar|assets  --jobs N  --no-unlock  --compare DIR (sha1 of game/ against another install)  --force
+#   --until iso|juego|parches|traducir|compilar|assets  --jobs N  --compare DIR (sha1 of game/ against another install)  --force
 #   --resume skips the steps whose inputs did not change (build_state.json): an update only redoes what its files touch
 # The ISO is only read, never copied: game/orig keeps the clean EBOOT, overlays and asset patch sources, so an update needs the
 # ISO again only to extract the assets anew; a setup install deletes the game/game.iso copy of older versions once game/orig is complete
@@ -204,7 +204,7 @@ def main():
     ap.add_argument('--jobs', type=int, default=max(1, (os.cpu_count() or 2) - 1))
     ap.add_argument('--compare')
     ap.add_argument('--force', action='store_true')
-    ap.add_argument('--no-unlock', action='store_true')
+    ap.add_argument('--no-unlock', action='store_true')   # ignored: the unlock is the main menu code now
     ap.add_argument('--resume', action='store_true')
     a = ap.parse_args()
     root, iso = os.path.abspath(a.root), os.path.abspath(a.iso)
@@ -222,7 +222,7 @@ def main():
     except Exception:
         st = {}
     data = top_files(root, os.path.join('games', 'ttt'))
-    hp = tree_hash(root, 'unlock=%d' % (not a.no_unlock), ['patchers'] + data)
+    hp = tree_hash(root, 'unlock=code', ['patchers'] + data)
     ht = tree_hash(root, hp, ['recompiler'])
     hc = tree_hash(root, ht, ['runtime', os.path.join('tools', 'launcher.cpp'), os.path.join('tools', 'launcher.rc')])
     ha = tree_hash(root, '', [os.path.join('games', 'ttt', 'asset_patches')])
@@ -354,7 +354,7 @@ def game_and_patches(a, root, iso, py, last):
         return
 
     step(3, 'parches')
-    patches = [p for p in PATCHES if not (a.no_unlock and p[0] == 'patch_unlock.py')]
+    patches = PATCHES
     for k, (script, args) in enumerate(patches):
         say('@avance %d %d' % (k, len(patches)))
         run([py, os.path.join(root, 'patchers', script)] + args, root, 'parches')

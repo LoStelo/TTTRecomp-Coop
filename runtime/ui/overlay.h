@@ -1275,6 +1275,35 @@ static void fps_draw(int cw, int ch) {
     glDisable(GL_BLEND);
 }
 
+// GTA style code typed on the main menu with a game loaded: losijue30s unlocks every character and map of that game
+// (letters and digits of the top row or the numpad; the main menu hook applies it on the game thread)
+static std::atomic<unsigned> ck_menu_t{0}, ck_shown{0};
+static std::atomic<int> ck_pend{0};
+void psp_cheat_menu() { ck_menu_t = GetTickCount() | 1; }
+int psp_cheat_take() { return ck_pend.exchange(0); }
+void psp_cheat_done() { ck_shown = GetTickCount() | 1; }
+static void ck_key(WPARAM w) {
+    static std::string b;
+    char ch = w >= 'A' && w <= 'Z' ? (char)(w + 32) : w >= '0' && w <= '9' ? (char)w : w >= VK_NUMPAD0 && w <= VK_NUMPAD9 ? (char)('0' + w - VK_NUMPAD0) : 0;
+    if (!ch) return;
+    b += ch;
+    if (b.size() > 10) b.erase(0, b.size() - 10);
+    if (b != "losijue30s") return;
+    b.clear();
+    if (ov_open || GetTickCount() - ck_menu_t > 500) return;
+    ck_pend = 1;
+}
+static void ck_draw(int cw, int ch) {
+    unsigned t = ck_shown;
+    if (!t || GetTickCount() - t > 3000 || !ov_gl_begin(cw, ch)) return;
+    float fx = ov_fx, fy = ov_fy, fs = ov_fs;
+    ov_fs = std::min(cw / 480.0f, ch / 272.0f); ov_fx = (cw - 480 * ov_fs) * 0.5f; ov_fy = (ch - 272 * ov_fs) * 0.5f;
+    ov_quad(ov_white, 120, 8, 240, 18, 0x000000, 0.6f);
+    ov_txt(0, 0.6f, ov_s("Code activated: everything unlocked", "Clave activada: todo desbloqueado"), 120, 8, 240, 18, 1, 0xFFD040);
+    ov_fx = fx; ov_fy = fy; ov_fs = fs;
+    glDisable(GL_BLEND);
+}
+
 static void ov_draw(int cw, int ch) {
     if (!ov_open) return;
     if (!ov_confirm) { ov_mem = true; ov_mem_tab = ov_tab; ov_mem_sub = ov_sub; ov_mem_row = ov_row; ov_mem_scroll = ov_scroll; memcpy(ov_mem_subs, ov_subs_t, sizeof(ov_mem_subs)); ov_mem_subs[ov_tab] = ov_sub; }

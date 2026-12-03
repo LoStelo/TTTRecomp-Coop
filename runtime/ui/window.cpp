@@ -240,6 +240,8 @@ static bool gl_recursos() {
 static void osk_dibujar(int dx, int dy, int dw, int dh);
 static void ov_draw(int cw, int ch);
 static void fps_draw(int cw, int ch);
+static void ck_draw(int cw, int ch);
+static void ck_key(WPARAM w);
 static int busy_now();
 static void busy_dibujar(int dx, int dy, int dw, int dh);
 
@@ -433,6 +435,7 @@ static void dibujar_tramo(int cw, int ch, GLuint fuente, float t0, float t1, boo
     if (busy) busy_dibujar(dx, dy, dw, dh);
     if (osk) osk_dibujar(dx, dy, dw, dh);
     if (osk) fps_draw(cw, ch);
+    if (osk) ck_draw(cw, ch);
     if (osk) ov_draw(cw, ch);
 }
 
@@ -920,6 +923,7 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
         return 0;
     }
     if (osk_activo && m == WM_KEYDOWN && w == VK_ESCAPE) { osk_tecla(27); return 0; }
+    if (m == WM_KEYDOWN && !(l & 0x40000000)) ck_key(w);   // main menu code (not the key repeat)
     { LRESULT r; if (menu_proc(h, m, w, l, &r)) return r; }
     if (m == WM_DESTROY || m == WM_CLOSE) { input_shortcuts_restore(); abierta = false; PostQuitMessage(0); return 0; }
     {   // title bar drag moved by hand: the Windows move loop would stop the game while the button is held (TTT_DRAG_FAST=0: old)
