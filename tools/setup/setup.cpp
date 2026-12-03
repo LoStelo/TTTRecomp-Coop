@@ -295,7 +295,7 @@ static void upd_apply() {   // download the new setup, swap it with this one and
     }).detach();
 }
 
-struct Options { std::wstring iso; fs::path root; bool all_colors = true, unlock = true, shortcut = true; int lang = 3; } O;
+struct Options { std::wstring iso, cfg_iso; fs::path root; bool all_colors = true, unlock = true, shortcut = true; int lang = 3; } O;
 
 static bool copy_port(const fs::path& from, const fs::path& to) {
     std::error_code ec;
@@ -372,7 +372,8 @@ static void worker() {
         fs::path self = self_path(), dst = root / "TTTRecomp-Setup.exe";
         if (!fs::equivalent(self, dst, ec)) fs::copy_file(self, dst, fs::copy_options::overwrite_existing, ec);
         if (FILE* f = _wfopen((root / "setup.cfg").wstring().c_str(), L"w")) {
-            fprintf(f, "version=%s\ncolors=%s\nunlock=%d\niso=%s\n", VERSION, O.all_colors ? "all" : "original", O.unlock ? 1 : 0, u8(O.iso).c_str());
+            bool old_copy = !_wcsicmp(fs::path(O.iso).lexically_normal().wstring().c_str(), (root / "game" / "game.iso").lexically_normal().wstring().c_str());   // the copy of older versions is deleted by the build
+            fprintf(f, "version=%s\ncolors=%s\nunlock=%d\niso=%s\n", VERSION, O.all_colors ? "all" : "original", O.unlock ? 1 : 0, u8(old_copy ? O.cfg_iso : O.iso).c_str());
             fclose(f);
         }
     }
@@ -871,11 +872,11 @@ int WINAPI wWinMain(HINSTANCE hi, HINSTANCE, LPWSTR, int) {
                 std::string v = l; while (!v.empty() && (v.back() == '\n' || v.back() == '\r')) v.pop_back();
                 if (!v.compare(0, 7, "colors=")) O.all_colors = v.substr(7) != "original";
                 else if (!v.compare(0, 7, "unlock=")) O.unlock = v.substr(7) != "0";
-                else if (!v.compare(0, 4, "iso=")) O.iso = wd(v.substr(4));
+                else if (!v.compare(0, 4, "iso=")) O.iso = O.cfg_iso = wd(v.substr(4));
             }
             fclose(f);
         }
-        if (fs::exists(O.root / "game" / "game.iso")) O.iso = (O.root / "game" / "game.iso").wstring();
+        if ((O.iso.empty() || !fs::exists(fs::path(O.iso))) && fs::exists(O.root / "game" / "game.iso")) O.iso = (O.root / "game" / "game.iso").wstring();
         page = 3;
     }
     upd_check();

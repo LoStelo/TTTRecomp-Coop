@@ -86,6 +86,8 @@ The pipeline:
 
 Everything generated (`game/`, `generated/`, `assets/`) stays on your machine and is ignored by git.
 
+The ISO is only read, never copied. `game/orig` keeps the clean EBOOT, the overlays and the original entries the asset patches need, so updates work without the ISO; it is asked for again only when an update must extract the assets anew.
+
 To build the setup itself (or the release build with `python tools/make_release.py`, which writes the single-file setup with the port embedded to `dist/`):
 
 ```

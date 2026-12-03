@@ -3,11 +3,12 @@
 #   --make NAME PAK... [--name N=section/file]   builds games/ttt/asset_patches/NAME.txt from edited paks
 #   --apply | --check                            applies every patch to assets/Packfile (after open_paks --abrir)
 import shutil
-import argparse, collections, glob, hashlib, json, os, re, struct, sys
+import argparse, collections, glob, hashlib, json, os, re, struct, sys, zlib
 
 BASE = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..')
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 PATCH_DIR = os.path.join(BASE, 'games', 'ttt', 'asset_patches')
+STORE = os.path.join(BASE, 'game', 'orig', 'entries')   # original source entries by digest: updates apply the patches without the ISO
 SECTOR = 2048
 KEY = 16
 NUM = re.compile(r'^(\d+)_')
@@ -55,7 +56,8 @@ def iso_entry(iso, sd, sector, size):
         if not key:
             raise SystemExit('PACKFILE.BIN not found in the ISO')
         f.seek((files[key][0] + sd + sector) * SECTOR)
-        return f.read(size)
+        d = f.read(size)
+        return zlib.decompressobj(31).decompress(d)[:size] if d[:2] == b'\x1f\x8b' else d   # original ISO: gzip entries
 
 
 def delta(target, sources):
@@ -353,6 +355,72 @@ def sizes_drop(dests):
     return n
 
 
+def stored(h):
+    p = os.path.join(STORE, h + '.bin')
+    return open(p, 'rb').read() if os.path.isfile(p) else None
+
+
+def keep(h, d):
+    p = os.path.join(STORE, h + '.bin')
+    if not os.path.isfile(p):
+        os.makedirs(STORE, exist_ok=True)
+        with open(p + '.part', 'wb') as o:
+            o.write(d)
+        os.replace(p + '.part', p)
+
+
+ORIGINALS = {}
+
+
+def iso_original(iso, path, num):
+    # original entry from the ISO when the one on disk was already patched
+    if path not in ORIGINALS:
+        ORIGINALS[path] = None
+        if iso and os.path.isfile(iso):
+            try:
+                sd, rows = read_manifest(os.path.join(BASE, 'assets'))
+                ORIGINALS[path] = split_pak(iso_entry(iso, sd, *rows[path]))
+            except Exception as ex:
+                print('%s: original not readable from the ISO (%s)' % (path, ex))
+    o = ORIGINALS[path]
+    return o[num - 1] if o and num <= len(o) else None
+
+
+def source(iso, path, files, num, h):
+    p = files.get(num)
+    import open_paks as op
+    d = open(p, 'rb').read() if p and os.path.isfile(p) else op.empaquetar_txt1(p) if p and is_txt1(p) else None
+    if d is None or digest(d) != h:
+        d = stored(h)
+    if d is None or digest(d) != h:
+        d = iso_original(iso, path, num)
+    if d is None or digest(d) != h:
+        return None
+    keep(h, d)
+    return d
+
+
+# every source the patches need, kept in game/orig/entries; returns how many could not be found
+def store(iso):
+    import open_paks as op
+    root = os.path.join(BASE, 'assets', 'Packfile')
+    missing = total = 0
+    for pf in sorted(glob.glob(os.path.join(PATCH_DIR, '*.txt'))):
+        for pak in parse(pf):
+            if op.es_frances(pak['path']):
+                continue
+            folder = os.path.join(root, pak['path'][:-4] if pak['path'].lower().endswith('.pak') else pak['path'])
+            files = entry_files(folder) if os.path.isdir(folder) else {}
+            for e in pak['entries']:
+                for num, h in e['need'].items():
+                    total += 1
+                    if stored(h) is None and source(iso, pak['path'], files, num, h) is None:
+                        print('%s: %s entry %d: original not found' % (os.path.basename(pf)[:-4], pak['path'], num))
+                        missing += 1
+    print('asset patches: %d sources kept in game/orig, %d missing' % (total - missing, missing))
+    return missing
+
+
 def apply(write, iso=None, force=False):
     patches = sorted(glob.glob(os.path.join(PATCH_DIR, '*.txt')))
     root = os.path.join(BASE, 'assets', 'Packfile')
@@ -360,21 +428,7 @@ def apply(write, iso=None, force=False):
     done = skipped = bad = reopened = french = 0
     state_path = os.path.join(PATCH_DIR, 'applied.json')
     state = json.load(open(state_path)) if os.path.isfile(state_path) else {}
-    originals = {}
     texs = []
-
-    def original(path, num):
-        # original entry from the ISO when the one on disk was already patched
-        if path not in originals:
-            originals[path] = None
-            if iso and os.path.isfile(iso):
-                try:
-                    sd, rows = read_manifest(os.path.join(BASE, 'assets'))
-                    originals[path] = split_pak(iso_entry(iso, sd, *rows[path]))
-                except Exception as ex:
-                    print('%s: original not readable from the ISO (%s)' % (path, ex))
-        o = originals[path]
-        return o[num - 1] if o and num <= len(o) else None
     for pf in patches:
         name = os.path.basename(pf)[:-4]
         for pak in parse(pf):
@@ -390,11 +444,8 @@ def apply(write, iso=None, force=False):
                 label = '%s: %s entry %d' % (name, pak['path'], e['num'])
                 srcs, ok = {}, True
                 for num, h in e['need'].items():
-                    p = files.get(num)
-                    d = open(p, 'rb').read() if p and os.path.isfile(p) else op.empaquetar_txt1(p) if p and is_txt1(p) else None
-                    if d is None or digest(d) != h:
-                        d = original(pak['path'], num)
-                    if d is None or digest(d) != h:
+                    d = source(iso, pak['path'], files, num, h)
+                    if d is None:
                         print('%s: source entry %d differs from the expected original, skipped' % (label, num))
                         ok = False
                         break
@@ -556,8 +607,11 @@ def main():
     ap.add_argument('--check', action='store_true')
     ap.add_argument('--force', action='store_true')
     ap.add_argument('--strip-french', action='store_true')
+    ap.add_argument('--store', action='store_true')
     a = ap.parse_args()
-    if a.strip_french:
+    if a.store:
+        sys.exit(1 if store(a.iso) else 0)
+    elif a.strip_french:
         strip_french()
     elif a.make:
         make(a)
