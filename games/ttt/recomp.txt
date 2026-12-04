@@ -41,6 +41,9 @@
 0x08981C7C 0x089A42B0 0x08949B78 0x0894AFE4  # Kaio-ken by levels: skill apply, skill cost, end, fighter tick (kaioken.inc)
 0x0899F598 0x0899F488 0x0899F510 0x08988404  # Kaio-ken: ki regen, ki charge rates, action check (charge input) (kaioken.inc)
 0x089151A8 0x08840BA4 0x089128B4 0x089B3168  # Kaio-ken: speed rate (row 8), AGS animated colour (red portrait, hud_bt3.inc), stat sum over its +-20 cap, red body fade
+0x08863850 0x0887219C 0x08871394 0x089CE9D4  # CPU level Maestro: AI ScaleByLevel, AI side tick, AI SetLevel, level mapper (ai_master.inc)
+0x08A09BF4 0x08871C2C 0x089CEA44  # CPU level Maestro in the original menus: game room overview, AI GetLevel, level index (ai_master.inc)
+0x08A24EDC                        # CPU level Maestro: training pause CPU submenu input (ai_master.inc; 7th row drawn in the 0x08834518 wrapper)
 0x089AE0A4 0x089AE1FC 0x088A0584  # object create / destroy, class 6 owner init (TTT_OBJ_LOG diagnostic)
 0x088FE410 0x088FE4E8 0x088FE3BC  # battle arena alloc / reset / teardown (arena_room)
 0x088B4EF0 0x08902B40             # render slot table

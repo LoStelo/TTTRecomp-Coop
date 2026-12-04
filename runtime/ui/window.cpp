@@ -1040,10 +1040,6 @@ static void leer_teclado() {
     bool scrk = (GetAsyncKeyState(VK_SCROLL) & 0x8000) != 0;
     if (dbg_keys && scrk && !scr_antes && GetForegroundWindow() == ventana) psp_gpu_mt_toggle();
     scr_antes = scrk;
-    static bool f8_antes = false;
-    bool f8 = (GetAsyncKeyState(VK_F8) & 0x8000) != 0;
-    if (dbg_keys && f8 && !f8_antes) { depurar_var = !depurar_var; printf("vista de nivel de detalle: %d\n", depurar_var); fflush(stdout); }
-    f8_antes = f8;
     static bool f7_antes = false;
     bool f7 = (GetAsyncKeyState(VK_F7) & 0x8000) != 0;
     if (dbg_keys && f7 && !f7_antes) {

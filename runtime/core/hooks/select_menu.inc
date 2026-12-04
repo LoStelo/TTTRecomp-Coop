@@ -610,7 +610,7 @@ static void mp_cpu_scan() {
         uint32_t row = sm_row(sm.w, r);
         if (!psp_l32(row + 0x44) || !psp_l32(row + 0x4C)) continue;
         int v = (int)psp_l32(row + 0x50);
-        mp.crow[mp.ncpu] = r; mp.cside[mp.ncpu] = k; mp.lv[mp.ncpu] = v < mp_lvmin() ? mp_lvmin() : v > 4 ? 4 : v;
+        mp.crow[mp.ncpu] = r; mp.cside[mp.ncpu] = k; mp.lv[mp.ncpu] = v < mp_lvmin() ? mp_lvmin() : v > 5 ? 5 : v;
         mp.ncpu++;
     }
 }
@@ -742,10 +742,10 @@ static void mp_input(Ctx& c) {
         break;
     case MP_PANEL:
         if (U || D) { int n = mp_prows(); mp.prow = (mp.prow + (U ? n - 1 : 1)) % n; mpm_sfx(c, 1, 3); }
-        else if ((L || R) && mp.prow >= mp_pbase()) {   // the game room: left/right wrap inside min..4, sound (1,4)
+        else if ((L || R) && mp.prow >= mp_pbase()) {   // the game room: left/right wrap inside min..5 (5 = Maestro, port), sound (1,4)
             int i = mp.prow - mp_pbase(), lo = mp_lvmin();
             int& v = mp.lv[i];
-            v = L ? (v - 1 < lo ? 4 : v - 1) : (v + 1 > 4 ? lo : v + 1);
+            v = L ? (v - 1 < lo ? 5 : v - 1) : (v + 1 > 5 ? lo : v + 1);
             psp_s32(mp_crow(i) + 0x50, (uint32_t)v);
             mpm_sfx(c, 1, 4);
         } else if (L || R) {
@@ -869,7 +869,7 @@ static void mz_open(Ctx& c) {
         uint32_t row = sm_row(sm.w, r);
         if (!psp_l32(row + 0x44) || !psp_l32(row + 0x4C)) continue;
         int v = (int)psp_l32(row + 0x50), lo = mz.train ? -1 : 0;
-        mz.crow[mz.ncpu] = r; mz.cteam[mz.ncpu] = sm.s[k].team; mz.lv[mz.ncpu] = v < lo ? lo : v > 4 ? 4 : v; mz.ncpu++;
+        mz.crow[mz.ncpu] = r; mz.cteam[mz.ncpu] = sm.s[k].team; mz.lv[mz.ncpu] = v < lo ? lo : v > 5 ? 5 : v; mz.ncpu++;
     }
     mz.rules.clear();
     if (!mz.train) mz.rules.push_back({0, 0});
@@ -918,7 +918,7 @@ static void mz_input(Ctx& c) {
         const MzRow& q = mz.rules[(size_t)k];
         if (q.kind == 0) mz.tsel = (mz.tsel + (L ? 4 : 1)) % 5;
         else if (q.kind == 1) mz.sz[q.idx] = (mz.sz[q.idx] + (L ? 4 : 1)) % 5;
-        else if (q.kind == 3) { int lo = mz.train ? -1 : 0, &v = mz.lv[q.idx]; v = L ? (v - 1 < lo ? 4 : v - 1) : (v + 1 > 4 ? lo : v + 1); }
+        else if (q.kind == 3) { int lo = mz.train ? -1 : 0, &v = mz.lv[q.idx]; v = L ? (v - 1 < lo ? 5 : v - 1) : (v + 1 > 5 ? lo : v + 1); }
         mz.adir = L ? -1 : 1; mz.at = sm_now;
         mpm_sfx(c, 1, q.kind == 3 ? 4 : 3);
     } else if (ok && t == 1) {   // only a map moves on, from the stage tab
@@ -2234,7 +2234,7 @@ static void mp_draw(const Ctx& c) {
     const BhTex* inf = opt("time_inf");
     sm_at(sm_piece("color_box"), PX, MP_PY, 172 * S, (10 + 22 * pr) * S, pa);
     static const char* TV[2][5] = {{"60 s", "120 s", "180 s", "240 s", "No limit"}, {"60 s", "120 s", "180 s", "240 s", "Sin límite"}};
-    static const char* LV[2][6] = {{"Standing", "Very weak", "Weak", "Normal", "Strong", "Very strong"}, {"De pie", "Muy débil", "Débil", "Normal", "Fuerte", "Muy fuerte"}};
+    static const char* LV[2][7] = {{"Standing", "Very weak", "Weak", "Normal", "Strong", "Very strong", "Master"}, {"De pie", "Muy débil", "Débil", "Normal", "Fuerte", "Muy fuerte", "Maestro"}};
     const char* LB[3] = {l ? "Tiempo" : "Time", l ? "Senzu A" : "Senzu A", l ? "Senzu B" : "Senzu B"};
     for (int r = 0; r < pr; r++) {
         float ry = MP_PY + (6 + 22 * r) * S;
@@ -2417,7 +2417,7 @@ static void mz_draw(const Ctx& c) {
     if (tb > 0) { sm_at(mz_piece("arrow_l"), 20 - ab, 5.5f, 4, 6, W); sm_at(mz_glyph(0), 25.5f, 4, 11, 8, W); mz_txt(TAB[l][tb - 1], 3, 38, 4.5f, 62, 7, 0, sm_a(a * 0.75f)); }
     if (tb < 2) { sm_at(mz_piece("arrow_r"), 192 + ab, 5.5f, 4, 6, W); sm_at(mz_glyph(1), 180.5f, 4, 11, 8, W); mz_txt(TAB[l][tb + 1], 3, 116, 4.5f, 62, 7, 2, sm_a(a * 0.75f)); }
     static const char* TV[2][5] = {{"60 s", "120 s", "180 s", "240 s", "No limit"}, {"60 s", "120 s", "180 s", "240 s", "Sin límite"}};
-    static const char* LV[2][6] = {{"Standing", "Very weak", "Weak", "Normal", "Strong", "Very strong"}, {"De pie", "Muy débil", "Débil", "Normal", "Fuerte", "Muy fuerte"}};
+    static const char* LV[2][7] = {{"Standing", "Very weak", "Weak", "Normal", "Strong", "Very strong", "Master"}, {"De pie", "Muy débil", "Débil", "Normal", "Fuerte", "Muy fuerte", "Maestro"}};
     const auto& sg = sm_songs();
     auto song = [&](int i) { return i < (int)sg.size() && !sg[(size_t)i][l].empty() ? sg[(size_t)i][l] : std::to_string(i + 1); };
     int n = mz_count(tb);
