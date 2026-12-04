@@ -830,3 +830,32 @@ static bool hud_wrap(uint32_t dir, Ctx& c, void (*orig)(Ctx&)) {
     }
     return false;
 }
+
+// Kaio-ken red over the portrait of the Original bars: the AGS instance of the bar's portrait holder (+0x9C) drawn with less green and blue;
+// an animated instance gets its colour inside the draw (0x08840BA4 into +0x10..+0x1C), so the tint is applied there too
+static uint32_t kai_hin = 0;
+static float kai_hk = 0;
+static void kai_hud_col(Ctx& c, void (*orig)(Ctx&)) {
+    uint32_t pg = c.r[6], pb = c.r[7];
+    orig(c);
+    if (!kai_hin || pg != kai_hin + 0x14 || pb != kai_hin + 0x18) return;
+    FReg x; x.u = psp_l32(pg); x.f *= 1.0f - 0.8f * kai_hk; psp_s32(pg, x.u); x.u = psp_l32(pb); x.f *= 1.0f - 0.8f * kai_hk; psp_s32(pb, x.u);
+}
+static bool kai_hud_orig(Ctx& c, void (*orig)(Ctx&)) {
+    if (bh_on || !guest_ptr(hud_mgr) || !kai_any()) return false;
+    uint32_t in = c.r[4];
+    for (int k = 0; k < 4; k++) {
+        uint32_t bar = psp_l32(hud_mgr + 0x74 + 4 * k), h = guest_ptr(bar) ? psp_l32(bar + 0x9C) : 0;
+        if (!guest_ptr(h) || psp_l32(h) != in) continue;
+        float kt = kai_tint(psp_l32(bar + 0x6C));
+        if (kt <= 0) return false;
+        uint32_t g = psp_l32(in + 0x14), b = psp_l32(in + 0x18);
+        FReg x; x.u = g; x.f *= 1.0f - 0.8f * kt; psp_s32(in + 0x14, x.u); x.u = b; x.f *= 1.0f - 0.8f * kt; psp_s32(in + 0x18, x.u);
+        kai_hin = in; kai_hk = kt;
+        orig(c);
+        kai_hin = 0;
+        psp_s32(in + 0x14, g); psp_s32(in + 0x18, b);
+        return true;
+    }
+    return false;
+}
