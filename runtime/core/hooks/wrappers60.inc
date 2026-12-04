@@ -2259,6 +2259,7 @@ static void psp_wrap_body(uint32_t dir, Ctx& c, void (*orig)(Ctx&)) {
     if (dir == 0x08863850u) { ai_scale(c, orig); return; }
     if (dir == 0x0887219Cu) { ai_side_tick(c, orig); return; }
     if (dir == 0x08871394u) { ai_setlv(c, orig); return; }
+    if (dir == 0x08871430u) { ai_settype(c, orig); return; }
     if (dir == 0x089CE9D4u) { ai_map(c, orig); return; }
     if (dir == 0x08A09BF4u) { ai_room(c, orig); return; }
     if (dir == 0x08A24EDCu) { ai_pause_in(c, orig); return; }
