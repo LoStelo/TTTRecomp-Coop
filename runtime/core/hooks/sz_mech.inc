@@ -198,7 +198,7 @@ static void sp_timers(Ctx& c, void (*orig)(Ctx&)) {
     int32_t ki = (int32_t)psp_l32(cb + 0x1A40) - 20000 / (2 * (battle60() ? 60 : 30));
     if (ki <= 0) { ki = 0; sp_st[k] = false; sp_lock[k] = true; if (sp_logs < 40) { sp_logs++; printf("percepcion: lado %u sin ki, postura terminada\n", k); } }
     psp_s32(cb + 0x1A40, (uint32_t)ki);
-    if (sp_st[k]) psp_s32(cb + 0xDB8, 4);
+    if (sp_st[k]) { psp_s32(cb + 0xDB8, 4); psp_s32(cb + 0xDC4, 5); }
 }
 
 static void sp_dodge(Ctx& c, void (*orig)(Ctx&)) {
@@ -214,4 +214,20 @@ static void sp_dodge(Ctx& c, void (*orig)(Ctx&)) {
     if (guest_ptr(t)) psp_s32(t + 0x2D8, en >= SP_COST ? en - SP_COST : 0);
     sp_st[k] = false; sp_lock[k] = true; sp_cpu[k] = 0;
     if (sp_logs < 40) { sp_logs++; printf("percepcion: lado %u esquiva (ataque 0x%X, %s, energia %u -> %u)\n", k, psp_l32(atk + 0x984), psp_l8(def + 0x100C) ? "con contragolpe" : "esquiva", en, sp_energy(def)); }
+}
+
+// ki blasts in the stance: the game's perfect deflect window +0xDC4 (guard flag + window, 5 ticks when its input is timed) stays open,
+// so TryDeflect 0x08925D30(entity slot, hit) knocks the blast back (absorbing characters: TryAbsorb 0x08921BAC). 1 unit, stance ends
+static void sp_blast(Ctx& c, void (*orig)(Ctx&), bool absorb) {
+    uint32_t slot = c.r[4], t = psp_l32(0x08A7DBC8u), b = guest_ptr(t) ? psp_l32(t + 4) : 0, cb = 0;
+    int n = guest_ptr(t) ? (int)psp_l32(t) : 0;
+    for (int i = 0; guest_ptr(b) && i < n && i < 8 && !cb; i++) if (psp_l32(b + i * 0x1A90u + 0xC) && psp_l32(b + i * 0x1A90u + 0x2C) == slot) cb = b + i * 0x1A90u;
+    uint32_t k = cb ? psp_l32(cb) : 9;
+    bool st = k < 4 && sp_st[k];
+    orig(c);
+    if (!st || c.r[2] == 0) return;
+    uint32_t tm = psp_l32(cb + 0x9D0), en = sp_energy(cb);
+    if (guest_ptr(tm)) psp_s32(tm + 0x2D8, en >= SP_COST ? en - SP_COST : 0);
+    sp_st[k] = false; sp_lock[k] = true; sp_cpu[k] = 0;
+    if (sp_logs < 40) { sp_logs++; printf("percepcion: lado %u %s una rafaga (energia %u -> %u)\n", k, absorb ? "absorbe" : "devuelve", en, sp_energy(cb)); }
 }
