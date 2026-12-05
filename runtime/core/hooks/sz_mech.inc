@@ -3,6 +3,10 @@
 // pulse flag (+0x100B, BT3 0x7B) before the forced-action check 0x0894A614 -> action 0x3E (anim 0xEC, then evasion attack
 // 0x0898784C). During 0x3E the repel pulse (+0xFE7, BT3 0x59, read by 0x0891BD20) bounces every hit. TTT_SZ_REVENGE, always on online
 static const uint32_t RV_COST = 200000u;
+static void sp_input(uint32_t cb, uint32_t k);
+static bool sp_st[4], sp_lock[4];
+static int sp_cpu[4], sp_n[4];
+static uint32_t sp_eact[4];
 static int rv_out[4], rv_in[4], rv_combo[4], rv_logs = 0;
 static bool rv_want[4], rv_live[4], rv_press[4], rv_swal[4];
 static uint32_t rv_base = 0;
@@ -39,9 +43,9 @@ static int rv_cpu_level(int k) {
     int lv = (int)psp_l32(w + k * 0x5B0u + 0xE0u);
     return lv >= 29 ? 2 : lv >= 21 ? 1 : 0;
 }
-static bool rv_roll(uint32_t cb, int k, int lvl) {
+static bool rv_roll(uint32_t cb, int k, int lvl, int n) {
     static const int pct[4] = {0, 15, 30, 50};
-    uint32_t h = (uint32_t)k * 0x9E3779B1u ^ (uint32_t)rv_combo[k] * 0x85EBCA6Bu ^ psp_l32(cb + 0x1A34) * 0xC2B2AE35u;
+    uint32_t h = (uint32_t)k * 0x9E3779B1u ^ (uint32_t)n * 0x85EBCA6Bu ^ psp_l32(cb + 0x1A34) * 0xC2B2AE35u;
     h ^= h >> 15; h *= 0x2C1B3C6Du; h ^= h >> 12;
     return (int)(h % 100u) < pct[lvl];
 }
@@ -62,11 +66,20 @@ int psp_input_revenge(bool edge) {
 
 // action update 0x0894DA3C, before the handlers read the input: a human Select (Transform) pressed while staggered, or just after,
 // is the Revenge Counter's; it is taken out of the held/pressed/released and command words until released, so it never transforms
+static void rv_reset() {
+    uint32_t t = psp_l32(0x08A7DBC8u), b = guest_ptr(t) ? psp_l32(t + 4) : 0;
+    if (b == rv_base) return;
+    rv_base = b;
+    for (int i = 0; i < 4; i++) { rv_out[i] = 999; rv_in[i] = rv_combo[i] = 0; rv_want[i] = rv_live[i] = rv_press[i] = rv_swal[i] = false; sp_st[i] = sp_lock[i] = false; sp_cpu[i] = sp_n[i] = 0; sp_eact[i] = 0; }
+}
+
 static void rv_update(Ctx& c, void (*orig)(Ctx&)) {
     uint32_t cb = c.r[4], k = psp_l32(cb);
+    rv_reset();
+    if (k < 4 && rv_base) sp_input(cb, k);
     if (k < 4 && rv_base && !psp_l8(cb + 0x1690) && rv_on()) {
         int tm = battle60() ? 2 : 1;
-        if ((psp_l32(cb + 0x778) & 0x2000u) && (rv_stagger(psp_l32(cb + 0x984)) || rv_out[k] < 12 * tm)) rv_press[k] = rv_swal[k] = true;
+        if (!rv_swal[k] && (psp_l32(cb + 0x778) & 0x2000u) && (rv_stagger(psp_l32(cb + 0x984)) || rv_out[k] < 12 * tm)) rv_press[k] = rv_swal[k] = true;
         if (rv_swal[k]) {
             uint32_t any = 0;
             static const uint32_t W[6] = {0x770, 0x778, 0x77C, 0x780, 0x788, 0x78C};
@@ -80,8 +93,6 @@ static void rv_update(Ctx& c, void (*orig)(Ctx&)) {
 static void rv_forced(Ctx& c, void (*orig)(Ctx&)) {
     uint32_t cb = c.r[4], k = psp_l32(cb), act = psp_l32(cb + 0x984);
     if (k >= 4 || !rv_on()) { orig(c); return; }
-    uint32_t t = psp_l32(0x08A7DBC8u), b = guest_ptr(t) ? psp_l32(t + 4) : 0;
-    if (b != rv_base) { rv_base = b; for (int i = 0; i < 4; i++) { rv_out[i] = 999; rv_in[i] = rv_combo[i] = 0; rv_want[i] = rv_live[i] = rv_press[i] = rv_swal[i] = false; } }
     if (rv_live[k]) {
         if (act == 0x3Eu) psp_s8(cb + 0xFE7, 1);
         else { rv_live[k] = false; psp_s8(cb + 0xFE7, 0); }
@@ -93,7 +104,7 @@ static void rv_forced(Ctx& c, void (*orig)(Ctx&)) {
         if (rv_out[k] >= 20 * tm) {
             rv_combo[k]++; rv_in[k] = 0;
             int lv = cpu ? rv_cpu_level((int)k) : 0;
-            rv_want[k] = lv > 0 && rv_roll(cb, (int)k, lv);
+            rv_want[k] = lv > 0 && rv_roll(cb, (int)k, lv, rv_combo[k]);
             if (rv_want[k] && rv_logs < 40) { rv_logs++; printf("revenge: cpu lado %u nivel %d decide contraatacar (combo %d)\n", k, lv, rv_combo[k]); }
         }
         rv_out[k] = 0; rv_in[k]++;
@@ -128,4 +139,79 @@ static void rv_forced(Ctx& c, void (*orig)(Ctx&)) {
     rv_want[k] = false;
     if (rv_logs < 40) { rv_logs++; printf("revenge: lado %u %s, %s (accion 0x%X, atacante 0x%X, distancia %.2f, energia %u -> %u, pedido 0x%X, bloqueo %u)\n", k, cpu ? "cpu" : "jugador",
                                            req == 0x3Eu ? "contraataque" : "no lo tomo el juego", act, aact, dist, en, guest_ptr(tmp) ? psp_l32(tmp + 0x2D8) : 0, req, psp_l8(cb + 0x9AC)); }
+}
+
+// Super Perception: Guard + Ki blast held (mapped bits 0 and 2; Triangle also bits 23 and 28) opens the stance: guard pose, ki drains
+// 1 bar per 2 s, needs 1 team energy unit. Every tick the defence timers 0x08947A14 run, the stance keeps the game's own Z-counter
+// window +0xDB8 open (value 4, perfect timing); the dodge check 0x0891D130(atk, def) then dodges the first hit of a melee attack (and
+// counters it when the attack allows, game's 20000 ki). A dodge costs 1 unit and ends the stance. Not from behind. TTT_SZ_PERCEPTION
+static const uint32_t SP_COST = 100000u, SP_TRI = 0x10800004u;
+static int sp_logs = 0;
+
+static bool sp_on() {
+    static int on = 1, n = 0;
+    if ((n++ & 63) == 0) { const char* e = getenv("TTT_SZ_PERCEPTION"); on = e && *e ? atoi(e) : 1; }
+    uint32_t md = psp_l32(0x08B48A28u);
+    return on || (md >= 11 && md <= 13);
+}
+static uint32_t sp_energy(uint32_t cb) { uint32_t t = psp_l32(cb + 0x9D0); return guest_ptr(t) ? psp_l32(t + 0x2D8) : 0; }
+
+// from rv_update (action update, before the handlers read the input)
+static void sp_input(uint32_t cb, uint32_t k) {
+    if (!sp_on()) { sp_st[k] = false; return; }
+    bool cpu = psp_l8(cb + 0x1690) != 0, want;
+    if (cpu) {
+        float d = 0;
+        uint32_t e = rv_enemy(cb, &d), ea = e ? psp_l32(e + 0x984) : 0;
+        if (sp_cpu[k] > 0) sp_cpu[k]--;
+        if (e && rv_melee(ea) && !rv_melee(sp_eact[k]) && !sp_st[k]) {
+            int lv = rv_cpu_level((int)k);
+            sp_n[k]++;
+            if (lv > 0 && rv_roll(cb, (int)k, lv, sp_n[k] + 7919)) {
+                sp_cpu[k] = 20 * (battle60() ? 2 : 1);
+                if (sp_logs < 40) { sp_logs++; printf("percepcion: cpu lado %u nivel %d entra en postura (ataque 0x%X, distancia %.2f)\n", k, lv, ea, d); }
+            }
+        }
+        sp_eact[k] = ea;
+        want = sp_cpu[k] > 0;
+    } else {
+        uint32_t h = psp_l32(cb + 0x770);
+        want = (h & 1u) && (h & 4u);
+        if (!(h & 1u)) sp_lock[k] = false;
+    }
+    if (sp_st[k] && !want) { sp_st[k] = false; if (sp_logs < 40) { sp_logs++; printf("percepcion: lado %u sale de la postura\n", k); } }
+    if (!sp_st[k] && want && !sp_lock[k] && !rv_stagger(psp_l32(cb + 0x984))) {
+        uint32_t en = sp_energy(cb), ki = psp_l32(cb + 0x1A40);
+        if (en >= SP_COST && (int32_t)ki > 0) { sp_st[k] = true; if (sp_logs < 40) { sp_logs++; printf("percepcion: lado %u %s entra en postura (energia %u, ki %d)\n", k, cpu ? "cpu" : "jugador", en, (int)ki); } }
+        else { sp_lock[k] = true; if (sp_logs < 40) { sp_logs++; printf("percepcion: lado %u sin recursos (energia %u, ki %d)\n", k, en, (int)ki); } }
+    }
+    if (sp_st[k] && !cpu) {
+        static const uint32_t W[6] = {0x770, 0x778, 0x77C, 0x780, 0x788, 0x78C};
+        for (uint32_t o : W) psp_s32(cb + o, psp_l32(cb + o) & ~SP_TRI);
+    }
+}
+
+static void sp_timers(Ctx& c, void (*orig)(Ctx&)) {
+    uint32_t cb = c.r[4], k = psp_l32(cb);
+    orig(c);
+    if (k >= 4 || !sp_st[k]) return;
+    int32_t ki = (int32_t)psp_l32(cb + 0x1A40) - 20000 / (2 * (battle60() ? 60 : 30));
+    if (ki <= 0) { ki = 0; sp_st[k] = false; sp_lock[k] = true; if (sp_logs < 40) { sp_logs++; printf("percepcion: lado %u sin ki, postura terminada\n", k); } }
+    psp_s32(cb + 0x1A40, (uint32_t)ki);
+    if (sp_st[k]) psp_s32(cb + 0xDB8, 4);
+}
+
+static void sp_dodge(Ctx& c, void (*orig)(Ctx&)) {
+    uint32_t atk = c.r[4], def = c.r[5], k = psp_l32(def);
+    bool st = k < 4 && sp_st[k];
+    uint32_t keep = psp_l32(def + 0xDB8);
+    bool behind = st && kai_guest(c, 0x0891B084u, atk, def) != 0;
+    if (behind) psp_s32(def + 0xDB8, (uint32_t)-30);
+    orig(c);
+    if (behind) psp_s32(def + 0xDB8, keep);
+    if (!st || behind || c.r[2] != 1u) return;
+    uint32_t t = psp_l32(def + 0x9D0), en = sp_energy(def);
+    if (guest_ptr(t)) psp_s32(t + 0x2D8, en >= SP_COST ? en - SP_COST : 0);
+    sp_st[k] = false; sp_lock[k] = true; sp_cpu[k] = 0;
+    if (sp_logs < 40) { sp_logs++; printf("percepcion: lado %u esquiva (ataque 0x%X, %s, energia %u -> %u)\n", k, psp_l32(atk + 0x984), psp_l8(def + 0x100C) ? "con contragolpe" : "esquiva", en, sp_energy(def)); }
 }
