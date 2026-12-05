@@ -1305,6 +1305,14 @@ static void sn_tick() {   // local, every vblank: the select stopped drawing (ba
     if (sm.on && sm.w == sn.w) sm.on = false;
     sm_release("red: el selector ya no se dibuja"); sm_hold = true;
 }
+// a new select page: nothing of the previous select (its battle hold, hidden pages, map phase, cursor) may outlive it
+static void sm_page_new() {
+    printf("sel81: pagina nueva: antes activo %d, oculto %d, retenido %d, espera de batalla %d, fase de mapa %d/%d, mapas Sparking %d/%d, vuelta %d, ultimo %d, selector 0x%08X, W 0x%08X\n",
+           (int)sm.on, (int)sm_masked, (int)sm_hold, (int)(mc.go >= 0), (int)mp.on, (int)mp.leave, (int)mz.on, (int)mz.done, (int)sm.ret, sm.last, sm.drv, sm.w);
+    sm.on = false; sm.w = 0; sm.drv = 0; sm.last = -1; sm.ret = false;
+    sm_masked = false; sm_hold = false; mc.go = -1;
+    mp = SmMap(); mz.on = mz.done = false; mz.xt = -1;
+}
 static void sm_cursor(Ctx& c, void (*orig)(Ctx&)) {
     uint32_t o = c.r[4], w = psp_l32(o + 0x12C);
     if (sm_gp(w) && sm_net_w(w)) { sn_cursor(c, orig); return; }
@@ -1347,7 +1355,9 @@ static void sm_cursor(Ctx& c, void (*orig)(Ctx&)) {
         sm_mask(w, sm_new() && sm_vt_ok(w) && sm_rows(w, rows, cnt) && !list);
     }
     if (!sm_gp(w) || sm.on || !sm_new() || !sm_vt_ok(w)) return;
-    if (sm.w != w) { sm.w = w; sm.drv = 0; sm.last = -1; sm.ret = false; }
+    bool stale = sm.w == w && sm.drv && sm.drv != sm_cu(w, 0) && sm.drv != sm_cu(w, 1) && sm.drv != sm_cu(w, 2) && sm.drv != sm_cu(w, 3);
+    if (stale) printf("sel81: el selector 0x%08X de una seleccion anterior ya no esta en W 0x%08X (nueva pagina en la misma direccion): se empieza de cero\n", sm.drv, w);
+    if (sm.w != w || stale) { sm.w = w; sm.drv = 0; sm.last = -1; sm.ret = false; }
     uint32_t mc = sm.drv ? sm.drv : sm_cu(w, 0);
     int now = (int)psp_l32(o + 0x78);
     if (o == mc) {

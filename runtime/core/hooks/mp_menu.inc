@@ -1261,7 +1261,9 @@ static bool mpm_wrap(uint32_t dir, Ctx& c, void (*orig)(Ctx&)) {
         uint32_t s = c.r[5];
         if (s == 1 && (ac_opt == 2 || ac_back_opt)) psp_gpu_blackout(true);
         if (s == 0 || s == 2) mpm_fb_off = 1;
-        if (s == 1 && lmp_cfg_on && !mpm_battle) { mpm_back_local = 1; printf("menu: local, atras desde la seleccion de personajes: vuelve a la seleccion local\n"); }
+        bool from_battle = c.r[31] - 8 == 0x0885B2D8u;   // the scene after a battle (0x0885AF2C: pause or end menu "main menu")
+        if (s == 1 && lmp_cfg_on && !mpm_battle && from_battle) printf("menu: local, sale del combate al menu principal: termina el multijugador local\n");
+        if (s == 1 && lmp_cfg_on && !mpm_battle && !from_battle) { mpm_back_local = 1; printf("menu: local, atras desde la seleccion de personajes: vuelve a la seleccion local\n"); }
         else if ((s == 1 && !mpm_battle) || (s == 4 && !mpm_back_local)) { psp_local_join(0); lmp_cfg_on = 0; mpm_back_local = 0; }
         static int n = 0;
         if (n++ < 40) printf("menu: escena -> %u (desde 0x%08X), actual %u, pagina inicial %u\n", s, c.r[31] - 8, psp_l32(c.r[4] + 0x10), psp_l32(c.r[4] + 0x14));
