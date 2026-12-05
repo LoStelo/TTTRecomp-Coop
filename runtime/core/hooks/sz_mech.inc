@@ -228,10 +228,36 @@ static uint32_t sp_cb_slot(uint32_t slot) {
     return 0;
 }
 static int sp_blogs = 0;
+// SZ smash reflect (TTT_SZ_SMASH, always on online): during the charged smash (actions 0x4D..0x5D: charge, full charge, from a dash)
+// TryReflect 0x089218A8 runs with the reflect pulse +0xFE0 (flag 0x76, BT3 0x52) raised, so a ki blast from the front goes back
+static bool sm_on() {
+    static int on = 1, n = 0;
+    if ((n++ & 63) == 0) { const char* e = getenv("TTT_SZ_SMASH"); on = e && *e ? atoi(e) : 1; }
+    uint32_t md = psp_l32(0x08B48A28u);
+    return on || (md >= 11 && md <= 13);
+}
+static int sm_logs = 0;
+static void sm_reflect(Ctx& c, void (*orig)(Ctx&), uint32_t cb, uint32_t hit) {
+    uint32_t k = psp_l32(cb), act = psp_l32(cb + 0x984);
+    uint8_t keep = psp_l8(cb + 0xFE0);
+    psp_s8(cb + 0xFE0, 1);
+    orig(c);
+    psp_s8(cb + 0xFE0, keep);
+    if (sm_logs < 30) {
+        sm_logs++;
+        uint32_t a = guest_ptr(hit) ? psp_l32(hit + 0x78) : 0;
+        printf("golpetazo: rafaga contra lado %u, reflejo -> %u (accion 0x%X, anim 0x%X, tipo %d, vida %d, flag f1 %u, aturdido %d)\n", k, c.r[2], act, psp_l32(cb + 0x9B0),
+               guest_ptr(a) ? (int)(int16_t)psp_l16(a + 0x1A) : -1, (int)psp_l32(cb + 0x1A34), (uint32_t)(psp_l8(cb + 0xEB9) | psp_l8(cb + 0x105B)), (int)psp_l32(cb + 0xCEC));
+    }
+}
 static void sp_blast(Ctx& c, void (*orig)(Ctx&), uint32_t dir) {
     uint32_t cb = sp_cb_slot(c.r[4]), hit = c.r[5];
     uint32_t k = cb ? psp_l32(cb) : 9;
     bool st = k < 4 && sp_st[k];
+    if (!st && dir == 0x089218A8u && cb) {
+        uint32_t act = psp_l32(cb + 0x984);
+        if (act >= 0x4Du && act <= 0x5Du && sm_on()) { sm_reflect(c, orig, cb, hit); return; }
+    }
     if (!st) { orig(c); return; }
     uint32_t keep = psp_l32(cb + 0xDB8), info = 0, kind = 0;
     if (dir == 0x0892557Cu) psp_s32(cb + 0xDB8, (uint32_t)-30);
