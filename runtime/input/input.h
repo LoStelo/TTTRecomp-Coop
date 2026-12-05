@@ -13,6 +13,7 @@ int psp_input_clash();
 int psp_input_prompt(int* codes, int max, uint32_t* serial);
 int psp_input_prompt_of(int k, int* codes, int max, uint32_t* serial);
 float psp_input_grab_dist();
+int psp_input_revenge(bool edge);
 static int input_log = -1;
 static bool input_log_on() { if (input_log < 0) { const char* e = getenv("TTT_INPUT_LOG"); input_log = e ? atoi(e) : 0; } return input_log > 0; }
 
@@ -713,13 +714,22 @@ static void engine(int ctx, bool focused, bool mouse_ok, uint32_t* b, float* sx,
     bool wheel = ctx == CTX_BATTLE && eng == eng_st && input_wheel_on() && tw_ready;
     bool tw_zk = wheel && binds_strength(binds_of(A_B_TRANSF, false), false, focused, mouse_ok, nullptr) >= 0.5f;
     bool tw_r3 = wheel && !tw_zk && binds_strength(binds_of(A_B_TRANSF, true), true, focused, mouse_ok, nullptr) >= 0.5f;
+    // taking a combo: the Transform press is the Revenge Counter (Select tap at once); that press opens no wheel and sends nothing else
+    static bool rv_prev = false, rv_fired = false;
+    bool rv_k = ctx == CTX_BATTLE && eng == eng_st && binds_strength(binds_of(A_B_TRANSF, false), false, focused, mouse_ok, nullptr) >= 0.5f;
+    bool rv_p = ctx == CTX_BATTLE && eng == eng_st && !rv_k && binds_strength(binds_of(A_B_TRANSF, true), true, focused, mouse_ok, nullptr) >= 0.5f;
+    bool rv_held = rv_k || rv_p;
+    if (!rv_held) rv_fired = false;
+    else if (!rv_prev && psp_input_revenge(true)) { macro_start(A_B_TRANSF, rv_k ? 1 : 0, D_NONE, false); rv_fired = true; }
+    if (rv_fired) tw_zk = tw_r3 = false;
+    rv_prev = rv_held;
     if (eng == eng_st) tw_input(tw_zk, tw_r3, focused, mouse_ok, clash);
     for (int a = 0; a < N_ACTIONS; a++) {
         const Action& A = ACT[a];
         if (TAB_CTX[A.tab] != ctx) { eng->act_prev[a][0] = eng->act_prev[a][1] = false; eng->act_v[a][0] = eng->act_v[a][1] = 0; continue; }
         for (int d = 0; d < 2; d++) {
             int kind = d == 0 ? A.k_pad : A.k_kb, mod = d == 0 ? A.mod_pad : A.mod_kb;
-            if (kind == K_NONE || (wheel && tw_skip(a, d, tw_zk, tw_r3))) { eng->act_v[a][d] = 0; eng->act_prev[a][d] = false; continue; }
+            if (kind == K_NONE || (wheel && tw_skip(a, d, tw_zk, tw_r3)) || (rv_fired && a == A_B_TRANSF)) { eng->act_v[a][d] = 0; eng->act_prev[a][d] = false; continue; }
             bool modok = mod < 0 || mod_held(mod, d, focused, mouse_ok);
             float v = modok ? binds_strength(binds_of(a, d == 0), d == 0, focused, mouse_ok, mod < 0 ? &consumed[d] : nullptr) : 0.0f;
             eng->act_v[a][d] = v;

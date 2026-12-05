@@ -7,6 +7,7 @@
 #include "core/hooks/clash.inc"
 #include "core/hooks/kaioken.inc"
 #include "core/hooks/ai_master.inc"
+#include "core/hooks/sz_mech.inc"
 #include "core/hooks/step_rules.inc"
 #include "core/hooks/step_census.inc"
 #include "core/hooks/vfx_gate.inc"

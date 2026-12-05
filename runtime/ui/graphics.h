@@ -10,7 +10,7 @@ static const int GW_MSAA[] = {0, 0, 2, 4, 8, 4}, GW_FXAA[] = {0, 1, 0, 0, 0, 1};
 static const int GW_CURSOR_S[] = {0, 1, 3, 5, 10};
 static const int GW_WATER_V[] = {0, 2, 1, 3};   // TTT_WATER: 0 off, 1 full (the old on), 2 BT3, 3 enhanced (BT3 + water shader)
 
-struct GwValues { int size, scale, filter, sharpness, outline, lod, gpu, vsync, fps, floating, bars, charge, discord, names, soft, cel, bolts, water, smooth, bloom, vfxmap, olmode, msaa, texf, mblur, lip, blink, dyncol, sel3d, genr, genq, skipcr, trwait, blastend, glow, camsil, bt3fx, atm, sun, cursor, hud, barsback, bt3cam, trwheel, map3d, genm, textn, celglow, sndw, selv, storm, bubbles, haze, rain, wet, chg2, smotion, impact, fpsc, selentry, selstyle, aclash, kaioken, afximp, afxol, afxtr, afxmt; };
+struct GwValues { int size, scale, filter, sharpness, outline, lod, gpu, vsync, fps, floating, bars, charge, discord, names, soft, cel, bolts, water, smooth, bloom, vfxmap, olmode, msaa, texf, mblur, lip, blink, dyncol, sel3d, genr, genq, skipcr, trwait, blastend, glow, camsil, bt3fx, atm, sun, cursor, hud, barsback, bt3cam, trwheel, map3d, genm, textn, celglow, sndw, selv, storm, bubbles, haze, rain, wet, chg2, smotion, impact, fpsc, selentry, selstyle, aclash, kaioken, szrev, afximp, afxol, afxtr, afxmt; };
 static GwValues gw_v, gw_start, gw_prev;
 static bool gw_loaded = false;   // gw_start read once (this window or the settings menu)
 static int gw_prev_fit = 2; static bool gw_prev_fullscreen = false;
@@ -69,6 +69,7 @@ static void gw_read() {
     gw_v.blastend = gw_env("TTT_BLAST_END", 1) != 0;
     gw_v.aclash = gw_env("TTT_AIR_CLASH", 1) != 0;
     gw_v.kaioken = gw_env("TTT_KAIOKEN", 1) != 0;
+    gw_v.szrev = gw_env("TTT_SZ_REVENGE", 1) != 0;
     gw_v.afximp = gw_env("TTT_AFX_IMPACT", 1) != 0; gw_v.afxol = gw_env("TTT_AFX_OUTLINE", 1) != 0; gw_v.afxtr = gw_env("TTT_AFX_TRAIL", 1) != 0; gw_v.afxmt = gw_env("TTT_AFX_METAL", 1) != 0;
     gw_v.glow = gw_env("TTT_TEAM_GLOW", 0) != 0;
     gw_v.camsil = gw_env("TTT_CAM_SILHOUETTE", 0) != 0;
@@ -140,6 +141,8 @@ static void gw_save() {
     _putenv_s("TTT_AIR_CLASH", gw_v.aclash ? "1" : "0");
     fprintf(f, "TTT_KAIOKEN=%d\n", gw_v.kaioken);
     _putenv_s("TTT_KAIOKEN", gw_v.kaioken ? "1" : "0");
+    fprintf(f, "TTT_SZ_REVENGE=%d\n", gw_v.szrev);
+    _putenv_s("TTT_SZ_REVENGE", gw_v.szrev ? "1" : "0");
     fprintf(f, "TTT_AFX_IMPACT=%d\nTTT_AFX_OUTLINE=%d\nTTT_AFX_TRAIL=%d\nTTT_AFX_METAL=%d\n", gw_v.afximp, gw_v.afxol, gw_v.afxtr, gw_v.afxmt);
     _putenv_s("TTT_AFX_IMPACT", gw_v.afximp ? "1" : "0"); _putenv_s("TTT_AFX_OUTLINE", gw_v.afxol ? "1" : "0"); _putenv_s("TTT_AFX_TRAIL", gw_v.afxtr ? "1" : "0"); _putenv_s("TTT_AFX_METAL", gw_v.afxmt ? "1" : "0");
     fprintf(f, "TTT_TEAM_GLOW=%d\n", gw_v.glow);

@@ -615,6 +615,8 @@ static void ov_game_page(std::vector<OvRow>& r, GwValues& g) {
         r.push_back(ov_gw("Aerial clash", "Choque aéreo", &g.aclash, OFF()));
         r.push_back(ov_gw("Kaio-ken by levels", "Kaio-ken por niveles", &g.kaioken, OFF()));
         r.push_back(ov_exp(ov_gw("Two-phase charge (SZ)", "Carga en dos fases (SZ)", &g.chg2, OFF())));
+        r.push_back(ov_head("SZ mechanics", "Mecánicas SZ"));
+        r.push_back(ov_gw("Revenge Counter", "Revenge Counter", &g.szrev, OFF()));
         r.push_back(ov_head("Camera", "Cámara"));
         r.push_back(ov_gw("BT3 camera", "Cámara BT3", &g.bt3cam, OFF()));
         r.push_back(ov_gw("Original close-cam silhouette", "Silueta original en cámara cercana", &g.camsil, OFF()));
@@ -830,6 +832,7 @@ static const OvDesc OV_DESC[] = {
     {"Metallic body", "Animations can give the fighter a shiny metallic look.", "Las animaciones pueden dar al luchador un aspecto metálico brillante."},
     {"Aerial clash", "Two fighters in Sparking mode colliding in a dash start BT3's aerial clash.", "Dos luchadores en modo Sparking que chocan en acometida inician el choque aéreo de BT3."},
     {"Kaio-ken by levels", "Using Kaio-ken again raises it up to x20: stronger at every level, with a higher cost.", "Usar el Kaio-ken otra vez lo sube hasta x20: más fuerte en cada nivel, con un costo mayor."},
+    {"Revenge Counter", "Transform button while taking a combo: counterattack for 2 energy. Always on online.", "Botón de transformar mientras recibes un combo: contraataque por 2 de energía. Siempre activo en línea."},
     {"Quick blast recovery (fix)", "Recover quickly after a blast attack. Fixes an error of the original game.", "Recuperarse rápido tras un ataque blast. Corrige un error del juego original."},
     {"Two-phase charge (SZ)", "Ki charge in two phases with its own effects, based on Sparking Zero.", "Carga de ki en dos fases con sus propios efectos, basada en Sparking Zero."},
     {"Renders from 3D", "Creates the character pictures of the menus from their 3D models.", "Crea las imágenes de los personajes en los menús a partir de sus modelos 3D."},

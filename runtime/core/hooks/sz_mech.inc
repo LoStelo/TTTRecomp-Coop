@@ -1,0 +1,131 @@
+// SZ mechanics (item 88). Revenge Counter: R3 / Z (game Select, pressed word +0x778 bit 13) while staggered by a melee combo
+// (actions 0xCE..0xD4, handler 0x089587C8), facing the attacker (0x0891B084), 2 team energy units: raises the game's counter
+// pulse flag (+0x100B, BT3 0x7B) before the forced-action check 0x0894A614 -> action 0x3E (anim 0xEC, then evasion attack
+// 0x0898784C). During 0x3E the repel pulse (+0xFE7, BT3 0x59, read by 0x0891BD20) bounces every hit. TTT_SZ_REVENGE, always on online
+static const uint32_t RV_COST = 200000u;
+static int rv_out[4], rv_in[4], rv_combo[4], rv_logs = 0;
+static bool rv_want[4], rv_live[4], rv_press[4], rv_swal[4];
+static uint32_t rv_base = 0;
+
+static bool rv_on() {
+    static int on = 1, n = 0;
+    if ((n++ & 63) == 0) { const char* e = getenv("TTT_SZ_REVENGE"); on = e && *e ? atoi(e) : 1; }
+    uint32_t md = psp_l32(0x08B48A28u);
+    return on || (md >= 11 && md <= 13);
+}
+static bool rv_stagger(uint32_t a) { return a >= 0xCEu && a <= 0xD4u; }
+static bool rv_melee(uint32_t a) { return a >= 0x49u && a <= 0xBBu; }
+
+static uint32_t rv_enemy(uint32_t cb, float* dist) {
+    uint32_t t = psp_l32(0x08A7DBC8u), b = guest_ptr(t) ? psp_l32(t + 4) : 0, em = entity_of(cb), best = 0;
+    int n = guest_ptr(t) ? (int)psp_l32(t) : 0;
+    if (!guest_ptr(b) || !em || n <= 0 || n > 8) return 0;
+    uint32_t team = psp_l32(cb + 4);
+    for (int i = 0; i < n; i++) {
+        uint32_t o = b + i * 0x1A90u, eo;
+        if (o == cb || !psp_l32(o + 0xC) || psp_l32(o + 4) == team || !(eo = entity_of(o))) continue;
+        float dx = lf(eo + 0x950) - lf(em + 0x950), dy = lf(eo + 0x954) - lf(em + 0x954), dz = lf(eo + 0x958) - lf(em + 0x958);
+        float d = std::sqrt(dx * dx + dy * dy + dz * dz);
+        if (!best || d < *dist) { best = o; *dist = d; }
+    }
+    return best;
+}
+
+// CPU: one deterministic roll per combo (Strong 15 %, Very strong 30 %, Maestro 50 %), reaction after 14 / 10 / 6 ticks of 30 Hz
+static int rv_cpu_level(int k) {
+    uint32_t w = psp_l32(0x08A7B878u);
+    if (!guest_ptr(w)) return 0;
+    if (ai_master[k]) return 3;
+    int lv = (int)psp_l32(w + k * 0x5B0u + 0xE0u);
+    return lv >= 29 ? 2 : lv >= 21 ? 1 : 0;
+}
+static bool rv_roll(uint32_t cb, int k, int lvl) {
+    static const int pct[4] = {0, 15, 30, 50};
+    uint32_t h = (uint32_t)k * 0x9E3779B1u ^ (uint32_t)rv_combo[k] * 0x85EBCA6Bu ^ psp_l32(cb + 0x1A34) * 0xC2B2AE35u;
+    h ^= h >> 15; h *= 0x2C1B3C6Du; h ^= h >> 12;
+    return (int)(h % 100u) < pct[lvl];
+}
+
+// input thread: the local fighter is staggered by a combo (the wheel then lets Transform through as the game's Select)
+int psp_input_revenge(bool edge) {
+    uint32_t t = psp_l32(0x08A7DBC8u), b = guest_ptr(t) ? psp_l32(t + 4) : 0;
+    int n = guest_ptr(t) ? (int)psp_l32(t) : 0;
+    if (!guest_ptr(b) || n <= 0 || n > 8 || !rv_on()) return 0;
+    uint32_t me = 0;
+    for (int i = 0; i < n && !me; i++) if ((int)psp_l32(b + i * 0x1A90u + 0x2C) == local_slot_cache) me = b + i * 0x1A90u;
+    if (!me || psp_l8(me + 0x1690)) for (int i = 0; i < n; i++) { uint32_t o = b + i * 0x1A90u; if (psp_l32(o + 0xC) && !psp_l8(o + 0x1690)) { me = o; break; } }
+    int r = me && rv_stagger(psp_l32(me + 0x984)) ? 1 : 0;
+    static int lg = 0;
+    if (edge && lg < 30) { lg++; printf("revenge: tecla de transformar, luchador local %d (ranura %d, cache %d) accion 0x%X -> %s\n", me ? (int)psp_l32(me) : -1, me ? (int)psp_l32(me + 0x2C) : -1, local_slot_cache, me ? psp_l32(me + 0x984) : 0, r ? "contraataque" : "rueda"); }
+    return r;
+}
+
+// action update 0x0894DA3C, before the handlers read the input: a human Select (Transform) pressed while staggered, or just after,
+// is the Revenge Counter's; it is taken out of the held/pressed/released and command words until released, so it never transforms
+static void rv_update(Ctx& c, void (*orig)(Ctx&)) {
+    uint32_t cb = c.r[4], k = psp_l32(cb);
+    if (k < 4 && rv_base && !psp_l8(cb + 0x1690) && rv_on()) {
+        int tm = battle60() ? 2 : 1;
+        if ((psp_l32(cb + 0x778) & 0x2000u) && (rv_stagger(psp_l32(cb + 0x984)) || rv_out[k] < 12 * tm)) rv_press[k] = rv_swal[k] = true;
+        if (rv_swal[k]) {
+            uint32_t any = 0;
+            static const uint32_t W[6] = {0x770, 0x778, 0x77C, 0x780, 0x788, 0x78C};
+            for (uint32_t o : W) { uint32_t w = psp_l32(cb + o); any |= w; psp_s32(cb + o, w & ~0x2000u); }
+            if (!(any & 0x2000u)) rv_swal[k] = false;
+        }
+    }
+    orig(c);
+}
+
+static void rv_forced(Ctx& c, void (*orig)(Ctx&)) {
+    uint32_t cb = c.r[4], k = psp_l32(cb), act = psp_l32(cb + 0x984);
+    if (k >= 4 || !rv_on()) { orig(c); return; }
+    uint32_t t = psp_l32(0x08A7DBC8u), b = guest_ptr(t) ? psp_l32(t + 4) : 0;
+    if (b != rv_base) { rv_base = b; for (int i = 0; i < 4; i++) { rv_out[i] = 999; rv_in[i] = rv_combo[i] = 0; rv_want[i] = rv_live[i] = rv_press[i] = rv_swal[i] = false; } }
+    if (rv_live[k]) {
+        if (act == 0x3Eu) psp_s8(cb + 0xFE7, 1);
+        else { rv_live[k] = false; psp_s8(cb + 0xFE7, 0); }
+    }
+    int tm = battle60() ? 2 : 1;
+    bool cpu = psp_l8(cb + 0x1690) != 0, stag = rv_stagger(act), press = false;
+    if (!stag) { if (rv_out[k] < 999) rv_out[k]++; }
+    else {
+        if (rv_out[k] >= 20 * tm) {
+            rv_combo[k]++; rv_in[k] = 0;
+            int lv = cpu ? rv_cpu_level((int)k) : 0;
+            rv_want[k] = lv > 0 && rv_roll(cb, (int)k, lv);
+            if (rv_want[k] && rv_logs < 40) { rv_logs++; printf("revenge: cpu lado %u nivel %d decide contraatacar (combo %d)\n", k, lv, rv_combo[k]); }
+        }
+        rv_out[k] = 0; rv_in[k]++;
+    }
+    if (cpu) {
+        static const int delay[4] = {0, 14, 10, 6};
+        press = stag && rv_want[k] && rv_in[k] >= delay[rv_cpu_level((int)k)] * tm;
+    } else { press = rv_press[k]; rv_press[k] = false; }
+    if (!press) { orig(c); return; }
+    float dist = 0;
+    uint32_t atk = rv_enemy(cb, &dist), aact = atk ? psp_l32(atk + 0x984) : 0, tmp = psp_l32(cb + 0x9D0);
+    uint32_t en = guest_ptr(tmp) ? psp_l32(tmp + 0x2D8) : 0;
+    bool behind = atk && kai_guest(c, 0x0891B084u, atk, cb) != 0;
+    const char* why = !stag ? "no esta recibiendo un combo" : !atk ? "sin atacante" : !rv_melee(aact) ? "el atacante no golpea cuerpo a cuerpo"
+                    : behind ? "golpe por la espalda" : en < RV_COST ? "energia insuficiente" : nullptr;
+    if (why) {
+        if ((stag || !cpu) && rv_logs < 40) { rv_logs++; printf("revenge: lado %u %s, rechazado: %s (accion 0x%X, atacante 0x%X, distancia %.2f, energia %u)\n", k, cpu ? "cpu" : "jugador", why, act, aact, dist, en); }
+        if (cpu) rv_want[k] = false;
+        orig(c);
+        return;
+    }
+    uint8_t old = psp_l8(cb + 0x100B);
+    psp_s8(cb + 0x100B, 1);
+    orig(c);
+    psp_s8(cb + 0x100B, old);
+    uint32_t req = psp_l32(cb + 0x988);
+    if (req == 0x3Eu) {
+        psp_s32(tmp + 0x2D8, en - RV_COST);
+        psp_s32(cb + 0x1744, 3); psp_s32(cb + 0x1748, 0);
+        rv_live[k] = true;
+    }
+    rv_want[k] = false;
+    if (rv_logs < 40) { rv_logs++; printf("revenge: lado %u %s, %s (accion 0x%X, atacante 0x%X, distancia %.2f, energia %u -> %u, pedido 0x%X, bloqueo %u)\n", k, cpu ? "cpu" : "jugador",
+                                           req == 0x3Eu ? "contraataque" : "no lo tomo el juego", act, aact, dist, en, guest_ptr(tmp) ? psp_l32(tmp + 0x2D8) : 0, req, psp_l8(cb + 0x9AC)); }
+}

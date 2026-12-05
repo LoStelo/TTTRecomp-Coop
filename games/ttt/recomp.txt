@@ -44,6 +44,7 @@
 0x08863850 0x0887219C 0x08871394 0x089CE9D4  # CPU level Maestro: AI ScaleByLevel, AI side tick, AI SetLevel, level mapper (ai_master.inc)
 0x08A09BF4 0x08871C2C 0x089CEA44  # CPU level Maestro in the original menus: game room overview, AI GetLevel, level index (ai_master.inc)
 0x08A24EDC 0x08871430             # CPU level Maestro: training pause CPU submenu input, AI SetType (ai_master.inc; 7th row drawn in the 0x08834518 wrapper)
+0x0894A614 0x0894DA3C             # SZ Revenge Counter: forced-action check, action update (sz_mech.inc)
 0x089AE0A4 0x089AE1FC 0x088A0584  # object create / destroy, class 6 owner init (TTT_OBJ_LOG diagnostic)
 0x088FE410 0x088FE4E8 0x088FE3BC  # battle arena alloc / reset / teardown (arena_room)
 0x088B4EF0 0x08902B40             # render slot table
