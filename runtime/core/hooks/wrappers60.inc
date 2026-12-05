@@ -2204,7 +2204,7 @@ static void psp_wrap_body(uint32_t dir, Ctx& c, void (*orig)(Ctx&)) {
     if (dir == 0x0894DA3Cu) { rv_update(c, orig); return; }
     if (dir == 0x08947A14u) { sp_timers(c, orig); return; }   // SZ Super Perception (sz_mech.inc)
     if (dir == 0x0891D130u) { sp_dodge(c, orig); return; }
-    if (dir == 0x08925D30u || dir == 0x08921BACu) { sp_blast(c, orig, dir == 0x08921BACu); return; }
+    if (dir == 0x0892557Cu || dir == 0x08925D30u || dir == 0x089218A8u || dir == 0x08921BACu) { sp_blast(c, orig, dir); return; }
     if (!battle60()) { if (dir == 0x08901E10u) { nt_sample(c.r[4]); st_walk30(); nt_depth++; orig(c); nt_depth--; return; } orig(c); return; }
     if (dir == 0x08901E10u || dir == 0x08901ECCu) { tasks(c, dir); return; }
     if (dir == 0x089B1A58u) {                 // animation events: with animation at half a frame per tick, the tick that does not cross

@@ -46,7 +46,7 @@
 0x08A24EDC 0x08871430             # CPU level Maestro: training pause CPU submenu input, AI SetType (ai_master.inc; 7th row drawn in the 0x08834518 wrapper)
 0x0894A614 0x0894DA3C             # SZ Revenge Counter: forced-action check, action update (sz_mech.inc)
 0x08947A14 0x0891D130             # SZ Super Perception: defence timers, dodge check (sz_mech.inc)
-0x08925D30 0x08921BAC             # SZ Super Perception: ki blast deflect, absorb (sz_mech.inc)
+0x08925D30 0x08921BAC 0x0892557C 0x089218A8  # SZ Super Perception: ki blast deflect, absorb, dodge, reflect (sz_mech.inc)
 0x089AE0A4 0x089AE1FC 0x088A0584  # object create / destroy, class 6 owner init (TTT_OBJ_LOG diagnostic)
 0x088FE410 0x088FE4E8 0x088FE3BC  # battle arena alloc / reset / teardown (arena_room)
 0x088B4EF0 0x08902B40             # render slot table

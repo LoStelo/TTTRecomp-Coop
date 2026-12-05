@@ -217,17 +217,38 @@ static void sp_dodge(Ctx& c, void (*orig)(Ctx&)) {
 }
 
 // ki blasts in the stance: the game's perfect deflect window +0xDC4 (guard flag + window, 5 ticks when its input is timed) stays open,
-// so TryDeflect 0x08925D30(entity slot, hit) knocks the blast back (absorbing characters: TryAbsorb 0x08921BAC). 1 unit, stance ends
-static void sp_blast(Ctx& c, void (*orig)(Ctx&), bool absorb) {
-    uint32_t slot = c.r[4], t = psp_l32(0x08A7DBC8u), b = guest_ptr(t) ? psp_l32(t + 4) : 0, cb = 0;
+// so TryDeflect 0x08925D30(entity slot, hit) knocks the blast back (absorbing characters: TryAbsorb 0x08921BAC). 1 unit, stance ends.
+// Order in 0x0885CB60: TryDodge 0x0892557C, TryDeflect, TryReflect 0x089218A8, TryAbsorb; in the stance TryDodge runs with the
+// Z-counter window shut so the blast reaches the deflect; deflect and absorb also need the guard-ready pulse +0xFCF (BT3 0x41, set by
+// the game only in the guard recoil animations), raised for that call
+static uint32_t sp_cb_slot(uint32_t slot) {
+    uint32_t t = psp_l32(0x08A7DBC8u), b = guest_ptr(t) ? psp_l32(t + 4) : 0;
     int n = guest_ptr(t) ? (int)psp_l32(t) : 0;
-    for (int i = 0; guest_ptr(b) && i < n && i < 8 && !cb; i++) if (psp_l32(b + i * 0x1A90u + 0xC) && psp_l32(b + i * 0x1A90u + 0x2C) == slot) cb = b + i * 0x1A90u;
+    for (int i = 0; guest_ptr(b) && i < n && i < 8; i++) if (psp_l32(b + i * 0x1A90u + 0xC) && psp_l32(b + i * 0x1A90u + 0x2C) == slot) return b + i * 0x1A90u;
+    return 0;
+}
+static int sp_blogs = 0;
+static void sp_blast(Ctx& c, void (*orig)(Ctx&), uint32_t dir) {
+    uint32_t cb = sp_cb_slot(c.r[4]), hit = c.r[5];
     uint32_t k = cb ? psp_l32(cb) : 9;
     bool st = k < 4 && sp_st[k];
+    if (!st) { orig(c); return; }
+    uint32_t keep = psp_l32(cb + 0xDB8), info = 0, kind = 0;
+    if (dir == 0x0892557Cu) psp_s32(cb + 0xDB8, (uint32_t)-30);
+    uint8_t gk = psp_l8(cb + 0xFCF);
+    bool ready = dir == 0x08925D30u || dir == 0x08921BACu;
+    if (ready) psp_s8(cb + 0xFCF, 1);
+    if (dir == 0x08925D30u && guest_ptr(hit)) { info = kai_guest(c, 0x089A0EC0u, hit); uint32_t a = psp_l32(hit + 0x78); kind = guest_ptr(a) ? (uint32_t)(int32_t)(int16_t)psp_l16(a + 0x1A) : 0xFFFF; }
     orig(c);
-    if (!st || c.r[2] == 0) return;
+    if (dir == 0x0892557Cu) psp_s32(cb + 0xDB8, keep);
+    if (ready) psp_s8(cb + 0xFCF, gk);
+    const char* nm = dir == 0x0892557Cu ? "esquiva" : dir == 0x08925D30u ? "desvio" : dir == 0x089218A8u ? "reflejo" : "absorcion";
+    if (sp_blogs < 40) { sp_blogs++; printf("percepcion: rafaga contra lado %u, %s -> %u (+0x10 %u, +0x64 %u, tipo %d, marcas %X, guardia %u, ventana %d)\n", k, nm, c.r[2],
+                                             guest_ptr(hit) ? psp_l32(hit + 0x10) : 0, guest_ptr(hit) ? psp_l32(hit + 0x64) : 0, (int)kind, info,
+                                             (uint32_t)(psp_l8(cb + 0xE2D) | psp_l8(cb + 0xFCF)), (int)psp_l32(cb + 0xDC4)); }
+    if (c.r[2] == 0 || dir == 0x0892557Cu) return;
     uint32_t tm = psp_l32(cb + 0x9D0), en = sp_energy(cb);
     if (guest_ptr(tm)) psp_s32(tm + 0x2D8, en >= SP_COST ? en - SP_COST : 0);
     sp_st[k] = false; sp_lock[k] = true; sp_cpu[k] = 0;
-    if (sp_logs < 40) { sp_logs++; printf("percepcion: lado %u %s una rafaga (energia %u -> %u)\n", k, absorb ? "absorbe" : "devuelve", en, sp_energy(cb)); }
+    if (sp_logs < 40) { sp_logs++; printf("percepcion: lado %u %s una rafaga (energia %u -> %u)\n", k, dir == 0x08921BACu ? "absorbe" : "devuelve", en, sp_energy(cb)); }
 }
