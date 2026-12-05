@@ -147,6 +147,7 @@ static void cl_fill(const Ctx& c, uint32_t o) {
                 sk = b;
             }
         }
+        if (i < 2) sn = kai_list_name(cl_f, i, sn);   // Kaio-ken: the next multiplier
         v[nv++] = {cl_kind(sk), i, sn, sk};
     }
     if (six && nv < 6) { uint32_t dk, dn; cl_dex(&dk, &dn); v[nv++] = {cl_kind(dk), 99, dn, dk}; }
@@ -203,6 +204,7 @@ static void cl_costs(const Ctx& c) {
         else if (cl_type[r] == 0 && i >= 0 && i <= 1) { cost = (int)hud_guest(c, 0x089A42B0u, cl_f, (uint32_t)i); lock = en < cost; }
         else if (cl_type[r] == 1 && i >= 2 && i <= 3) { cost = (int)hud_guest(c, 0x089A25D8u, cl_f, (uint32_t)i); lock = ki < cost; }
         else cl_type[r] = 2;
+        if (cl_type[r] == 0 && kai_blocked(cl_f, i)) { cost = 0; lock = true; }   // Kaio-ken at x20 or locked: no cost digits
         cl_cost[r] = cost; cl_lock[r] = lock;
         int key = cost * 2 + lock;
         if (key != seen[r] && logs < 60) {
