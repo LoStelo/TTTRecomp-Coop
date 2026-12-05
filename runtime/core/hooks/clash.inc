@@ -23,41 +23,28 @@ static void gc_regions() {
 // a 0x6B / 0x6C mix (BT3 0x48, story only) = aerial clash (flag 0x86, actions 0x10A/0x10B, states 0xB..0xD). With both fighters in
 // sparking (flag 0x13) one of them shows 0x6C for this check. Gameplay: always on in network battles
 static bool ac_f(uint32_t cb, int n) { return (psp_l8(cb + 0xDC8u + n) | psp_l8(cb + 0xF6Au + n)) != 0; }
-// SZ Speed Impact (TTT_SZ_SPEED, always on in network battles): any two dashes colliding head-on start the aerial clash, without
-// Sparking; 10 s between two of them (rush clash meanwhile). Exchange window by CPU level: easy up to Normal, medium Strong/Very strong
-// and between humans, hard Maestro
+// aerial clash exchange window by CPU level: easy up to Normal, medium Strong/Very strong and between humans, hard Maestro
 static int rv_cpu_level(int k);
-static int si_cool = 0, si_logs = 0;
-static uint32_t si_t = 0;
-static bool si_on() {
+static int pw_st[4];
+static int si_logs = 0;
+static bool ac_on() {
     static int on = 1, n = 0;
-    if ((n++ & 63) == 0) { const char* e = getenv("TTT_SZ_SPEED"); on = e && *e ? atoi(e) : 1; }
+    if ((n++ & 63) == 0) { const char* e = getenv("TTT_AIR_CLASH"); on = e && *e ? atoi(e) : 1; }
     uint32_t md = psp_l32(0x08B48A28u);
     return on || (md >= 11 && md <= 13);
 }
 static void ac_check(Ctx& c, void (*orig)(Ctx&)) {
-    static int on = 1, n = 0;
-    if ((n++ & 63) == 0) { const char* e = getenv("TTT_AIR_CLASH"); on = e && *e ? atoi(e) : 1; }
-    uint32_t md = psp_l32(0x08B48A28u), t = psp_l32(0x08A7DBC8u);
-    bool net = md >= 11 && md <= 13;
-    bool air = on || net, spd = si_on();
-    if ((!air && !spd) || t < 0x08800000u || t >= 0x10000000u) { orig(c); return; }
+    uint32_t t = psp_l32(0x08A7DBC8u);
+    if (!ac_on() || t < 0x08800000u || t >= 0x10000000u) { orig(c); return; }
     uint32_t cnt = psp_l32(t), base = psp_l32(t + 4), sw[4];
     int ns = 0;
-    bool spk[4];
     for (uint32_t i = 0; i < cnt && i < 4; i++) {
         uint32_t a = base + 0x1A90u * i;
         int oi = (int)psp_l32(a + 0x14);
         if (!psp_l32(a + 0xC) || oi <= (int)i || oi >= (int)cnt) continue;
         uint32_t b = base + 0x1A90u * (uint32_t)oi;
         if (!psp_l32(b + 0xC) || (int)psp_l32(b + 0x14) != (int)i) continue;
-        if (!ac_f(a, 0x6B) || !ac_f(b, 0x6B) || ac_f(a, 0x6C) || ac_f(b, 0x6C)) continue;
-        bool sp = ac_f(a, 0x13) && ac_f(b, 0x13);
-        if (!(air && sp) && !(spd && si_cool == 0)) {
-            if (spd && si_logs < 30) { si_logs++; printf("speed impact: en espera (%d ticks), choque de acometidas normal\n", si_cool); }
-            continue;
-        }
-        spk[ns] = sp;
+        if (!ac_f(a, 0x6B) || !ac_f(b, 0x6B) || ac_f(a, 0x6C) || ac_f(b, 0x6C) || !ac_f(a, 0x13) || !ac_f(b, 0x13)) continue;
         psp_s8(a + 0xDC8u + 0x6C, psp_l8(a + 0xDC8u + 0x6B)); psp_s8(a + 0xF6Au + 0x6C, psp_l8(a + 0xF6Au + 0x6B));
         psp_s8(a + 0xDC8u + 0x6B, 0); psp_s8(a + 0xF6Au + 0x6B, 0);
         sw[ns++] = a;
@@ -68,8 +55,7 @@ static void ac_check(Ctx& c, void (*orig)(Ctx&)) {
         psp_s8(a + 0xDC8u + 0x6B, psp_l8(a + 0xDC8u + 0x6C)); psp_s8(a + 0xF6Au + 0x6B, psp_l8(a + 0xF6Au + 0x6C));
         psp_s8(a + 0xDC8u + 0x6C, 0); psp_s8(a + 0xF6Au + 0x6C, 0);
         static int logs = 0;
-        if (ac_f(a, 0x86) && spd) si_cool = 300 * (battle60() ? 2 : 1);
-        if (ac_f(a, 0x86) && logs < 20) { logs++; printf("choque: aereo %s (luchadores %u y %u, mapa con %u rutas)\n", spk[k] ? "en sparking" : "por speed impact", psp_l32(a + 0x2C), psp_l32(base + 0x1A90u * psp_l32(a + 0x14) + 0x2C), psp_l32(0x08A7E698u) ? psp_l32(psp_l32(0x08A7E698u) + 8) : 0); }
+        if (ac_f(a, 0x86) && logs < 20) { logs++; printf("choque: aereo en sparking (luchadores %u y %u, mapa con %u rutas)\n", psp_l32(a + 0x2C), psp_l32(base + 0x1A90u * psp_l32(a + 0x14) + 0x2C), psp_l32(0x08A7E698u) ? psp_l32(psp_l32(0x08A7E698u) + 8) : 0); }
     }
 }
 
@@ -118,13 +104,11 @@ static void clash_manager_in(Ctx& c, void (*orig)(Ctx&));
 static void clash_manager(Ctx& c, void (*orig)(Ctx&)) {
     uint32_t t = psp_l32(0x08A7DBC8u);
     bool ok = t >= 0x08800000u && t < 0x10000000u;
-    if (ok && t != si_t) { si_t = t; si_cool = 0; }
-    if (si_cool > 0) si_cool--;
     uint32_t st = ok ? psp_l32(t + 0x40) : 0;
-    int32_t lv = ok && st >= 0xB && st <= 0xD && si_on() ? si_level(t) : -1;
+    int32_t lv = ok && st >= 0xB && st <= 0xD && ac_on() ? si_level(t) : -1;
     if (lv >= 0) {
         static uint32_t st_prev = 0;
-        if (st_prev != st && st == 0xB && si_logs < 30) { si_logs++; printf("speed impact: nivel del intercambio %d -> %d\n", (int)psp_l32(t + 0xB0), lv); }
+        if (st_prev != st && st == 0xB && si_logs < 30) { si_logs++; printf("choque: nivel del intercambio %d -> %d\n", (int)psp_l32(t + 0xB0), lv); }
         st_prev = st;
         psp_s32(t + 0xB0, (uint32_t)lv);
     }

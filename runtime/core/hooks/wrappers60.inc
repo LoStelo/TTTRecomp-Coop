@@ -2019,7 +2019,8 @@ static void psp_wrap_body(uint32_t dir, Ctx& c, void (*orig)(Ctx&)) {
     if (dir == 0x0882FFA4u || dir == 0x08830274u || dir == 0x089D2828u) mpm_pak(dir, c);
     if (dir == 0x088404D8u && ro_bind(c, orig)) return;
     if (costume_wrap(dir, c, orig)) return;
-    if (dir == 0x088553F0u && tw_wait(c)) { c.r[2] = 0; return; }
+    if (dir == 0x088553F0u && !gb_fast(c.r[4]) && tw_wait(c)) { c.r[2] = 0; return; }
+    if (dir == 0x088553F0u && gb_job(c, orig)) return;
     if (dir == 0x0893A10Cu) { sv_wrap(c, orig); return; }
     if (dir == 0x089167E0u) { mc_wrap(c, orig); return; }
     if ((dir == 0x08A03C0Cu || dir == 0x08A03C9Cu || dir == 0x08A07170u || dir == 0x08858764u) && st_wrap(dir, c, orig)) return;
@@ -2060,7 +2061,7 @@ static void psp_wrap_body(uint32_t dir, Ctx& c, void (*orig)(Ctx&)) {
     if (dir == 0x0880E480u && sh_wrap(c, orig)) return;
     if (dir == 0x088B540Cu) { uint32_t an = c.r[4], ak = c.r[5]; cel_aura(c); ch_aura(c, orig); kai_aura(an, ak); return; }
     if (dir == 0x088B446Cu) { ch_aura_spawn(c, orig); return; }
-    if (dir == 0x089B0278u) { if (!tk_anim(c, orig)) ch_anim(c, orig); return; }
+    if (dir == 0x089B0278u) { if (!tk_anim(c, orig) && !pw_anim(c, orig)) ch_anim(c, orig); return; }
     if (dir == 0x089B14C8u) { sup_play(c, orig); return; }
     if (dir == 0x088F7140u) { moon_start(c, orig); return; }
     if (dir == 0x088871A4u) { moon_draw(c, orig); return; }
@@ -2202,9 +2203,14 @@ static void psp_wrap_body(uint32_t dir, Ctx& c, void (*orig)(Ctx&)) {
     if (dir == 0x08901E10u) { walker_vb = psp_l32(0x08A78E14u); prompt_pad_tick(); dbg_ko_tick(); if (nt_depth == 0) be_tick(c); }
     if (dir == 0x0894A614u) { rv_forced(c, orig); return; }   // SZ Revenge Counter (sz_mech.inc)
     if (dir == 0x0894DA3Cu) { rv_update(c, orig); return; }
+    if (dir == 0x089499FCu) { gb_form(c, orig); return; }
+    if (dir == 0x0885311Cu) { gb_voice_group(c, orig); return; }
     if (dir == 0x08947A14u) { sp_timers(c, orig); return; }   // SZ Super Perception (sz_mech.inc)
     if (dir == 0x0891D130u) { sp_dodge(c, orig); return; }
     if (dir == 0x0892557Cu || dir == 0x08925D30u || dir == 0x089218A8u || dir == 0x08921BACu) { sp_blast(c, orig, dir); return; }
+    if (dir == 0x0891C7ACu) { pw_throw(c, orig); return; }
+    if (dir == 0x08938E10u) { pw_seq(c, orig); return; }
+    if (dir == 0x0892B004u) { pw_aura(c, orig); return; }   // SZ Power Impact (sz_mech.inc)
     if (!battle60()) { if (dir == 0x08901E10u) { nt_sample(c.r[4]); st_walk30(); nt_depth++; orig(c); nt_depth--; return; } orig(c); return; }
     if (dir == 0x08901E10u || dir == 0x08901ECCu) { tasks(c, dir); return; }
     if (dir == 0x089B1A58u) {                 // animation events: with animation at half a frame per tick, the tick that does not cross

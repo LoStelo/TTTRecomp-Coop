@@ -4,12 +4,31 @@
 // 0x0898784C). During 0x3E the repel pulse (+0xFE7, BT3 0x59, read by 0x0891BD20) bounces every hit. TTT_SZ_REVENGE, always on online
 static const uint32_t RV_COST = 200000u;
 static void sp_input(uint32_t cb, uint32_t k);
+static void pw_tick(Ctx& c, uint32_t cb, uint32_t k);
+static void pw_forced(uint32_t cb, uint32_t k);
+static void pw_button(uint32_t cb, uint32_t k);
+static void pw_prompt(Ctx& c);
 static bool sp_st[4], sp_lock[4];
 static int sp_cpu[4], sp_n[4];
 static uint32_t sp_eact[4];
 static int rv_out[4], rv_in[4], rv_combo[4], rv_logs = 0;
 static bool rv_want[4], rv_live[4], rv_press[4], rv_swal[4];
 static uint32_t rv_base = 0;
+static int gb_st[4], gb_wait[4];   // item 89 body change state (gb_tick)
+// TTT_BODY_CHANGE (default 1), always on in network battles
+static bool gb_on() {
+    static int on = 1, n = 0;
+    if ((n++ & 63) == 0) { const char* e = getenv("TTT_BODY_CHANGE"); on = e && *e ? atoi(e) : 1; }
+    uint32_t md = psp_l32(0x08B48A28u);
+    return on || (md >= 11 && md <= 13);
+}
+static int gb_atk = -1;   // side of the attacker while its change job runs
+static bool gb_pm[4];   // port-driven change job of this side still running
+// bar name of a side in a body that is not its own: the character it showed when it left its body (0xFFFFFFFF = follows the body)
+static uint32_t gb_name[4] = {0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu};
+static int gb_body[4] = {0, 1, 2, 3};
+static bool gb_clr[4];
+static uint32_t gb_name_of(uint32_t f) { uint32_t k = psp_l32(f); return k < 4 ? gb_name[k] : 0xFFFFFFFFu; }
 
 static bool rv_on() {
     static int on = 1, n = 0;
@@ -70,7 +89,150 @@ static void rv_reset() {
     uint32_t t = psp_l32(0x08A7DBC8u), b = guest_ptr(t) ? psp_l32(t + 4) : 0;
     if (b == rv_base) return;
     rv_base = b;
-    for (int i = 0; i < 4; i++) { rv_out[i] = 999; rv_in[i] = rv_combo[i] = 0; rv_want[i] = rv_live[i] = rv_press[i] = rv_swal[i] = false; sp_st[i] = sp_lock[i] = false; sp_cpu[i] = sp_n[i] = 0; sp_eact[i] = 0; }
+    for (int i = 0; i < 4; i++) { rv_out[i] = 999; rv_in[i] = rv_combo[i] = 0; rv_want[i] = rv_live[i] = rv_press[i] = rv_swal[i] = false; sp_st[i] = sp_lock[i] = false; sp_cpu[i] = sp_n[i] = 0; sp_eact[i] = 0; pw_st[i] = 0; gb_st[i] = 0; gb_pm[i] = false; gb_atk = -1; gb_name[i] = 0xFFFFFFFFu; gb_body[i] = i; gb_clr[i] = false; }
+}
+
+// item 89 body change: Ginyu's technique 0x280 sets a generic body with 0x089499FC (table of 5 at its stack) and RequestChara reads
+// it right after; the attacker gets the victim's body instead, the victim gets the attacker's once the technique is over
+static uint32_t gb_ch[4], gb_co[4], gb_va[4];
+static uint32_t gb_fighter(uint32_t side) {
+    uint32_t t = psp_l32(0x08A7DBC8u);
+    if (!guest_ptr(t) || side >= 4) return 0;
+    uint32_t n = psp_l32(t), base = psp_l32(t + 4);
+    for (uint32_t i = 0; i < n && i < 8; i++) { uint32_t f = base + 0x1A90u * i; if (psp_l32(f + 0xC) && psp_l32(f) == side) return f; }
+    return 0;
+}
+static uint32_t gb_member(uint32_t f) { return psp_l32(f + 0x9D0) + 0xA8u * psp_l32(f + 8); }
+static void gb_form(Ctx& c, void (*orig)(Ctx&)) {
+    uint32_t cb = c.r[4];
+    orig(c);
+    if (!gb_on()) return;
+    uint32_t vs = psp_l32(cb + 0xBC8), v = gb_fighter(vs);
+    if (!v || v == cb) { printf("gb: cambio de cuerpos sin victima (lado %u)\n", vs); return; }
+    uint32_t am = gb_member(cb), vm = gb_member(v), as = psp_l32(cb);
+    // minigame score [0x08A7DBC8]+0xEC (event 0x27..0x2A, 0x0893B6C8): +1 per press of the attacker's team, -1 of the other; the
+    // game's tiers (0x08A7DC60): <= -6.5 the defender wins, up to 6 a tie
+    int score = (int)psp_l32(psp_l32(0x08A7DBC8u) + 0xEC);
+    gb_atk = (int)as;
+    if (score < -6) {
+        psp_s32(cb + 0x16EC, psp_l32(am + 0xC)); psp_s32(cb + 0x16F0, psp_l32(am + 0x10)); psp_s8(cb + 0x16FC, psp_l8(cb + 0x1A58));
+        printf("gb: forcejeo perdido (marcador %d), lado %u sigue como %u/%u\n", score, as, psp_l32(am + 0xC), psp_l32(am + 0x10));
+        return;
+    }
+    uint32_t nc = psp_l32(vm + 0xC), nco = psp_l32(vm + 0x10), nv = psp_l8(v + 0x1A58);
+    gb_ch[vs] = psp_l32(am + 0xC); gb_co[vs] = psp_l32(am + 0x10); gb_va[vs] = psp_l8(cb + 0x1A58); gb_st[vs] = 1; gb_wait[vs] = 0;
+    // attacker: the model now, as the game does (its effects stay loaded for the technique); sounds and params after the rush
+    psp_s32(cb + 0x16EC, nc); psp_s32(cb + 0x16F0, nco); psp_s8(cb + 0x16FC, (uint8_t)nv);
+    if (as < 4) { gb_ch[as] = nc; gb_co[as] = nco; gb_va[as] = nv; gb_st[as] = 1; gb_wait[as] = 0; }
+    if (as < 4) {
+        std::swap(gb_body[as], gb_body[vs]);
+        uint32_t fs[2] = {cb, v}, ks[2] = {as, vs};
+        for (int i = 0; i < 2; i++) {
+            uint32_t k = ks[i], e = psp_l32(0x08B61178u + 4 * psp_l32(fs[i] + 0x2C));
+            gb_clr[k] = gb_body[k] == (int)k;
+            if (!gb_clr[k] && gb_name[k] == 0xFFFFFFFFu && e) gb_name[k] = psp_l32(e + 8);
+        }
+    }
+    printf("gb: cambio de cuerpos (marcador %d), lado %u pasa a %u/%u y lado %u pasara a %u/%u\n", score, as, nc, nco, vs, gb_ch[vs], gb_co[vs]);
+}
+// change job state 0: a player who picked Ginyu (word 0xC8 of his option block 0x08B48A20 + 464 team + 216 member) gets every pak
+// remapped to the Ginyu body paks (0x08855548..0x08855574, anything else -> 0x592 generic Goku); the real body change needs the asked pak
+static int gb_job_side(uint32_t j, uint32_t* f) {
+    uint32_t t = psp_l32(0x08A7DBC8u);
+    if (!guest_ptr(j) || !guest_ptr(t)) return -1;
+    uint32_t n = psp_l32(t), base = psp_l32(t + 4);
+    for (uint32_t i = 0; i < n && i < 8; i++) {
+        uint32_t a = base + 0x1A90u * i;
+        if (psp_l32(a + 0xC) && psp_l32(a + 4) == psp_l32(j + 0x10) && psp_l32(a + 8) == psp_l32(j + 0x14) && psp_l32(a) < 4) { *f = a; return (int)psp_l32(a); }
+    }
+    return -1;
+}
+// the body change jobs skip the transformation wait
+static bool gb_fast(uint32_t j) { uint32_t f; int k = gb_job_side(j, &f); return k >= 0 && gb_pm[k]; }
+static bool gb_job(Ctx& c, void (*orig)(Ctx&)) {
+    uint32_t j = c.r[4];
+    if (!gb_on() || !guest_ptr(j)) return false;
+    if (psp_l32(j + 8) == 1 || psp_l32(j + 8) == 2) {
+        uint32_t f; int k = gb_job_side(j, &f);
+        if (k < 0) return false;
+        if (gb_pm[k]) {   // the step that copies the form to the member (0x0890FBD0) skips a fighter outside a technique: member first
+            uint32_t mb = psp_l32(f + 0x9D0) + 0xA8u * psp_l32(f + 8);
+            psp_s32(mb + 0xC, psp_l32(j + 0x18)); psp_s32(mb + 0x10, psp_l32(j + 0x28)); psp_s8(f + 0x1A58, psp_l8(j + 0x2C));
+            orig(c);
+            if (psp_l32(j + 8) >= 3) gb_pm[k] = false;
+            return true;
+        }
+        if (k == gb_atk) {   // the rush swap (0x0891033C) marks Ginyu in a borrowed body (+0x1A5C: no techniques, Ginyu's voice) and refills his life
+            uint32_t life = psp_l32(f + 0x1A34);
+            orig(c);
+            if (psp_l8(f + 0x1A5C)) {
+                psp_s8(f + 0x1A5C, 0);
+                if ((int)life > (int)psp_l32(f + 0x1A38)) life = psp_l32(f + 0x1A38);
+                psp_s32(f + 0x1A34, life);
+                printf("gb: lado %d sin la marca de cuerpo prestado, vida %d\n", k, (int)life);
+            }
+            return true;
+        }
+        return false;
+    }
+    if (psp_l32(j + 8) != 0 || !psp_l8(j + 0x2D)) return false;
+    uint32_t t = psp_l32(j + 0x10), m = psp_l32(j + 0x14);
+    if (t > 1 || m > 3) return false;
+    uint32_t sel = 0x08B48A20u + 464u * t + 216u * m + 0xC8u;
+    if (psp_l32(sel) != 0x56u) return false;
+    psp_s32(sel, 0);
+    orig(c);
+    psp_s32(sel, 0x56u);
+    static int logs = 0;
+    if (logs++ < 8) printf("gb: carga de equipo %u miembro %u sin el cuerpo generico de Ginyu\n", t, m);
+    return true;
+}
+// voice subtitle (0x0885332C, ra 0x08853410): the speaker's name comes from the voice's character; a fighter in another body keeps
+// his own name. s2 = stream channel = fighter slot + 1
+static void gb_voice_group(Ctx& c, void (*orig)(Ctx&)) {
+    uint32_t ra = c.r[31], ch = c.r[18];
+    orig(c);
+    uint32_t t = psp_l32(0x08A7DBC8u);
+    uint32_t pm = psp_l32(0x08A7D880u);   // battle phase manager: gone outside a battle, where the fighter table may be stale
+    if (ra != 0x08853410u || !gb_on() || !guest_ptr(pm) || !guest_ptr(t) || ch < 1 || ch > psp_l32(t) || ch > 8) return;
+    uint32_t f = psp_l32(t + 4) + 0x1A90u * (ch - 1), nm = psp_l32(f + 0xC) ? gb_name_of(f) : 0xFFFFFFFFu;
+    if (nm >= 0xA1u) return;   // ids from 161 have no group in 0x08A69720
+    Ctx c2 = c; c2.r[4] = nm; c2.r[31] = 0; psp_call(c2, 0x08852B58u);
+    uint32_t g = c2.r[2] & 0xFF;
+    if (g != 0xFF) c.r[2] = g;
+}
+static uint32_t gb_q(Ctx& c, uint32_t fn, uint32_t k) { Ctx c2 = c; c2.r[4] = k; c2.r[31] = 0; psp_call(c2, fn); return c2.r[2]; }
+static void gb_tick(Ctx& c, uint32_t cb, uint32_t k) {
+    if ((int)k == gb_atk && psp_l32(cb + 0x984) != 0x13Eu) gb_atk = -1;
+    if (!gb_st[k]) return;
+    uint32_t act = psp_l32(cb + 0x984), q = psp_l32(0x08A7DBC8u) + 0x198;
+    if (++gb_wait[k] > 900) { printf("gb: lado %u sin cambio tras 15 s (estado %d, cola %u)\n", k, gb_st[k], psp_l32(q + 0x24C)); gb_st[k] = 0; gb_pm[k] = false; if (gb_clr[k]) { gb_name[k] = 0xFFFFFFFFu; gb_clr[k] = false; } return; }
+    if (gb_st[k] == 1) {
+        bool idle = (psp_l32(q + 0x244) & 0xF) == (psp_l32(q + 0x248) & 0xF) && psp_l32(q + 0x24C) == 0;
+        if (act == 0x14Au || act == 0x13Eu || !idle) return;
+        psp_s32(cb + 0x16E8, 0xFFFFFFFFu); psp_s32(cb + 0x16EC, gb_ch[k]); psp_s32(cb + 0x16F0, gb_co[k]);
+        psp_s32(cb + 0x16F4, 0); psp_s32(cb + 0x16F8, 0); psp_s8(cb + 0x16FC, (uint8_t)gb_va[k]);
+        psp_s32(cb + 0x1700, gb_ch[k]); psp_s32(cb + 0x1704, gb_ch[k]); psp_s32(cb + 0x1708, gb_ch[k]);
+        psp_s32(cb + 0x170C, 0xFFFFFFFFu); psp_s32(cb + 0x1714, 0xFFFFFFFFu);
+        psp_s32(cb + 0x1710, 0);
+        Ctx c2 = c; c2.r[4] = k; c2.r[5] = gb_ch[k]; c2.r[6] = gb_co[k]; c2.r[7] = gb_va[k]; c2.r[8] = c2.r[9] = c2.r[10] = gb_ch[k]; c2.r[31] = 0;
+        psp_call(c2, 0x08933D80u);
+        gb_st[k] = 2; gb_pm[k] = true;
+        printf("gb: lado %u pide %u/%u (accion 0x%X)\n", k, gb_ch[k], gb_co[k], act);
+    } else if (gb_st[k] == 2) {
+        if (!gb_q(c, 0x08933E90u, k)) return;
+        gb_q(c, 0x089360E4u, cb);
+        gb_q(c, 0x08933EC4u, k);
+        Ctx c2 = c; c2.r[4] = cb; c2.r[5] = psp_l32(cb + 0x9B0); c2.f[12].f = 0.0f; c2.r[31] = 0;
+        psp_call(c2, 0x08915ACCu);
+        gb_st[k] = 3;
+    } else {
+        if (gb_pm[k]) return;
+        gb_q(c, 0x08933EF4u, k);
+        gb_st[k] = 0;
+        if (gb_clr[k]) { gb_name[k] = 0xFFFFFFFFu; gb_clr[k] = false; }
+        printf("gb: lado %u cambiado a %u/%u en %d ticks\n", k, psp_l32(gb_member(cb) + 0xC), psp_l32(gb_member(cb) + 0x10), gb_wait[k]);
+    }
 }
 
 static void rv_update(Ctx& c, void (*orig)(Ctx&)) {
@@ -87,10 +249,19 @@ static void rv_update(Ctx& c, void (*orig)(Ctx&)) {
             if (!(any & 0x2000u)) rv_swal[k] = false;
         }
     }
+    if (k < 4 && rv_base) pw_button(cb, k);
     orig(c);
+    if (k < 4 && rv_base) pw_tick(c, cb, k);
+    if (k < 4) gb_tick(c, cb, k);
 }
 
+static void rv_forced_in(Ctx& c, void (*orig)(Ctx&));
 static void rv_forced(Ctx& c, void (*orig)(Ctx&)) {
+    uint32_t cb = c.r[4], k = psp_l32(cb);
+    rv_forced_in(c, orig);
+    if (k < 4 && rv_base) pw_forced(cb, k);
+}
+static void rv_forced_in(Ctx& c, void (*orig)(Ctx&)) {
     uint32_t cb = c.r[4], k = psp_l32(cb), act = psp_l32(cb + 0x984);
     if (k >= 4 || !rv_on()) { orig(c); return; }
     if (rv_live[k]) {
@@ -277,4 +448,165 @@ static void sp_blast(Ctx& c, void (*orig)(Ctx&), uint32_t dir) {
     if (guest_ptr(tm)) psp_s32(tm + 0x2D8, en >= SP_COST ? en - SP_COST : 0);
     sp_st[k] = false; sp_lock[k] = true; sp_cpu[k] = 0;
     if (sp_logs < 40) { sp_logs++; printf("percepcion: lado %u %s una rafaga (energia %u -> %u)\n", k, dir == 0x08921BACu ? "absorbe" : "devuelve", en, sp_energy(cb)); }
+}
+
+// SZ Power Impact (TTT_SZ_POWER, always on online): the throw (attack 0x55) of a fighter in the grab dash (actions 0xC2..0xC4)
+// connects on a rival also in the grab dash: the throw test 0x0891C7AC(atk, def) reports it as failed and both get the rush clash flag 0x85 (forced check -> action 0x109, the game's own mash
+// struggle); its in / loop animations (371 / 372, one per fighter, both loops) are served from games/ttt/power: power_in once, then power_loop. The winner (animation 373) goes to the heavy finish
+// (action 0x6E, square then triangle), whose own reaction (action 0xD9, animation 174) stuns the loser
+static uint32_t ch_load(const std::string& nm, const char* tag);
+static bool pw_on() {
+    static int on = 1, n = 0;
+    if ((n++ & 63) == 0) { const char* e = getenv("TTT_SZ_POWER"); on = e && *e ? atoi(e) : 1; }
+    uint32_t md = psp_l32(0x08B48A28u);
+    return on || (md >= 11 && md <= 13);
+}
+static int pw_logs = 0, pw_wait[4];
+static uint32_t pw_tk = 0;
+static uint32_t pw_last[4];
+static bool pw_win[4], pw_inph[4];
+static uint32_t pwc_a = 0, pwc_b = 0;   // event camera (bt3_cam.inc pw_cam): the two fighters, ticks since the struggle started, side
+static int pwc_t = 0;
+static float pwc_side = 0.0f;
+static bool pwc_on = false;
+static bool pwc_arm = false;
+static uint32_t pwf_v[4][8];   // pose at the start of the struggle: position +0x40..+0x48, facing +0x50..+0x58, direction +0xD0 / +0xD4
+static const uint32_t PWF_OFF[8] = {0x40, 0x44, 0x48, 0x50, 0x54, 0x58, 0xD0, 0xD4};
+// rush clash struggle (action 0x109, Power Impact included): the mash button is Triangle, as in the beam clash, instead of Circle
+static void pw_button(uint32_t cb, uint32_t k) {
+    if (psp_l32(cb + 0x984) != 0x109u || psp_l8(cb + 0x1690)) return;
+    // input condition 0x33 reads +0x780 bit 0x2000000, raised by a press of any face button; pressed word +0x778: Triangle
+    // 0x10900004, Circle 0x04100001 (measured s206)
+    uint32_t tri = psp_l32(cb + 0x778) & 0x10900004u, w = psp_l32(cb + 0x780);
+    if (!tri) psp_s32(cb + 0x780, w & ~0x2000000u);
+    static int blogs = 0;
+    if (tri && blogs < 12) { blogs++; printf("power: lado %u pulsa triangulo en el forcejeo (marcador %d)\n", k, (int)psp_l32(cb + 0xB64)); }
+}
+static bool pw_grab_act(uint32_t a) { return a >= 0xC2u && a <= 0xC4u; }
+static void pw_flag(uint32_t cb, int n) {
+    uint32_t p = cb + 0xF6Au + (uint32_t)n;
+    uint8_t st = psp_l8(cb + 0xDD4);
+    if (st < psp_l8(p + 0x4E6)) psp_s8(p + 0x344, psp_l8(p));
+    psp_s8(p, 1);
+    psp_s8(p + 0x4E6, st);
+}
+static void pw_throw(Ctx& c, void (*orig)(Ctx&)) {
+    uint32_t a = c.r[4], b = c.r[5], ka = guest_ptr(a) ? psp_l32(a) : 9, kb = guest_ptr(b) ? psp_l32(b) : 9;
+    if (!pw_on() || ka >= 4 || kb >= 4 || pw_st[ka] || pw_st[kb] || !pw_grab_act(psp_l32(a + 0x984)) || !pw_grab_act(psp_l32(b + 0x984))) { orig(c); return; }
+    uint32_t id = kai_guest(c, 0x0899AC48u, a), behind = kai_guest(c, 0x0891B084u, a, b);
+    if (pw_logs < 40) { pw_logs++; printf("power: tick %u, agarre del lado %u contra %u que tambien agarra (ataque 0x%X, por la espalda %u)\n", pw_tk, ka, kb, id, behind); }
+    if (id != 0x55u || behind) { orig(c); return; }
+    pw_flag(a, 0x85); pw_flag(b, 0x85);
+    pwc_arm = true;
+    pw_st[ka] = pw_st[kb] = 1; pw_wait[ka] = pw_wait[kb] = 0; pw_win[ka] = pw_win[kb] = false; pw_inph[ka] = pw_inph[kb] = true;
+    c.r[2] = 1;
+}
+static void pw_tick(Ctx& c, uint32_t cb, uint32_t k) {
+    uint32_t a = psp_l32(cb + 0x984), an = psp_l32(cb + 0x9B0);
+    if (cb == rv_base) pw_tk++;
+    static int tlogs = 0;
+    auto zone = [](uint32_t x) { return x >= 0xBCu && x <= 0xCAu; };
+    if (a != pw_last[k] && (zone(a) || zone(pw_last[k])) && tlogs < 80) { tlogs++; printf("power: tick %u, lado %u accion 0x%X -> 0x%X (anim 0x%X, cuadro %d)\n", pw_tk, k, pw_last[k], a, an, (int)psp_l32(cb + 0x9A0)); }
+    if (pw_st[k] && a != pw_last[k] && pw_logs < 40) { pw_logs++; printf("power: lado %u accion 0x%X -> 0x%X (anim 0x%X, estado %d)\n", k, pw_last[k], a, an, pw_st[k]); }
+    pw_last[k] = a;
+    if (pw_st[k] == 1) {
+        if (a == 0x109u) { pw_st[k] = 2; for (int i = 0; i < 8; i++) pwf_v[k][i] = psp_l32(cb + PWF_OFF[i]); }
+        else if (++pw_wait[k] > 30) { pw_st[k] = 0; if (pw_logs < 40) { pw_logs++; printf("power: lado %u no entro al forcejeo (accion 0x%X, bloqueo %u)\n", k, a, psp_l8(cb + 0x9AC)); } }
+    } else if (pw_st[k] == 2) {
+        uint32_t ent = entity_of(cb);
+        if (pw_inph[k] && a == 0x109u && (an == 0x173u || an == 0x174u) && ent) {
+            FReg len, cur, spd; len.u = psp_l32(ent + 0xB64); cur.u = psp_l32(ent + 0xC98); spd.u = psp_l32(ent + 0xCA0);
+            if (cur.f > 1.5f && cur.f + 2.0f * spd.f >= len.f) {
+                pw_inph[k] = false;
+                Ctx c2 = c; c2.r[4] = cb; c2.r[5] = an; c2.f[12].f = 0.0f; c2.r[31] = 0;
+                psp_call(c2, 0x089155B0u);
+                if (pw_logs < 40) { pw_logs++; printf("power: tick %u, lado %u pasa al bucle (cuadro %.1f de %.1f, velocidad %.3f)\n", pw_tk, k, cur.f, len.f, spd.f); }
+            }
+        }
+        if (a == 0x109u) {   // the rush clash handler 0x0896DF98 turns the pair every tick (+0xD4 += 0.5 at 0x0896E780): pose kept
+            FReg y0, y1; y0.u = pwf_v[k][4]; y1.u = psp_l32(cb + 0x54);
+            static int flogs = 0;
+            if (fabsf(y1.f - y0.f) > 0.01f && flogs < 8) { flogs++; printf("power: lado %u giraba (orientacion %.3f -> %.3f), se mantiene\n", k, y0.f, y1.f); }
+            for (int i = 0; i < 8; i++) psp_s32(cb + PWF_OFF[i], pwf_v[k][i]);
+        }
+        if (a == 0x109u && an == 0x175u && !pw_win[k]) pw_win[k] = true;
+        else if (a != 0x109u) pw_st[k] = a == 0x6Eu ? 3 : 0;
+    } else if (pw_st[k] == 3 && a != 0x6Eu) pw_st[k] = 0;
+}
+static void pw_forced(uint32_t cb, uint32_t k) {
+    if (pw_st[k] != 2 || !pw_win[k]) return;
+    psp_s32(cb + 0x988, 0x6Eu);
+    pw_win[k] = false;
+    if (pw_logs < 40) { pw_logs++; printf("power: lado %u gana el forcejeo, golpe final (bloqueo %u)\n", k, psp_l8(cb + 0x9AC)); }
+}
+static bool pw_anim(Ctx& c, void (*orig)(Ctx&)) {   // 0x089B0278(ent, dest, motion, out)
+    uint32_t ent = c.r[4], id = c.r[6];
+    if ((id != 0x173u && id != 0x174u) || !ent) return false;
+    uint32_t slot = 0; while (slot < 8 && psp_l32(0x08B61178u + 4u * slot) != ent) slot++;
+    uint32_t cb = slot < 8 ? sp_cb_slot(slot) : 0, k = cb ? psp_l32(cb) : 9;
+    if (k >= 4 || !pw_st[k]) return false;
+    static uint32_t alt[2]; static bool tried[2];
+    int w = pw_inph[k] ? 0 : 1;
+    if (!tried[w]) { tried[w] = true; const char* nm = w ? "../../games/ttt/power/power_loop.tanm" : "../../games/ttt/power/power_in.tanm"; alt[w] = ch_load(nm, nm + 6); }
+    if (!alt[w]) return false;
+    uint32_t p = ent + 0xC0u + 4u * id, keep = psp_l32(p);
+    psp_s32(p, alt[w]);
+    orig(c);
+    psp_s32(p, keep);
+    return true;
+}
+static bool pw_shared() { for (int i = 0; i < 4; i++) if (pw_st[i] == 1 || pw_st[i] == 2) return true; return false; }
+// rush clash sequence 0x08938E10(clash): +0 / +4 fighter indices, +0x10 state (9 struggle, 10 result), +0x14 timer (struggle up to 76).
+// Power Impact: the struggle lasts 44 ticks more (4 s) and takes the beam clash voices: 0x14 from each fighter (ticks 0 and 30),
+// 0x15 from the winner; all times in seconds, at 30 and 60 fps (the game's own 0x18 / 0x19 are silent in TTT)
+static void pw_seq(Ctx& c, void (*orig)(Ctx&)) {
+    uint32_t s = c.r[4], st = psp_l32(s + 0x10), tm = psp_l32(s + 0x14), t = psp_l32(0x08A7DBC8u), base = guest_ptr(t) ? psp_l32(t + 4) : 0;
+    int ia = (int)psp_l32(s), ib = (int)psp_l32(s + 4);
+    uint32_t a = base && ia >= 0 && ia < 8 ? base + 0x1A90u * ia : 0, b = base && ib >= 0 && ib < 8 ? base + 0x1A90u * ib : 0;
+    uint32_t ka = a ? psp_l32(a) : 9, kb = b ? psp_l32(b) : 9;
+    if (ka >= 4 || kb >= 4 || !pw_st[ka] || !pw_st[kb]) { orig(c); return; }
+    static int extra = 0, el = 0, slogs = 0;
+    int f = battle60() ? 2 : 1;   // the sequence runs once per tick: 4.5 s in all, voices at 0.3 s and 1.5 s
+    if ((st == 8 || st == 9) && (pwc_on || pwc_arm)) {
+        if (!pwc_on || pwc_a != a || pwc_b != b) { pwc_on = true; pwc_arm = false; pwc_a = a; pwc_b = b; pwc_t = 0; pwc_side = 0.0f; }
+        else pwc_t++;
+    } else pwc_on = false;
+    if (st == 9) {
+        if (tm == 0) { extra = 0; el = 0; }
+        el++;
+        if (el == 9 * f) kai_guest(c, 0x08942B5Cu, a, 0x14);
+        if (el == 45 * f) kai_guest(c, 0x08942B5Cu, b, 0x14);
+        if (tm == 45 && extra < 135 * f - 76) { extra++; psp_s32(s + 0x14, 44); }
+    }
+    bool res = st == 10 && tm == 0;
+    orig(c);
+    if (res) {
+        uint32_t w = psp_l8(a + 0x105C) ? a : psp_l8(b + 0x105C) ? b : 0;
+        if (w) kai_guest(c, 0x08942B5Cu, w, 0x15);
+        if (slogs < 20) { slogs++; printf("power: tick %u, fin del forcejeo (marcadores %d y %d, ganador lado %d)\n", pw_tk, (int)psp_l32(a + 0xB64), (int)psp_l32(b + 0xB64), w ? (int)psp_l32(w) : -1); }
+    } else if (st == 9 && tm == 0 && slogs < 20) { slogs++; printf("power: tick %u, empieza el forcejeo (lados %u y %u)\n", pw_tk, ka, kb); }
+}
+// charge aura during the struggle loop: the per-frame aura control 0x0892B004(cb) creates the charge aura node while byte +0x1606
+// (charging) is set and fades it when it drops
+static void pw_aura(Ctx& c, void (*orig)(Ctx&)) {
+    uint32_t cb = c.r[4], k = guest_ptr(cb) ? psp_l32(cb) : 9;
+    if (k >= 4 || pw_st[k] != 2 || pw_inph[k] || psp_l32(cb + 0x984) != 0x109u) { orig(c); return; }
+    uint8_t keep = psp_l8(cb + 0x1606);
+    psp_s8(cb + 0x1606, 1);
+    orig(c);
+    psp_s8(cb + 0x1606, keep);
+}
+// command prompt kind 0x089D8148(obj, kind), entry hook: kind 2 (27_COMMAND_maru_renda) becomes 0 (30_COMMAND_sankaku_renda)
+// during a rush clash
+static void pw_prompt(Ctx& c) {
+    uint32_t t = psp_l32(0x08A7DBC8u), base = guest_ptr(t) ? psp_l32(t + 4) : 0, n = base ? psp_l32(t) : 0;
+    bool clash = false, grab = false;
+    for (uint32_t i = 0; i < n && i < 8; i++) {
+        uint32_t a = psp_l32(base + 0x1A90u * i + 0x984);
+        clash |= a == 0x109u; grab |= a >= 0xC2u && a <= 0xC4u;
+    }
+    static int plogs = 0;
+    if ((clash || grab) && plogs < 12) { plogs++; printf("power: aviso de tipo 0x%X (forcejeo %d)\n", c.r[5], clash); }
+    if (!clash) return;
+    if (c.r[5] == 2u) c.r[5] = 0;
 }
