@@ -2,7 +2,7 @@
 // item 90 PD battles (1 vs 1, up to 5 members per team). KO relay through the game's own replacement chain (clash event
 // 0x0E -> 0x11 -> 0x1D, survival's): the gate 0x088581F8 opens it while the KO'd team has a living bench member, which the port
 // writes into the team's reserve slot (member + 2: entry +0xC, variant +0x80, gauge +0x5C, copied by state 0x1D to the fighter).
-// Bench: BT3 1:1, +100 life (up to the bar it is in) and +1000 ki per second. Test: TTT_PD_TEAMS="id:col,id;id" (bench per team)
+// Bench: BT3 1:1, +100 life (up to the bar it is in) and +1000 ki per second. Members from the select (select_menu.inc sm_pd_publish)
 struct PdMem { uint32_t ch, co, g[21]; bool dead; };
 struct PdTeam { int n, act, pend, sec, sw_to, sw_st, sw_n, gauge, rate; PdMem m[5]; uint32_t f; };
 static PdTeam pd_t[2];
@@ -12,31 +12,19 @@ static int pd_logs = 0;
 static uint8_t pd_fl[2][0x344];
 static void pd_trace(int t, uint32_t f);
 static int pd_trace_t = -1, pd_trace_n = 0, pd_trace_logs = 0;
-static uint32_t pd_trace_act = 0xFFFFFFFFu, pd_trace_mo = 0xFFFFFFFFu;
+static uint32_t pd_trace_act = 0xFFFFFFFFu, pd_trace_mo = 0xFFFFFFFFu, pd_trace_hid = 0xFFFFFFFFu;
 static std::atomic<int> pd_req{0};   // manual switch asked by the input thread: team + 1
-static const char* pd_env() { static const char* e = getenv("TTT_PD_TEAMS"); return e && *e ? e : nullptr; }
 static int pd_choice = 0;   // mode menu before Free battle / Training (mp_menu.inc): 0 Tag Team, 1 PD battle
 static bool pd_menu_on() { static int on = -1; if (on < 0) { const char* e = getenv("TTT_PD_MENU"); on = !(e && *e == '0'); } return on; }
 static const int PD_BAR = 10000;
 
 static void pd_log_cap(const char* s) { if (pd_logs < 80) { pd_logs++; printf("%s", s); } }
 static bool pd_mode_ok() { uint32_t md = psp_l32(0x08B48A28u); return md != 3 && md != 12 && (md < 11 || md > 13); }
+static int pd_sel_n[2] = {0, 0}, pd_sel_m0[2] = {-1, -1};
+static uint32_t pd_sel_ch[2][4], pd_sel_co[2][4];
 static int pd_bench_cfg(int t, uint32_t* ch, uint32_t* co) {
-    const char* e = pd_env();
-    if (!e) return 0;
-    const char* p = e;
-    for (int i = 0; i < t && p; i++) { p = strchr(p, ';'); if (p) p++; }
-    int n = 0;
-    while (p && *p && *p != ';' && n < 4) {
-        char* q;
-        long v = strtol(p, &q, 0);
-        if (q == p) break;
-        ch[n] = (uint32_t)v; co[n] = 0;
-        if (*q == ':') { p = q + 1; co[n] = (uint32_t)strtol(p, &q, 0); }
-        n++;
-        p = q;
-        while (*p == ',' || *p == ' ') p++;
-    }
+    int n = std::min(std::max(pd_sel_n[t], 0), 4);
+    for (int i = 0; i < n; i++) { ch[i] = pd_sel_ch[t][i]; co[i] = pd_sel_co[t][i]; }
     return n;
 }
 static uint32_t pd_fighter(int t) {
@@ -84,7 +72,7 @@ static void pd_start(int t, uint32_t f) {
     T.m[0].ch = psp_l32(mb + 0xC); T.m[0].co = psp_l32(mb + 0x10); T.m[0].dead = false;
     for (int k = 0; k < 21; k++) T.m[0].g[k] = psp_l32(f + 0x1A34 + 4 * k);
     char s[256];
-    int o = snprintf(s, sizeof(s), "pd: equipo %d (modo %u, barra %.1f s) miembro 0 = %u/%u vida %d/%d ki %d/%d", t, psp_l32(0x08B48A28u), 100000.0f / (T.rate * 30.0f), T.m[0].ch, T.m[0].co,
+    int o = snprintf(s, sizeof(s), "pd: equipo %d (modo %u, barra %.1f s) miembro 0 = %u/%u (seleccion %d) vida %d/%d ki %d/%d", t, psp_l32(0x08B48A28u), 100000.0f / (T.rate * 30.0f), T.m[0].ch, T.m[0].co, pd_sel_m0[t],
                      (int)T.m[0].g[0], (int)T.m[0].g[1], (int)T.m[0].g[3], (int)T.m[0].g[4]);
     for (int i = 0; i < nb; i++) {
         PdMem& M = T.m[1 + i];
@@ -269,6 +257,7 @@ static void pd_tick(uint32_t f) {
         } else for (int i = 0; i < 21; i++) T.m[T.act].g[i] = psp_l32(f + 0x1A34 + 4 * i);
     }
     uint32_t tm = battle60() ? 60u : 30u;
+    if (psp_l32(0x08B48A28u) == 7 && T.pend < 0 && T.sw_to < 0) T.gauge = 100000;   // Training: the switch gauge is always full
     if (T.gauge < 100000 && T.pend < 0 && T.sw_to < 0) {
         int r = pd_rate(f, T.rate);
         if (r != T.rate) { T.rate = r; snprintf(s, sizeof(s), "pd: equipo %d barra de cambio en %.1f s\n", t, 100000.0f / (r * 30.0f)); pd_log_cap(s); }
@@ -315,11 +304,11 @@ static void pd_flags(int t, const char* why) {
 }
 static void pd_trace(int t, uint32_t f) {
     if (t != pd_trace_t || pd_trace_logs >= 60) return;
-    uint32_t act = psp_l32(f + 0x984), mo = psp_l32(f + 0x9B0);
-    if (act != pd_trace_act || mo != pd_trace_mo) {
+    uint32_t act = psp_l32(f + 0x984), mo = psp_l32(f + 0x9B0), hid = psp_l8(f + 0xDC8 + 0xB) | psp_l8(f + 0xF6A + 0xB);
+    if (act != pd_trace_act || mo != pd_trace_mo || hid != pd_trace_hid) {
         pd_trace_logs++;
-        printf("pd: entrada equipo %d tick %d accion 0x%X movimiento 0x%X y %.1f\n", t, pd_trace_n, act, mo, lf(entity_of(f) + 0x954));
-        pd_trace_act = act; pd_trace_mo = mo;
+        printf("pd: entrada equipo %d tick %d vblank %u contador %d accion 0x%X movimiento 0x%X oculto %u y %.1f\n", t, pd_trace_n, psp_l32(0x08A78E14u), (int)psp_l32(f + 0x408), act, mo, hid, lf(entity_of(f) + 0x954));
+        pd_trace_act = act; pd_trace_mo = mo; pd_trace_hid = hid;
     }
     if (++pd_trace_n > 600) pd_trace_t = -1;
 }

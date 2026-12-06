@@ -2328,6 +2328,7 @@ static void psp_wrap_body(uint32_t dir, Ctx& c, void (*orig)(Ctx&)) {
         return;
     }
     if (dir == 0x08946658u) {                 // vertical flight: vy approaches f12 with step f13, y += vy
+        if (psp_l32(cb + 0x984) == 0x102u) { orig(c); return; }   // PD switch leave (BT3 0xF3): its 15 ticks are 60 Hz ones, full speed rise as BT3
         float y0 = lf(cb + 0x44);
         c.f[13].f *= 0.5f;
         orig(c);
