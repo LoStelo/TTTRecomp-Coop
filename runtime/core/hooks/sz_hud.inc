@@ -569,7 +569,8 @@ static void sz_panel(const Ctx& c, uint32_t f, int side, int slot, float dy) {
     {
         uint32_t mm = psp_l32(f + 0x9D0);
         int ck = -1;
-        if (guest_ptr(mm)) { mm += 0xA8u * psp_l32(f + 8); ck = (int)(psp_l32(mm + 0xC) & 0xFFFF) << 8 | (int)(psp_l32(mm + 0x10) & 0xFF) | (int)((gb_name_of(f) + 1u) & 0x7Fu) << 24; }
+        uint32_t ent = psp_l32(0x08B61178u + 4 * psp_l32(f + 0x2C));   // the name follows the loaded character (entity +8), not the member entry
+        if (guest_ptr(mm) && guest_ptr(ent)) { mm += 0xA8u * psp_l32(f + 8); ck = (int)(psp_l32(ent + 8) & 0xFFFF) << 8 | (int)(psp_l32(mm + 0x10) & 0xFF) | (int)((gb_name_of(f) + 1u) & 0x7Fu) << 24; }
         SzName& N = sz_nm[slot];
         if (ck != N.key) {
             N.key = ck; N.have = false;

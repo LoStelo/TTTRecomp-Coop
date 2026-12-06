@@ -4,13 +4,15 @@
 // writes into the team's reserve slot (member + 2: entry +0xC, variant +0x80, gauge +0x5C, copied by state 0x1D to the fighter).
 // Bench: BT3 1:1, +100 life (up to the bar it is in) and +1000 ki per second. Test: TTT_PD_TEAMS="id:col,id;id" (bench per team)
 struct PdMem { uint32_t ch, co, g[21]; bool dead; };
-struct PdTeam { int n, act, pend, sec, sw_to, gauge, rate; PdMem m[5]; uint32_t f; };
+struct PdTeam { int n, act, pend, sec, sw_to, sw_st, sw_n, gauge, rate; PdMem m[5]; uint32_t f; };
 static PdTeam pd_t[2];
 static bool pd_live = false, pd_init[2];
 static uint32_t pd_pm = 0, pd_ph = 0xFFFFFFFFu;
 static int pd_logs = 0;
 static uint8_t pd_fl[2][0x344];
 static void pd_trace(int t, uint32_t f);
+static int pd_trace_t = -1, pd_trace_n = 0, pd_trace_logs = 0;
+static uint32_t pd_trace_act = 0xFFFFFFFFu, pd_trace_mo = 0xFFFFFFFFu;
 static std::atomic<int> pd_req{0};   // manual switch asked by the input thread: team + 1
 static const char* pd_env() { static const char* e = getenv("TTT_PD_TEAMS"); return e && *e ? e : nullptr; }
 static const int PD_BAR = 10000;
@@ -68,7 +70,7 @@ static void pd_start(int t, uint32_t f) {
     uint32_t ch[4], co[4];
     int nb = pd_bench_cfg(t, ch, co);
     uint32_t mb = psp_l32(f + 0x9D0) + 0xA8u * psp_l32(f + 8);
-    T.n = 1 + nb; T.act = 0; T.pend = -1; T.sec = 0; T.f = f; T.sw_to = -1; T.gauge = 0;
+    T.n = 1 + nb; T.act = 0; T.pend = -1; T.sec = 0; T.f = f; T.sw_to = -1; T.sw_st = 0; T.gauge = 0;
     T.rate = pd_rate(f);
     T.m[0].ch = psp_l32(mb + 0xC); T.m[0].co = psp_l32(mb + 0x10); T.m[0].dead = false;
     for (int k = 0; k < 21; k++) T.m[0].g[k] = psp_l32(f + 0x1A34 + 4 * k);
@@ -120,33 +122,86 @@ static bool pd_can_switch(int t, uint32_t f) {
     bool idle = (psp_l32(q + 0x244) & 0xF) == (psp_l32(q + 0x248) & 0xF) && psp_l32(q + 0x24C) == 0;
     return idle && (int)psp_l32(f + 0x1A34) > 0 && !psp_l8(f + 0x1A5C) && act != 0x13Eu && act != 0x14Au && !(act >= 0xCEu && act <= 0xD4u);
 }
-// manual switch: the full change job of the body change (gb_tick), then the member's own gauges
+// manual switch, BT3 1:1 with the game's own member actions (BT3 + 0xF): 0x102 leave (RequestChara of the switch fields +0x9D4..+0x9EC
+// at frame 1, SetReady and 0x103 when loaded), 0x103 one hidden frame on the new model (SetDone), 0x104 lands. sw_st 1 armed, 2 leaving, 3 in
 static void pd_switch_tick(int t, uint32_t f) {
     PdTeam& T = pd_t[t];
-    uint32_t k = psp_l32(f);
+    uint32_t act = psp_l32(f + 0x984), tm = battle60() ? 60u : 30u;
     char s[200];
     if (T.sw_to < 0) {
         if (pd_req.load() != t + 1) return;
         pd_req.store(0);
-        if (!pd_can_switch(t, f) || k > 3) { snprintf(s, sizeof(s), "pd: equipo %d cambio rechazado (barra %d, accion 0x%X)\n", t, T.gauge, psp_l32(f + 0x984)); pd_log_cap(s); return; }
+        if (!pd_can_switch(t, f) || psp_l32(f) > 3) { snprintf(s, sizeof(s), "pd: equipo %d cambio rechazado (barra %d, accion 0x%X)\n", t, T.gauge, act); pd_log_cap(s); return; }
         int to = pd_next(T);
         if (to < 0) return;
         for (int i = 0; i < 21; i++) T.m[T.act].g[i] = psp_l32(f + 0x1A34 + 4 * i);
-        T.sw_to = to; T.gauge = 0;
-        gb_ch[k] = T.m[to].ch; gb_co[k] = T.m[to].co; gb_va[k] = 0; gb_st[k] = 1; gb_wait[k] = 0;
-        snprintf(s, sizeof(s), "pd: equipo %d cambio manual %d -> %d (%u/%u) accion 0x%X\n", t, T.act, to, T.m[to].ch, T.m[to].co, psp_l32(f + 0x984));
+        T.sw_to = to; T.sw_st = 1; T.sw_n = 0; T.gauge = 0;
+        uint32_t ch = T.m[to].ch;
+        psp_s32(f + 0x9D4, psp_l32(f + 8)); psp_s32(f + 0x9D8, ch); psp_s32(f + 0x9DC, T.m[to].co); psp_s8(f + 0x9E0, (uint8_t)T.m[to].g[9]);
+        psp_s32(f + 0x9E4, ch); psp_s32(f + 0x9E8, ch); psp_s32(f + 0x9EC, ch);
+        snprintf(s, sizeof(s), "pd: equipo %d cambio manual %d -> %d (%u/%u) accion 0x%X\n", t, T.act, to, ch, T.m[to].co, act);
         pd_log_cap(s);
         return;
     }
-    if (gb_st[k]) return;
-    uint32_t mb = psp_l32(f + 0x9D0) + 0xA8u * psp_l32(f + 8);
     int to = T.sw_to;
-    T.sw_to = -1;
-    if (psp_l32(mb + 0xC) != T.m[to].ch || psp_l32(mb + 0x10) != T.m[to].co) { snprintf(s, sizeof(s), "pd: equipo %d el cambio no termino (miembro %u/%u)\n", t, psp_l32(mb + 0xC), psp_l32(mb + 0x10)); pd_log_cap(s); return; }
-    for (int i = 0; i < 21; i++) psp_s32(f + 0x1A34 + 4 * i, T.m[to].g[i]);
-    T.act = to;
-    snprintf(s, sizeof(s), "pd: equipo %d entra por cambio el miembro %d vida %d/%d ki %d/%d\n", t, to, (int)T.m[to].g[0], (int)T.m[to].g[1], (int)T.m[to].g[3], (int)T.m[to].g[4]);
-    pd_log_cap(s);
+    T.sw_n++;
+    if (T.sw_st == 1) {
+        if (T.sw_n <= 2 * (int)tm && (int)psp_l32(f + 0x1A34) > 0) return;
+        T.sw_to = -1; T.sw_st = 0; T.gauge = 100000;
+        snprintf(s, sizeof(s), "pd: equipo %d cambio cancelado (accion 0x%X)\n", t, act); pd_log_cap(s);
+    } else if (T.sw_st == 2 && act == 0x103u) {
+        PdMem& O = T.m[T.act];
+        O.g[0] = psp_l32(f + 0x1A34); O.g[3] = psp_l32(f + 0x1A40);
+        if ((int)O.g[0] <= 0) O.dead = true;
+        uint32_t mb = psp_l32(f + 0x9D0) + 0xA8u * psp_l32(f + 8);
+        psp_s32(mb + 0xC, T.m[to].ch); psp_s32(mb + 0x10, T.m[to].co); psp_s8(mb + 0x80, (uint8_t)T.m[to].g[9]);
+        for (int i = 0; i < 21; i++) psp_s32(f + 0x1A34 + 4 * i, T.m[to].g[i]);
+        T.act = to; T.sw_st = 3;
+        snprintf(s, sizeof(s), "pd: equipo %d entra por cambio el miembro %d en %d ticks, vida %d/%d ki %d/%d\n", t, to, T.sw_n, (int)T.m[to].g[0], (int)T.m[to].g[1], (int)T.m[to].g[3], (int)T.m[to].g[4]);
+        pd_log_cap(s);
+    } else if (T.sw_st == 3 && act != 0x103u && act != 0x104u) {
+        T.sw_to = -1; T.sw_st = 0;
+        snprintf(s, sizeof(s), "pd: equipo %d cambio terminado en %d ticks (accion 0x%X)\n", t, T.sw_n, act); pd_log_cap(s);
+    } else if (T.sw_n > 20 * (int)tm) {
+        T.sw_to = -1; T.sw_st = 0;
+        uint32_t mb = psp_l32(f + 0x9D0) + 0xA8u * psp_l32(f + 8);
+        snprintf(s, sizeof(s), "pd: equipo %d cambio atascado (accion 0x%X, miembro %u/%u)\n", t, act, psp_l32(mb + 0xC), psp_l32(mb + 0x10)); pd_log_cap(s);
+    }
+}
+// forced-action check 0x0894A614, after the game's: an armed switch starts action 0x102 unless a reaction was forced this tick;
+// while leaving (0x102 / 0x103, the change job in flight) no forced action replaces the pending one
+static void pd_forced(uint32_t f, uint32_t nx) {
+    if (!pd_live || !guest_ptr(f) || psp_l32(f + 8) != 0) return;
+    int t = (int)psp_l32(f + 4);
+    if (t < 0 || t > 1 || pd_t[t].sw_to < 0) return;
+    PdTeam& T = pd_t[t];
+    uint32_t act = psp_l32(f + 0x984), cur = psp_l32(f + 0x988);
+    if (T.sw_st == 1) {
+        if (cur != nx || (int)psp_l32(f + 0x1A34) <= 0) return;
+        psp_s32(f + 0x988, 0x102u);
+        T.sw_st = 2; T.sw_n = 0;
+        pd_trace_t = t; pd_trace_n = 0; pd_trace_logs = 0; pd_trace_act = pd_trace_mo = 0xFFFFFFFFu;
+    } else if ((act == 0x102u || act == 0x103u) && cur != nx) psp_s32(f + 0x988, nx);
+}
+// change job 0x088553F0 of a switching fighter: the member entry first (0x0890FBD0 does not copy it for actions 0x102..0x107)
+static uint32_t pd_job_f(uint32_t j) {
+    if (!pd_live || !guest_ptr(j)) return 0;
+    uint32_t t = psp_l32(j + 0x10);
+    if (t > 1) return 0;
+    const PdTeam& T = pd_t[t];
+    if (T.sw_to < 0 || T.sw_st != 2 || !guest_ptr(T.f) || psp_l32(T.f + 8) != psp_l32(j + 0x14) || psp_l32(j + 0x18) != T.m[T.sw_to].ch) return 0;
+    return T.f;
+}
+static bool pd_fast(uint32_t j) { return pd_job_f(j) != 0; }
+static bool pd_job(Ctx& c, void (*orig)(Ctx&)) {
+    uint32_t j = c.r[4];
+    if (!guest_ptr(j) || (psp_l32(j + 8) != 1 && psp_l32(j + 8) != 2)) return false;
+    uint32_t f = pd_job_f(j);
+    if (!f) return false;
+    uint32_t mb = psp_l32(f + 0x9D0) + 0xA8u * psp_l32(f + 8);
+    psp_s32(mb + 0xC, psp_l32(j + 0x18)); psp_s32(mb + 0x10, psp_l32(j + 0x28)); psp_s8(mb + 0x80, psp_l8(j + 0x2C));
+    orig(c);
+    return true;
 }
 // input thread: L3+R3 or X pressed by the local player; 1 when a switch was asked
 int psp_input_switch() {
@@ -235,8 +290,6 @@ static void pd_gate(Ctx& c, void (*orig)(Ctx&)) {
     if (any || pd_t[0].pend >= 0 || pd_t[1].pend >= 0) c.r[2] = 1;
 }
 // relay entrance trace (item 90, manual switch animation): fighter flags set or cleared at each event state, then its actions
-static int pd_trace_t = -1, pd_trace_n = 0, pd_trace_logs = 0;
-static uint32_t pd_trace_act = 0xFFFFFFFFu, pd_trace_mo = 0xFFFFFFFFu;
 static void pd_flags(int t, const char* why) {
     uint32_t f = pd_t[t].f;
     if (!guest_ptr(f) || pd_trace_logs >= 60) return;
