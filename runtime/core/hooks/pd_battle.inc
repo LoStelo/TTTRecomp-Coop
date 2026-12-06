@@ -56,13 +56,19 @@ static void pd_rec(uint32_t ch, uint32_t* life, uint32_t* ki) {
     if (!guest_ptr(rt)) return;
     *life = psp_l32(rt + ch * 16u); *ki = psp_l32(rt + ch * 16u + 4);
 }
-// BT3 switch gauge (fighter +0x99C): 100000 / (seconds * 30) per tick, seconds = character param +0x64 (TTT param block entity +0x91C)
-static int pd_rate(uint32_t f) {
+// BT3 switch gauge (fighter +0x99C): 100000 / (seconds * 30) per tick, seconds = character param BT3 +0x64 = TTT +0x6C (entity +0x91C,
+// the TTT layout has 8 more bytes at +0x10) of the active member, / 1.2 with ability 0x34, then x2 (0x1B) or / 0.8 (0x35)
+static bool pd_ability(uint32_t f, int n) {
+    uint32_t mb = psp_l32(f + 0x9D0) + 0xA8u * psp_l32(f + 8);
+    return (psp_l32(mb + 0x34 + 4u * (uint32_t)(n >> 5)) >> (n & 31)) & 1u;
+}
+static int pd_rate(uint32_t f, int keep) {
     uint32_t e = psp_l32(0x08B61178u + 4 * psp_l32(f + 0x2C)), pr = guest_ptr(e) ? psp_l32(e + 0x91C) : 0;
-    float sec = guest_ptr(pr) ? lf(pr + 0x64) : 0.0f;
-    bool ok = sec >= 1.0f && sec <= 120.0f;
-    char s[120]; snprintf(s, sizeof(s), "pd: barra de cambio del lado %u, parametro +0x64 = %.2f s%s\n", psp_l32(f), sec, ok ? "" : " (fuera de rango, 20 s)"); pd_log_cap(s);
-    if (!ok) sec = 20.0f;
+    float sec = guest_ptr(pr) ? lf(pr + 0x6C) : 0.0f;
+    if (!(sec >= 1.0f && sec <= 120.0f)) return keep;
+    if (pd_ability(f, 0x34)) sec /= 1.2f;
+    if (pd_ability(f, 0x1B)) sec += sec;
+    else if (pd_ability(f, 0x35)) sec /= 0.8f;
     return (int)(100000.0f / (sec * 30.0f));
 }
 static void pd_start(int t, uint32_t f) {
@@ -71,11 +77,12 @@ static void pd_start(int t, uint32_t f) {
     int nb = pd_bench_cfg(t, ch, co);
     uint32_t mb = psp_l32(f + 0x9D0) + 0xA8u * psp_l32(f + 8);
     T.n = 1 + nb; T.act = 0; T.pend = -1; T.sec = 0; T.f = f; T.sw_to = -1; T.sw_st = 0; T.gauge = 0;
-    T.rate = pd_rate(f);
+    T.rate = pd_rate(f, 100000 / (20 * 30));
+    if (pd_ability(f, 0x1B)) T.gauge = 100000;
     T.m[0].ch = psp_l32(mb + 0xC); T.m[0].co = psp_l32(mb + 0x10); T.m[0].dead = false;
     for (int k = 0; k < 21; k++) T.m[0].g[k] = psp_l32(f + 0x1A34 + 4 * k);
     char s[256];
-    int o = snprintf(s, sizeof(s), "pd: equipo %d (modo %u) miembro 0 = %u/%u vida %d/%d ki %d/%d", t, psp_l32(0x08B48A28u), T.m[0].ch, T.m[0].co,
+    int o = snprintf(s, sizeof(s), "pd: equipo %d (modo %u, barra %.1f s) miembro 0 = %u/%u vida %d/%d ki %d/%d", t, psp_l32(0x08B48A28u), 100000.0f / (T.rate * 30.0f), T.m[0].ch, T.m[0].co,
                      (int)T.m[0].g[0], (int)T.m[0].g[1], (int)T.m[0].g[3], (int)T.m[0].g[4]);
     for (int i = 0; i < nb; i++) {
         PdMem& M = T.m[1 + i];
@@ -261,6 +268,8 @@ static void pd_tick(uint32_t f) {
     }
     uint32_t tm = battle60() ? 60u : 30u;
     if (T.gauge < 100000 && T.pend < 0 && T.sw_to < 0) {
+        int r = pd_rate(f, T.rate);
+        if (r != T.rate) { T.rate = r; snprintf(s, sizeof(s), "pd: equipo %d barra de cambio en %.1f s\n", t, 100000.0f / (r * 30.0f)); pd_log_cap(s); }
         T.gauge += T.rate * 30 / (int)tm;
         if (T.gauge >= 100000) { T.gauge = 100000; snprintf(s, sizeof(s), "pd: equipo %d barra de cambio llena\n", t); pd_log_cap(s); }
     }
