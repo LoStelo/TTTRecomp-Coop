@@ -2853,9 +2853,11 @@ static void mc_pd_slots(float a, float t) {   // Sparking PD: the 5 slots of eac
         int tm = s2.team & 1;
         const SmPd& P = sm_pt[tm];
         bool act = k == mc.k;
-        float ta = a * (act ? 1 : 0.7f);
+        if (!act) continue;   // SZ: only the team being chosen shows its slots (A left, B right)
+        float ta = a;
+        bool rt = tm && s2.st == SM_DONE;   // SZ: team B on the right, above the grid on the left while a slot is chosen
         for (int i = 0; i < 5; i++) {
-            float x = tm ? 426 - 44.0f * (4 - i) : 14 + 44.0f * i;
+            float x = rt ? 426 - 44.0f * (4 - i) : 14 + 44.0f * i;
             bool on = act && i == P.cur, ed = on && s2.st != SM_DONE;
             float y = 9 - (on ? 1.5f * sm_cl((t - mc.kt) / 6) : 0);
             if (i < P.n || ed) {
@@ -2868,7 +2870,7 @@ static void mc_pd_slots(float a, float t) {   // Sparking PD: the 5 slots of eac
             sm_at(mz_piece("slot_bar"), x, y + 29, 40, 3, sm_a(ta, TC[tm]));
         }
         std::string tg = s2.human ? (l ? "J" : "P") + std::to_string(s2.pad + 1) : "COM";
-        mz_txt(tg, 3, tm ? 250 : 14, 42, 216, 6, tm ? 2 : 0, sm_a(ta));
+        mz_txt(tg, 3, rt ? 250 : 14, 42, 216, 6, rt ? 2 : 0, sm_a(ta));
     }
 }
 static void mc_draw(const Ctx& c, float xa = -1) {   // xa >= 0: the battle starts, only the menu fading over the hold's 3D
@@ -2953,12 +2955,13 @@ static void mc_draw(const Ctx& c, float xa = -1) {   // xa >= 0: the battle star
     float kf = sm_cl((t - mc.kt) / 10), ke = 1 - (1 - kf) * (1 - kf);
     int m = mc_menu(d);
     std::string who = d.human ? (l ? "Jugador " : "Player ") + std::to_string(d.pad + 1) : (l ? "CPU" : "COM");
-    mz_txt(who + (l ? (d.team ? "  (Equipo B)" : "  (Equipo A)") : (d.team ? "  (Team B)" : "  (Team A)")), 3, 241, 8, 220, 7, 2, sm_a(a * ke, TC[d.team & 1]));
+    bool tx = !(sm_pdm && d.st == SM_DONE);   // PD on the slots: no name, as SZ (the slots of team B sit there)
+    if (tx) mz_txt(who + (l ? (d.team ? "  (Equipo B)" : "  (Equipo A)") : (d.team ? "  (Team B)" : "  (Team A)")), 3, 241, 8, 220, 7, 2, sm_a(a * ke, TC[d.team & 1]));
     std::string nm = m < 0 ? (l ? "Aleatorio" : "Random") : sm_name(c, m), fm = m < 0 ? "" : sm_form(m);
     float nx = 12 * mc.kd * (1 - ke);
-    mz_txt(nm, 2, 241 + nx, 16, 220, 19, 2, sm_a(a * ke), 20, 8);
-    sm_at(mz_piece("name_glow"), 255, 35, 200 * (0.6f + 0.4f * ke), 4, sm_a(a * ke));
-    if (!fm.empty()) mz_txt(fm, 3, 241 + nx, 40, 220, 8, 2, sm_a(a * ke, 0xFFD27A));
+    if (tx) mz_txt(nm, 2, 241 + nx, 16, 220, 19, 2, sm_a(a * ke), 20, 8);
+    if (tx) sm_at(mz_piece("name_glow"), 255, 35, 200 * (0.6f + 0.4f * ke), 4, sm_a(a * ke));
+    if (tx && !fm.empty()) mz_txt(fm, 3, 241 + nx, 40, 220, 8, 2, sm_a(a * ke, 0xFFD27A));
     // colour / costume and customize windows (far right)
     auto row = [&](float y, bool on, const std::string& lb, const std::string& v, bool arr) {
         float x = 336 + (on ? 2 : 0);
