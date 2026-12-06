@@ -9,6 +9,8 @@ static PdTeam pd_t[2];
 static bool pd_live = false, pd_init[2];
 static uint32_t pd_pm = 0, pd_ph = 0xFFFFFFFFu;
 static int pd_logs = 0;
+static uint8_t pd_fl[2][0x344];
+static void pd_trace(int t, uint32_t f);
 static std::atomic<int> pd_req{0};   // manual switch asked by the input thread: team + 1
 static const char* pd_env() { static const char* e = getenv("TTT_PD_TEAMS"); return e && *e ? e : nullptr; }
 static const int PD_BAR = 10000;
@@ -81,7 +83,7 @@ static void pd_start(int t, uint32_t f) {
         M.ch = ch[i]; M.co = co[i]; M.dead = false;
         if ((int)lf > 0) { M.g[0] = M.g[1] = lf; }
         else { M.g[0] = M.g[1]; }
-        if ((int)kx > 0) { M.g[4] = kx; if ((int)M.g[3] > (int)kx) M.g[3] = kx; }
+        if ((int)kx > 0) M.g[3] = std::min(kx, M.g[4]);   // record +4 = starting ki (the maximum stays the fighter's)
         M.g[9] = 0; M.g[10] = 0;
         if (o < (int)sizeof(s) - 48) o += snprintf(s + o, sizeof(s) - o, ", %d = %u/%u vida %d ki %d", 1 + i, M.ch, M.co, (int)M.g[1], (int)M.g[4]);
     }
@@ -178,6 +180,7 @@ static void pd_tick(uint32_t f) {
     PdTeam& T = pd_t[t];
     if (T.n < 2) return;
     T.f = f;
+    pd_trace(t, f);
     int life = (int)psp_l32(f + 0x1A34);
     char s[200];
     if (T.pend >= 0) {
@@ -195,6 +198,7 @@ static void pd_tick(uint32_t f) {
             if (k >= 0) {
                 T.pend = k;
                 pd_reserve(t, f, k);
+                for (int i = 0; i < 0x344; i++) pd_fl[t][i] = psp_l8(f + 0xDC8 + i);
                 snprintf(s, sizeof(s), "pd: equipo %d miembro %d derrotado, relevo %d (%u/%u)\n", t, T.act, k, T.m[k].ch, T.m[k].co);
             } else snprintf(s, sizeof(s), "pd: equipo %d sin miembros, fin del combate\n", t);
             pd_log_cap(s);
@@ -230,12 +234,38 @@ static void pd_gate(Ctx& c, void (*orig)(Ctx&)) {
     }
     if (any || pd_t[0].pend >= 0 || pd_t[1].pend >= 0) c.r[2] = 1;
 }
+// relay entrance trace (item 90, manual switch animation): fighter flags set or cleared at each event state, then its actions
+static int pd_trace_t = -1, pd_trace_n = 0, pd_trace_logs = 0;
+static uint32_t pd_trace_act = 0xFFFFFFFFu, pd_trace_mo = 0xFFFFFFFFu;
+static void pd_flags(int t, const char* why) {
+    uint32_t f = pd_t[t].f;
+    if (!guest_ptr(f) || pd_trace_logs >= 60) return;
+    char s[400];
+    int o = snprintf(s, sizeof(s), "pd: banderas equipo %d (%s):", t, why), n = 0;
+    for (int i = 0; i < 0x344; i++) {
+        uint8_t v = psp_l8(f + 0xDC8 + i);
+        if (v != pd_fl[t][i] && o < (int)sizeof(s) - 16) { o += snprintf(s + o, sizeof(s) - o, " %c0x%X%s", v ? '+' : '-', i % 0x1A2, i >= 0x1A2 ? "b" : ""); n++; }
+        pd_fl[t][i] = v;
+    }
+    if (n) { pd_trace_logs++; snprintf(s + std::min(o, (int)sizeof(s) - 2), 2, "\n"); printf("%s", s); }
+}
+static void pd_trace(int t, uint32_t f) {
+    if (t != pd_trace_t || pd_trace_logs >= 60) return;
+    uint32_t act = psp_l32(f + 0x984), mo = psp_l32(f + 0x9B0);
+    if (act != pd_trace_act || mo != pd_trace_mo) {
+        pd_trace_logs++;
+        printf("pd: entrada equipo %d tick %d accion 0x%X movimiento 0x%X y %.1f\n", t, pd_trace_n, act, mo, lf(entity_of(f) + 0x954));
+        pd_trace_act = act; pd_trace_mo = mo;
+    }
+    if (++pd_trace_n > 600) pd_trace_t = -1;
+}
 // clash event states while a relay runs (0x0893A10C)
 static void pd_state(uint32_t a0, uint32_t v0) {
     if (!pd_live || a0 == v0 || (pd_t[0].pend < 0 && pd_t[1].pend < 0 && a0 != 0xEu)) return;
     char s[96];
     snprintf(s, sizeof(s), "pd: evento 0x%X -> 0x%X\n", a0, v0);
     pd_log_cap(s);
+    for (int t = 0; t < 2; t++) if (pd_t[t].pend >= 0) { pd_flags(t, s + 4); if (pd_trace_t != t) { pd_trace_t = t; pd_trace_n = 0; pd_trace_act = pd_trace_mo = 0xFFFFFFFFu; } }
 }
 // a PD battle from its setup (before the fighters exist): the test variable, a mode that allows it and one member per team
 static bool pd_setup() {
