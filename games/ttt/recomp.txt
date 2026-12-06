@@ -24,6 +24,7 @@
 0x0898EFB4 0x08972760 0x0891DF68   # costume break: finishing technique test, action 0x113, throw start
 0x088553F0                        # change loader job: transformation waits for the new character
 0x0893A10C                        # clash event states: survival retries a dropped replacement request
+0x088581F8 0x08958724 0x08858C7C  # PD battles (item 90, pd_battle.inc): replacement gate, KO replace test, senzu count
 0x089167E0                        # fighter special camera smoothing factor (item 51)
 0x0892424C 0x08894ACC             # blast end (52b): hit receive, attacker release
 0x089B303C 0x089AECE0             # team glow colour, render flags (close camera silhouette) (53)
@@ -119,6 +120,7 @@
 0x089FF8C8                        # select form selector draw: thumbnails and cursor at the AGS 35 slot scale (3D layout)
 0x089D1B94                        # AGS instance draw: the character select's big render shown (item 33)
 0x0885332C 0x08853290             # battle voice subtitle: start/stop handler, centred draw (item 48, BT3 bars)
+0x08A00D20                        # Free battle background with characters (W+0x300) draw: the item 90 mode menu goes above it
 0x08832448 0x08834518             # font begin and centred text: the centred subtitle draws without depth test, above the bottom bars
 
 # overlay functions wrapped by psp_wrap: <overlay> <addresses>
@@ -126,6 +128,8 @@
 7_7 0x08A82B1C                    # credits player update: skip the intro credits (option)
 17_11 0x08A81DC0 0x08A83508 0x08A83554 0x08A836F0  # main menu: input, wheel rotation, list load, list unload (Character Reference item)
 21_15 0x08A90930 0x08A8F1C4 0x08A8F450 0x08A8F7A0 0x08A8FB70 0x08A8FC08 0x08A8FE70 0x08A8FFC4  # Options audio page: init, selection, music bar, input, open, close, update, draw
+24_18 0x08A822E8 0x08A82578 0x08A82F74 0x08A83638  # Free battle mode menu (item 90): W update, setup, page callback, free
+48_30 0x08A8D6CC 0x08A8E950 0x08A8EAFC 0x08A8EE04 0x08A8F368 0x08A8FA08 0x08A8FD0C  # Training mode selector (item 90): W page callback, free, load, rows, input, update, draw
 
 # per-tick accumulator stores of the classes in [conv60]: they advance by half (psp_half)
 [halves]

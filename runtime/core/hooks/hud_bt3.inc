@@ -761,6 +761,14 @@ static bool hud_wrap(uint32_t dir, Ctx& c, void (*orig)(Ctx&)) {
         hud_scale(psp_l32(o + 0x7C), hud_sx[idx], hud_sy[idx]);
         hud_scale(psp_l32(o + 0x80), hud_sx[idx], hud_sy[idx]);
         hud_digits(psp_l32(o + 0x84), hud_sx[idx], hud_sy[idx], 0);
+        if (pd_no_senzu()) {   // PD battle: no senzu (hidden state -1 for the port's bars)
+            uint32_t st = psp_l32(o + 0x48);
+            psp_s32(o + 0x48, 0xFFFFFFFFu);
+            bh_senzu(c, o, idx);
+            psp_s32(o + 0x48, st);
+            if (idx == 2) bh_names(c);
+            return true;
+        }
         if (bh_senzu(c, o, idx)) { if (idx == 2) bh_names(c); return true; }
         orig(c);
         if (idx == 2) bh_names(c);

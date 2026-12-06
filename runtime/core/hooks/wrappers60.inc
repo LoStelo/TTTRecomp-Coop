@@ -1985,6 +1985,10 @@ static void psp_wrap_body(uint32_t dir, Ctx& c, void (*orig)(Ctx&)) {
     if ((dir == 0x089AE0A4u || dir == 0x089AE1FCu || dir == 0x088A0584u) && obj_log_on()) { obj_log(dir, c, orig); return; }
     if (dir == 0x0880E0C8u) { orig(c); if (patch_bone_room.val && c.r[2] == 0x7700u) c.r[2] = 0xBC00u; return; }   // table 1 at +0x3BC0 fits bone ids up to 255
     AwScope aw_scope(dir);
+    if (dir >= 0x08A8D6CCu && dir <= 0x08A8FD0Cu && pdm_wrap(dir, c, orig)) return;
+    if (dir == 0x089D15F0u && fbm_arm && c.r[31] == 0x08A82EA0u) return;   // Free battle: the team screen waits for the mode menu
+    if (dir >= 0x08A822E8u && dir <= 0x08A83638u && fbm_wrap(dir, c, orig)) return;
+    if (dir == 0x08A00D20u && fbm_bg_draw(c, orig)) return;
     if (au_wrap(dir, c, orig)) return;
     if ((dir == 0x089BFDF4u || dir == 0x0883EE74u || dir == 0x08830274u || dir == 0x089C34ACu || (dir >= 0x08A81DC0u && dir <= 0x08A836F0u)) && cr_menu_wrap(dir, c, orig)) return;
     if ((dir == 0x08A06BB8u || dir == 0x089FC394u || dir == 0x089FCC08u) && cs_wrap(dir, c, orig)) return;

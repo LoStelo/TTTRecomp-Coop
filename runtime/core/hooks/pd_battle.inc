@@ -15,6 +15,8 @@ static int pd_trace_t = -1, pd_trace_n = 0, pd_trace_logs = 0;
 static uint32_t pd_trace_act = 0xFFFFFFFFu, pd_trace_mo = 0xFFFFFFFFu;
 static std::atomic<int> pd_req{0};   // manual switch asked by the input thread: team + 1
 static const char* pd_env() { static const char* e = getenv("TTT_PD_TEAMS"); return e && *e ? e : nullptr; }
+static int pd_choice = 0;   // mode menu before Free battle / Training (mp_menu.inc): 0 Tag Team, 1 PD battle
+static bool pd_menu_on() { static int on = -1; if (on < 0) { const char* e = getenv("TTT_PD_MENU"); on = !(e && *e == '0'); } return on; }
 static const int PD_BAR = 10000;
 
 static void pd_log_cap(const char* s) { if (pd_logs < 80) { pd_logs++; printf("%s", s); } }
@@ -234,7 +236,7 @@ static void pd_tick(uint32_t f) {
     int t = (int)psp_l32(f + 4);
     if (t < 0 || t > 1) return;
     if (!pd_init[t]) {
-        if (!pd_env() || !pd_mode_ok() || pd_fighter(t) != f) return;
+        if (pd_choice != 1 || !pd_mode_ok() || pd_fighter(t) != f) return;
         pd_init[t] = true; pd_live = true;
         pd_start(t, f);
         return;
@@ -331,7 +333,7 @@ static void pd_state(uint32_t a0, uint32_t v0) {
 }
 // a PD battle from its setup (before the fighters exist): the test variable, a mode that allows it and one member per team
 static bool pd_setup() {
-    if (!pd_env() || !pd_mode_ok()) return false;
+    if (pd_choice != 1 || !pd_mode_ok()) return false;
     return psp_l32(0x08B48AE0u) == 1 && psp_l32(0x08B48AE0u + 0x1D0u) == 1;
 }
 // no senzu in PD battles (BT3 / SZ): the count read at battle start (0x08858C7C) is 0; the HUD hides them (hud_bt3.inc)
