@@ -16,6 +16,8 @@ float psp_input_grab_dist();
 int psp_input_revenge(bool edge);
 int psp_input_switch();
 int psp_input_pick(int dir);
+int psp_input_pd_panel(int held, int dev);
+int psp_input_pd_slot(int j);
 static int input_log = -1;
 static bool input_log_on() { if (input_log < 0) { const char* e = getenv("TTT_INPUT_LOG"); input_log = e ? atoi(e) : 0; } return input_log > 0; }
 
@@ -695,6 +697,34 @@ static void tw_input(bool zk, bool r3, bool focused, bool mouse_ok, bool clash) 
     if (act >= 0) macro_start(act, dev, ACT[act].dir, ACT[act].mk == MK_TAP);
 }
 
+// PD team panel (SZ bars): while the switch control is held, click 2 3 1 or the left stick pick the bench slot left, up, right, down
+static int pd_pan_dev = -1, pd_pan_last = 0;
+uint32_t input_pd_code(int pos) {
+    static const uint32_t K[4] = {C_MOUSE(1), C_KEY('2'), C_KEY('3'), C_KEY('1')}, P[4] = {C_PAD(P_LSL), C_PAD(P_LSU), C_PAD(P_LSR), C_PAD(P_LSD)};
+    return pos < 0 || pos > 3 ? 0 : pd_pan_last ? K[pos] : P[pos];
+}
+static bool pd_pan_skip(int a, int d, int dev) {
+    if (dev == 1) return d == 1 && (a == A_B_HIT || a == A_B_GRAB || a == A_B_PLEFT || a == A_B_PRIGHT);
+    return d == 0 && (a == A_B_UP || a == A_B_DOWN || a == A_B_LEFT || a == A_B_RIGHT || a == A_B_TARGET || a == A_B_RISE || a == A_B_RISEF || a == A_B_FALL || a == A_B_FALLF);
+}
+static void pd_pan_input(bool on, int dev, bool focused, bool mouse_ok) {
+    static bool kp[4];
+    static int dp = D_NONE;
+    const uint32_t KEYS[4] = {C_MOUSE(1), C_KEY('2'), C_KEY('3'), C_KEY('1')};
+    bool k[4];
+    for (int i = 0; i < 4; i++) k[i] = code_strength(KEYS[i], focused, mouse_ok) >= 0.5f;
+    int dir = stick_dir(false);
+    if (on && pd_pan_dev < 0) { for (int i = 0; i < 4; i++) kp[i] = k[i]; dp = dir; }
+    pd_pan_dev = on ? dev : -1;
+    if (on) pd_pan_last = dev;
+    int pick = -1;
+    if (on && dev) { for (int i = 0; i < 4; i++) if (k[i] && !kp[i]) pick = i; }
+    else if (on && dir != dp && dir != D_NONE) pick = dir == D_LEFT ? 0 : dir == D_UP ? 1 : dir == D_RIGHT ? 2 : 3;
+    for (int i = 0; i < 4; i++) kp[i] = k[i];
+    dp = dir;
+    if (pick >= 0) psp_input_pd_slot(pick);
+}
+
 static void engine(int ctx, bool focused, bool mouse_ok, uint32_t* b, float* sx, float* sy) {
     std::vector<uint32_t> consumed[2];
     for (int a = 0; a < N_ACTIONS; a++) {
@@ -728,7 +758,11 @@ static void engine(int ctx, bool focused, bool mouse_ok, uint32_t* b, float* sx,
     // PD battle member switch (BT3): L3+R3 on the pad or X; that press sends neither Emote nor Transform
     static bool pd_prev = false, pd_fired = false;
     bool pd_held = ctx == CTX_BATTLE && eng == eng_st && ((padv_main[P_L3] >= 0.5f && padv_main[P_R3] >= 0.5f) || (focused && (GetAsyncKeyState('X') & 0x8000)));
+    bool pd_padh = padv_main[P_L3] >= 0.5f && padv_main[P_R3] >= 0.5f;
+    bool pd_pan = eng == eng_st && psp_input_pd_panel(pd_held ? 1 : 0, pd_padh ? 0 : 1) != 0;
+    if (eng == eng_st) pd_pan_input(pd_pan, pd_padh ? 0 : 1, focused, mouse_ok);
     if (!pd_held) pd_fired = false;
+    else if (pd_pan) pd_fired = true;
     else if (!pd_prev && psp_input_switch()) pd_fired = true;
     if (pd_fired) tw_zk = tw_r3 = false;
     pd_prev = pd_held;
@@ -738,7 +772,7 @@ static void engine(int ctx, bool focused, bool mouse_ok, uint32_t* b, float* sx,
         if (TAB_CTX[A.tab] != ctx) { eng->act_prev[a][0] = eng->act_prev[a][1] = false; eng->act_v[a][0] = eng->act_v[a][1] = 0; continue; }
         for (int d = 0; d < 2; d++) {
             int kind = d == 0 ? A.k_pad : A.k_kb, mod = d == 0 ? A.mod_pad : A.mod_kb;
-            if (kind == K_NONE || (wheel && tw_skip(a, d, tw_zk, tw_r3)) || (rv_fired && a == A_B_TRANSF) || (pd_fired && (a == A_B_TRANSF || a == A_B_EMOTE))) { eng->act_v[a][d] = 0; eng->act_prev[a][d] = false; continue; }
+            if (kind == K_NONE || (wheel && tw_skip(a, d, tw_zk, tw_r3)) || (rv_fired && a == A_B_TRANSF) || (pd_fired && (a == A_B_TRANSF || a == A_B_EMOTE)) || (pd_pan && pd_pan_skip(a, d, pd_padh ? 0 : 1))) { eng->act_v[a][d] = 0; eng->act_prev[a][d] = false; continue; }
             bool modok = mod < 0 || mod_held(mod, d, focused, mouse_ok);
             float v = modok ? binds_strength(binds_of(a, d == 0), d == 0, focused, mouse_ok, mod < 0 ? &consumed[d] : nullptr) : 0.0f;
             eng->act_v[a][d] = v;

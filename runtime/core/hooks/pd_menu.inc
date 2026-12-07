@@ -63,8 +63,17 @@ static bool pdm_page(Ctx& c) {
     if (cl_call(c, 0x08A064F0u, cur, 0, 0, 0, 0, 0) != 1 || cl_call(c, 0x08A065BCu, cur, 5, 0, 0, 0, 0)) return false;
     for (int k = 0; k < 3; k++) cl_call(c, 0x089D161Cu, psp_l32(W + 0x84 + 4 * k), 0, 0, 0, 0, 0);
     cl_call(c, 0x08A064B0u, cur, 0xFFFFFFFFu, 0, 0, 0, 0);
+    uint32_t bg = psp_l32(W + 0x2F4);   // W background: back from the select as the game's own select -> team screen (after a battle it is left in the select's state)
+    int was = bg ? mpm_cur_state(psp_l32(bg + 0x7C)) : -9;
+    int len = -1;
+    if (bg) {
+        cl_call(c, 0x08A873DCu, bg, 0, 0, 0, 0, 0); cl_call(c, 0x08A8642Cu, bg, 0, 0, 0, 0, 0);
+        uint32_t h = psp_l32(bg + 0x7C), in = guest_ptr(h) ? psp_l32(h) : 0, a = guest_ptr(in) ? psp_l32(in + 0x30) : 0;   // its transition at the last frame: the selector shows the background at once
+        a = guest_ptr(a) ? psp_l32(a) : 0; a = guest_ptr(a) ? psp_l32(a + 0x198) : 0;
+        if (guest_ptr(a)) { len = (int)psp_l32(a + 0x3C); if (len > 1 && len < 600) mpm_wf(in + 0x2C, (float)(len - 1)); }
+    }
     cl_call(c, 0x089D161Cu, W, 0, 0, 0, 0, 0);
-    printf("menu: entrenamiento PD, atras en la seleccion: vuelve al selector de modo\n");
+    printf("menu: entrenamiento PD, atras en la seleccion: vuelve al selector de modo (fondo del W en estado %d -> %d, %d cuadros)\n", was, bg ? mpm_cur_state(psp_l32(bg + 0x7C)) : -9, len);
     c.r[2] = 0;
     return true;
 }
@@ -186,7 +195,19 @@ static void fbm_probe(const Ctx& c, const char* where) {
     }
 }
 
+// W's character background (W+0x300, class 0x089FFDDC): state +0x48 0 in, 1 shown, 3 / 4 the plain select background. W asks for it only once,
+// in its first state (0x08A8179C): a W that starts on the select (after a battle) leaves it in 4, so the mode menu asks for 0 (0x08A006CC)
+static void fbm_bg_show(const Ctx& c) {
+    uint32_t bg = fbm_w ? psp_l32(fbm_w + 0x300) : 0;
+    if (!guest_ptr(bg)) return;
+    uint32_t st = psp_l32(bg + 0x48), nx = psp_l32(bg + 0x50);
+    if (st > 1 || nx > 1) cl_call(c, 0x08A006CCu, bg, 0, 0, 0, 0, 0);
+    static int logs = 0;
+    if (logs++ < 8) printf("menu: batalla libre, fondo de personajes en estado %d (siguiente %d)%s\n", (int)st, (int)nx, st > 1 || nx > 1 ? ": pedido el estado 0" : "");
+}
+
 static void fbm_open(const Ctx& c, int st) {
+    fbm_bg_show(c);
     fbm_nav(c, st == 0);
     pdm_state(c, fbm_h[0], st);
     pdm_state(c, fbm_h[1], 5);

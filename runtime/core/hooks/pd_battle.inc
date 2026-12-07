@@ -15,6 +15,8 @@ static int pd_trace_t = -1, pd_trace_n = 0, pd_trace_logs = 0;
 static uint32_t pd_trace_act = 0xFFFFFFFFu, pd_trace_mo = 0xFFFFFFFFu, pd_trace_hid = 0xFFFFFFFFu;
 static std::atomic<int> pd_req{0};   // manual switch asked by the input thread: team + 1
 static std::atomic<int> pd_pk{0};   // candidate move asked by the input thread: (team + 1) * 4 + 1 next / 2 previous
+static std::atomic<int> pd_open{0}, pd_slot{0};   // SZ bars team panel: held = team + 1 (device << 4); pick = (team + 1) * 8 + slot
+static int pd_szon[2] = {-1, -1}, pd_szon_n[2] = {0, 0};   // last slot that switched (HUD chosen animation)
 static int pd_choice = 0;   // mode menu before Free battle / Training (mp_menu.inc): 0 Tag Team, 1 PD battle
 static bool pd_menu_on() { static int on = -1; if (on < 0) { const char* e = getenv("TTT_PD_MENU"); on = !(e && *e == '0'); } return on; }
 static const int PD_BAR = 10000;
@@ -245,6 +247,46 @@ int psp_input_pick(int dir) {
     }
     return 0;
 }
+// input thread, every frame: with SZ bars holding the switch control opens the team panel (1 while open; a tap does nothing)
+int psp_input_pd_panel(int held, int dev) {
+    uint32_t tb = psp_l32(0x08A7DBC8u), b = guest_ptr(tb) ? psp_l32(tb + 4) : 0;
+    int n = guest_ptr(tb) ? (int)psp_l32(tb) : 0;
+    if (!held || !pd_live || !pd_sz_bars() || !guest_ptr(b) || n <= 0 || n > 8) { pd_open.store(0); return 0; }
+    for (int i = 0; i < n; i++) {
+        uint32_t f = b + i * 0x1A90u;
+        if ((int)psp_l32(f + 0x2C) != local_slot_cache || !psp_l32(f + 0xC)) continue;
+        int t = (int)psp_l32(f + 4);
+        if (t < 0 || t > 1 || pd_t[t].n < 2) break;
+        static int lg = 0;
+        if ((pd_open.exchange((t + 1) | dev << 4) & 15) != t + 1 && lg++ < 20) printf("pd: panel de equipo abierto (equipo %d, %s)\n", t, dev ? "teclado" : "mando");
+        return 1;
+    }
+    pd_open.store(0);
+    return 0;
+}
+int psp_input_pd_slot(int j) {
+    int o = pd_open.load() & 15;
+    if (!o || j < 0 || j > 3) return 0;
+    pd_slot.store(o * 8 + j);
+    return 1;
+}
+static int pd_bench(const PdTeam& T, int j) {   // j-th bench member in team order (the active one left out)
+    for (int k = 0; k < T.n; k++) if (k != T.act && j-- == 0) return k;
+    return -1;
+}
+static void pd_slot_tick(int t, uint32_t f) {
+    int v = pd_slot.load();
+    if (!v || v / 8 != t + 1) return;
+    pd_slot.store(0);
+    PdTeam& T = pd_t[t];
+    int j = v & 7, k = pd_bench(T, j);
+    bool ok = k >= 0 && !T.m[k].dead && pd_can_switch(t, f);
+    static int logs = 0;
+    if (logs++ < 30) printf("pd: equipo %d panel elige la casilla %d (miembro %d)%s\n", t, j, k, ok ? "" : ", no disponible");
+    if (!ok) return;
+    T.tgt = k; pd_req.store(t + 1);
+    pd_szon[t] = j; pd_szon_n[t]++;
+}
 static void pd_pick_tick(int t) {
     int v = pd_pk.load();
     if (!v || v / 4 != t + 1) return;
@@ -308,6 +350,7 @@ static void pd_tick(uint32_t f) {
         if (T.gauge >= 100000) { T.gauge = 100000; snprintf(s, sizeof(s), "pd: equipo %d barra de cambio llena\n", t); pd_log_cap(s); }
     }
     pd_pick_tick(t);
+    pd_slot_tick(t, f);
     pd_switch_tick(t, f);
     if (++T.sec < (int)tm) return;
     T.sec = 0;
