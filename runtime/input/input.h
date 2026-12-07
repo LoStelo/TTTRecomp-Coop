@@ -850,7 +850,7 @@ static void engine(int ctx, bool focused, bool mouse_ok, uint32_t* b, float* sx,
     int rd = pad_charge ? stick_dir(true) : D_NONE;
     {   // PD switch candidate (BT3): right stick up = previous, down = next, not while charging (special directions); keyboard: mouse wheel
         static bool pk_u = false, pk_d = false;
-        bool on = ctx == CTX_BATTLE && eng == eng_st;
+        bool on = ctx == CTX_BATTLE && eng == eng_st && tw_open_dev < 0;   // the open transformation wheel keeps its page keys
         bool u = on && !pad_charge && padv_main[P_RSU] >= 0.5f, dn = on && !pad_charge && padv_main[P_RSD] >= 0.5f;
         LONG wz = eng == eng_st ? InterlockedExchange(&wheel_pd, 0) : 0;
         if (u && !pk_u) psp_input_pick(-1);

@@ -7,6 +7,8 @@ static bool bh_bar(const Ctx& c, uint32_t o, int idx);
 static bool bh_timer(uint32_t tobj);
 static bool bh_skip_node(uint32_t node);
 static bool bh_senzu(const Ctx& c, uint32_t o, int idx);
+static void ot_team(uint32_t o, int idx);
+static void ot_preload();
 static bool bh_on = false, bh_sz = false, bh_views = false;   // bh_views: split screen (bars shared over the whole screen, TTT per-player pieces stay)
 static int bh_vpass = -1, bh_lay = 0;   // bh_lay: split layout of the battle (0, 2 or 4 views)   // HUD pass being walked: -1 full screen, >= 0 a player's view
    // bh_sz: the port-drawn HUD is the SZ one (mod sz_hud)
@@ -63,7 +65,7 @@ static bool hud_bt3_want() {
     bool on = patch_hud_bt3.val != 0;
     const char* e = getenv("TTT_HUD_BT3");
     if (e && *e) on = atoi(e) != 0;
-    return on || hud_wlan() || hud_split_layout();
+    return on || hud_wlan() || hud_split_layout() || pd_setup();   // PD: Original is forced to Original (Full)
 }
 static bool hud_has(uint32_t pak, uint32_t code) {
     uint32_t n = pak ? psp_l32(pak) : 0;
@@ -599,6 +601,7 @@ static bool hud_wrap(uint32_t dir, Ctx& c, void (*orig)(Ctx&)) {
         hud_on = hud_bt3_want();
         int lay = hud_split_layout();
         bh_battle_start(hud_on, lay, hud_wlan());
+        if (hud_on && !bh_on && pd_setup()) ot_preload();
         hud_cpu_n = 0; hud_cpu[0] = hud_cpu[1] = 0; hud_union = 0; memset(hud_tries, 0, sizeof(hud_tries)); memset(hud_abil, 0, sizeof(hud_abil));
         memset(hud_seen_pak, 0, sizeof(hud_seen_pak)); hud_seen_life[0] = hud_seen_life[1] = 30000;
         hud_prepare();
@@ -772,6 +775,7 @@ static bool hud_wrap(uint32_t dir, Ctx& c, void (*orig)(Ctx&)) {
         }
         orig(c);
         if (view) psp_s32(view + 0x14, keep);
+        if (!idx || idx == 2) ot_team(o, idx);
         return true;
     }
     if (dir == 0x089E4354u) {                 // senzu of each team (icon, frame, count) at its bar scale

@@ -593,7 +593,11 @@ static void nm_draw(const Ctx& c, uint32_t o) {
     int tw = (int)hud_guest(c, 0x08831F68u, font, str);
     if (tw <= 0) return;
     if (w > 0 && tw * sx > w) sx = (float)w / tw;
-    if (idx >= 2) x = bx + bw - nm_dl - (int)lroundf(tw * sx);
+    if (idx >= 2) {   // right bars: anchored right, by the drawn width (the measure adds ~1.9 px per glyph)
+        int nc = 0;
+        while (nc < 64 && psp_l16(str + 2 * (uint32_t)nc)) nc++;
+        x = bx + bw - nm_dl - (int)lroundf((tw - 1.9f * nc) * sx);
+    } else x -= 2;   // left bars: 2 units closer, the same gap as the right ones
     static int logs = 0;
     if (logs < 8) { logs++; printf("hud: nombre en la barra %d (%s), x %d y %d ancho %d, escala %.2f\n", idx, player ? "jugador" : "personaje", x, y, tw, sx); }
     uint32_t st = nm_mem;
@@ -625,7 +629,7 @@ static bool cl_partner_bar() {
 
 static bool cl_wrap(uint32_t dir, Ctx& c, void (*orig)(Ctx&)) {
     if (dir == 0x089E6604u) {                 // bar name: never in the original HUD (it would name the opponents of 0x45 bars)
-        if (!bh_on) {   // original bars: the game's own name over the opponents' floating bars
+        if (!hud_on) {   // original bars: the game's own name over the opponents' floating bars; Original (Full) names every bar below
             if (!nm_want()) return true;
             uint32_t f = psp_l32(c.r[4] + 0x6C), ch = guest_ptr(f) ? gb_name_of(f) : 0xFFFFFFFFu, ent = ch != 0xFFFFFFFFu ? psp_l32(0x08B61178u + 4 * psp_l32(f + 0x2C)) : 0;
             if (!ent) return false;
