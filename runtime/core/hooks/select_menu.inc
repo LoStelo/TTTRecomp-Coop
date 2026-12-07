@@ -568,7 +568,7 @@ static void sm_pd_begin(bool ret) {   // Back from the map or a new select after
         if (!keep) {
             P = SmPd();
             if (!sz) continue;
-            P.m[0] = d; P.n = 1; P.cur = 1;
+            P.m[0] = d; P.n = 1; P.cur = 0;
         }
         if (!P.n) continue;
         d.st = SM_DONE;
@@ -587,12 +587,14 @@ static void sm_pd_publish(Ctx& c) {   // the bench for pd_battle.inc; the game's
         SmPd& P = sm_pt[t];
         if (!P.n) continue;
         pd_sel_n[t] = P.n - 1;
+        for (int i = 0; i < 5; i++) pd_sel_mi[t][i] = -1;
         for (int i = 0; i < P.n; i++) {
             const SmSide& m = P.m[i];
             bool rd = sm_random(m.pos) && m.rp >= 0;
             const RosterCell& cl = sm_cell(rd ? m.rp : m.pos);
             int f = rd ? m.rf : m.form;
             int sys = s3d_sys_of_menu(cl.ids[f < cl.n ? f : 0]), col = rd ? 0 : m.col;
+            pd_sel_mi[t][i] = cl.ids[f < cl.n ? f : 0];
             if (i) { pd_sel_ch[t][i - 1] = (uint32_t)(sys < 0 ? 0 : sys); pd_sel_co[t][i - 1] = (uint32_t)col; }
             else pd_sel_m0[t] = sys;
             if (o < (int)sizeof b - 24) o += snprintf(b + o, sizeof b - o, "%s%d/%d", i ? ", " : t ? " ; " : " ", sys, col);

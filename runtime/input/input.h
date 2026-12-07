@@ -15,6 +15,7 @@ int psp_input_prompt_of(int k, int* codes, int max, uint32_t* serial);
 float psp_input_grab_dist();
 int psp_input_revenge(bool edge);
 int psp_input_switch();
+int psp_input_pick(int dir);
 static int input_log = -1;
 static bool input_log_on() { if (input_log < 0) { const char* e = getenv("TTT_INPUT_LOG"); input_log = e ? atoi(e) : 0; } return input_log > 0; }
 
@@ -460,8 +461,8 @@ static bool di_read() {
 
 // mouse: the wheel arrives by message and is held 90 ms so the game sees it
 static unsigned wheel_until[2] = {0, 0};
-static volatile LONG wheel_acc = 0;
-static void input_wheel(int delta) { wheel_until[delta > 0 ? 0 : 1] = GetTickCount() + 90; InterlockedAdd(&wheel_acc, delta > 0 ? 1 : -1); }
+static volatile LONG wheel_acc = 0, wheel_pd = 0;
+static void input_wheel(int delta) { wheel_until[delta > 0 ? 0 : 1] = GetTickCount() + 90; InterlockedAdd(&wheel_acc, delta > 0 ? 1 : -1); InterlockedAdd(&wheel_pd, delta > 0 ? 1 : -1); }
 
 static bool cursor_in(HWND h) {
     POINT p;
@@ -813,6 +814,16 @@ static void engine(int ctx, bool focused, bool mouse_ok, uint32_t* b, float* sx,
     // chargeable attack follow-up is answered only with the charge button: stick + Square no longer reaches it
     if (ctx == CTX_BATTLE && x * x + y * y >= 0.25f && prompt_dirs()) r &= ~PB_SQU;
     int rd = pad_charge ? stick_dir(true) : D_NONE;
+    {   // PD switch candidate (BT3): right stick up = previous, down = next, not while charging (special directions); keyboard: mouse wheel
+        static bool pk_u = false, pk_d = false;
+        bool on = ctx == CTX_BATTLE && eng == eng_st;
+        bool u = on && !pad_charge && padv_main[P_RSU] >= 0.5f, dn = on && !pad_charge && padv_main[P_RSD] >= 0.5f;
+        LONG wz = eng == eng_st ? InterlockedExchange(&wheel_pd, 0) : 0;
+        if (u && !pk_u) psp_input_pick(-1);
+        if (dn && !pk_d) psp_input_pick(1);
+        if (on && focused && wz) psp_input_pick(wz > 0 ? -1 : 1);
+        pk_u = u; pk_d = dn;
+    }
     if (eng->mac_on) {
         int step = (int)((now - eng->mac.t0) / STEP_MS);
         if (eng->mac.hold && step >= 2 && eng->act_prev[eng->mac.src][eng->mac.dev]) { step = 2; eng->mac.t0 = now - 2 * STEP_MS; }

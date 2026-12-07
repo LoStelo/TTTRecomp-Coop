@@ -3,6 +3,9 @@
 #include <atomic>
 #include <thread>
 #include <map>
+#include <set>
+#include <mutex>
+#include <memory>
 #include <string>
 std::string psp_cr_file(const std::string& rel);
 int psp_window_language();
@@ -11,6 +14,7 @@ static const float BH_SX = 0.7083f, BH_SY = 0.6071f, BH_EX = 480.0f / BH_SX / 2 
 struct BhTex { uint32_t a; int w, h, ow = 0, oh = 0; };   // w/h power of two (padded), ow/oh = PNG size
 static std::map<std::string, BhTex, std::less<>> bh_tex;
 static bool bh_loaded = false, bh_ok = false;
+static bool bh_stock_vis[2] = {false, false}, bh_team_has[2] = {false, false};   // stock bar shown / PD team with a bench: the name moves beside the digit
 static uint32_t bh_top_f[2], bh_bot_f[2];   // panel fighters (left, right), top and bottom copies
 static int bh_pn = 0;   // bar being drawn (0..3): its own trails, lamps, icons and portrait capture
 static float bh_oy = 0;   // BT3 y offset of the panel being drawn (bottom copies)
@@ -534,6 +538,7 @@ static void bh_panel(const Ctx& c, uint32_t f, int side) {
     const float bx = px + 29, by = py + 46;
     int n = std::min(7, bl / 100000);
     bool top = bh_oy == 0;   // the stock bar only on the top panels; the digit (team's) on every panel, the frame has its socket
+    if (top) bh_stock_vis[side] = bl < 500000;
     if (top && bl < 500000) {
         if (auto* t = bh_getk("gauge_15")) bh_spr(t, 0, 48, 0, 12, px + 27, px + 75, py + 46, py + 58, side);
         int fl = (bl % 100000) * 25 / 100000;
@@ -1259,6 +1264,17 @@ static void bh_name(const Ctx& c, uint32_t f, int side, bool bot = false) {
     float y = 41, e = bh_sz_edge[side];   // centred on the senzu icon
     if (bot) { y = (BH_BOT + 8) * BH_SY + 26; e = side ? 456.5f : 24.0f; }   // bottom copies: under the panel (text 259..269), clear of the blast digit (x 3..26)
     int x = side ? (int)lroundf(e >= 0 ? e - 4.5f - vw : 448 - vw) : (int)lroundf(e >= 0 ? e + 4 : 32);
+    if (!bot && pd_live && bh_team_has[side]) {   // PD with a bench: beside the blast digit; slides right of the stock bar (screen 17.7..51.7) while it shows
+        static float k[2] = {0, 0};
+        static uint32_t vb0[2] = {0, 0};
+        uint32_t vb = psp_l32(0x08A78E14u);
+        float dt = vb0[side] ? std::min(0.1f, (vb - vb0[side]) / 60.0f) : 1.0f, want = bh_stock_vis[side] ? 1.0f : 0.0f;
+        vb0[side] = vb;
+        k[side] = want > k[side] ? std::min(want, k[side] + dt / 0.15f) : std::max(want, k[side] - dt / 0.15f);
+        float e2 = k[side] * k[side] * (3 - 2 * k[side]), off = 32 * e2;
+        y = 30;
+        x = side ? (int)lroundf(458 - off - vw) : (int)lroundf(22 + off);
+    }
     uint32_t st = nm_mem;
     psp_s32(st, 0); psp_s32(st + 4, 0); psp_s32(st + 8, 0xFFFFFFFFu); psp_s32(st + 0xC, 1);
     psp_s32(st + 0x10, 1); psp_s32(st + 0x14, 1); psp_s32(st + 0x18, 0xFF404040u); psp_s32(st + 0x1C, 2);
@@ -1316,6 +1332,166 @@ static void bh_phase_watch() {
     }
     if (ph >= 0) last = ph;
 }
+// PD team panel (decomp hud_a_b.c HudTeam_*): face, life and switch gauge of the member a switch brings in; BT3 sheet 0 tex 23 / 24 / 17
+bool psp_sel_small(int menu, std::vector<uint32_t>& px, int* w, int* h);
+static bool pd_sz_bars() { return bh_sz; }
+struct BhTeam { uint32_t pm = 0, vb = 0; int cur = -1, prev = -1, hp = 0, hpm = 1, php = 0, phpm = 1, gauge = 0, flip_n = 0; bool sw = false; BhRamp slide, fa, fb, fl; };
+static BhTeam bh_tm[2];
+static std::mutex bh_pf_mx;
+static std::map<int, std::shared_ptr<BhPng>> bh_pf_host;
+static std::set<int> bh_pf_ask;
+static std::shared_ptr<BhPng> bh_team_src(int mi) {   // the select's small render of the member, square crop 64x64, decoded off the game thread
+    std::lock_guard<std::mutex> g(bh_pf_mx);
+    auto h = bh_pf_host.find(mi);
+    if (h != bh_pf_host.end()) return h->second;
+    if (bh_pf_ask.insert(mi).second) std::thread([mi]() {
+        auto p = std::make_shared<BhPng>();
+        std::vector<uint32_t> px; int w = 0, h = 0;
+        if (psp_sel_small(mi, px, &w, &h) && w > 1 && h > 1 && px.size() >= (size_t)w * h) {
+            const int S = 64;
+            float sp = (float)std::min(w, h), x0 = (w - sp) / 2, y0 = (h - sp) / 2;
+            p->px.resize(S * S); p->w = p->h = S;
+            for (int y = 0; y < S; y++) for (int x = 0; x < S; x++) {
+                float u = x0 + (x + 0.5f) * sp / S - 0.5f, v = y0 + (y + 0.5f) * sp / S - 0.5f, c[4] = {0, 0, 0, 0};
+                int ix = (int)std::floor(u), iy = (int)std::floor(v); float fx = u - ix, fy = v - iy;
+                for (int j = 0; j < 2; j++) for (int i = 0; i < 2; i++) {
+                    uint32_t q = px[(size_t)std::min(h - 1, std::max(0, iy + j)) * w + std::min(w - 1, std::max(0, ix + i))];
+                    float k = (i ? fx : 1 - fx) * (j ? fy : 1 - fy);
+                    for (int b = 0; b < 4; b++) c[b] += ((q >> (8 * b)) & 255) * k;
+                }
+                p->px[(size_t)y * S + x] = (uint32_t)(c[0] + 0.5f) | (uint32_t)(c[1] + 0.5f) << 8 | (uint32_t)(c[2] + 0.5f) << 16 | (uint32_t)(c[3] + 0.5f) << 24;
+            }
+            p->ok = true;
+        }
+        std::lock_guard<std::mutex> g(bh_pf_mx);
+        bh_pf_host[mi] = p;
+    }).detach();
+    return nullptr;
+}
+// BT3 member face: the eyes band of the render inside the frame's left window (36x17 BT3 units, 3 texels each), slanted right edge
+static const int BH_FW = 36, BH_FH = 17, BH_FK = 3;
+static const BhTex* bh_team_face(int mi) {
+    if (mi < 0) return nullptr;
+    char nm[32];
+    snprintf(nm, sizeof nm, "pd_face_%d", mi);
+    auto it = bh_tex.find(nm);
+    if (it != bh_tex.end()) return it->second.a ? &it->second : nullptr;
+    const BhTex* fr = bh_getk("gauge_23");
+    std::shared_ptr<BhPng> r = bh_team_src(mi);
+    if (!r || !fr) return nullptr;
+    if (!r->ok) { bh_tex[nm] = BhTex{0, 0, 0}; return nullptr; }
+    const uint32_t* fp = (const uint32_t*)psp_p(fr->a);
+    float mk[BH_FH][BH_FW];
+    for (int y = 0; y < BH_FH; y++) for (int x = 0; x < BH_FW; x++) {
+        bool in = true;
+        for (int d = 0; d < 5 && in; d++) {
+            int xx = x + (d == 1) - (d == 2), yy = y + (d == 3) - (d == 4);
+            in = xx >= 0 && yy >= 0 && xx < fr->ow && yy < fr->oh && (fp[(size_t)yy * fr->w + xx] >> 24) >= 0x80;
+        }
+        mk[y][x] = in ? 1.0f : 0.0f;
+    }
+    BhPng o;
+    o.w = BH_FW * BH_FK; o.h = BH_FH * BH_FK; o.px.assign((size_t)o.w * o.h, 0); o.ok = true;
+    for (int y = 0; y < o.h; y++) for (int x = 0; x < o.w; x++) {
+        float u = (x + 0.5f) / BH_FK, v = (y + 0.5f) / BH_FK;
+        float mu = u - 0.5f, mv = v - 0.5f, a = 0;
+        int ix = (int)std::floor(mu), iy = (int)std::floor(mv); float fx = mu - ix, fy = mv - iy;
+        for (int j = 0; j < 2; j++) for (int i = 0; i < 2; i++) {
+            int xx = std::min(BH_FW - 1, std::max(0, ix + i)), yy = std::min(BH_FH - 1, std::max(0, iy + j));
+            a += mk[yy][xx] * (i ? fx : 1 - fx) * (j ? fy : 1 - fy);
+        }
+        a *= std::max(0.0f, std::min(1.0f, (BH_FW - 1 - 4.0f * v / BH_FH) - u + 0.5f));
+        if (a <= 0) continue;
+        float su = (0.04f + 0.92f * u / BH_FW) * r->w - 0.5f, sv = (0.26f + 0.44f * v / BH_FH) * r->h - 0.5f, c[4] = {0, 0, 0, 0};
+        int jx = (int)std::floor(su), jy = (int)std::floor(sv); float gx = su - jx, gy = sv - jy;
+        for (int j = 0; j < 2; j++) for (int i = 0; i < 2; i++) {
+            uint32_t q = r->px[(size_t)std::min(r->h - 1, std::max(0, jy + j)) * r->w + std::min(r->w - 1, std::max(0, jx + i))];
+            float k = (i ? gx : 1 - gx) * (j ? gy : 1 - gy);
+            for (int b = 0; b < 4; b++) c[b] += ((q >> (8 * b)) & 255) * k;
+        }
+        o.px[(size_t)y * o.w + x] = (uint32_t)(c[0] + 0.5f) | (uint32_t)(c[1] + 0.5f) << 8 | (uint32_t)(c[2] + 0.5f) << 16 | (uint32_t)(c[3] * a + 0.5f) << 24;
+    }
+    return bh_put(nm, o);
+}
+// masked bar (HudTeam_DrawHpA / DrawGauge): the 32x16 art of tex 24 shows where the shape (tex 24 at v 16) moved right by s does not cover it
+static const BhTex* bh_team_bar(int side, int k, int au, int s) {
+    const BhTex* t = bh_getk("gauge_24");
+    if (!t || t->ow < au + 32 || t->oh < 32) return nullptr;
+    s = std::max(0, std::min(32, s));
+    static uint32_t buf[2][3], src[2][3], key[2][3], gen = 0;
+    static BhTex out[2][3];
+    uint32_t& b = buf[side][k];
+    if (!b) { b = psp_alloc(64 * 16 * 4); key[side][k] = 0xFFFFFFFFu; }
+    if (!b) return nullptr;
+    uint32_t want = (uint32_t)s | (uint32_t)au << 8;
+    if (key[side][k] != want || src[side][k] != t->a) {
+        key[side][k] = want; src[side][k] = t->a; gen++;
+        uint32_t* d = (uint32_t*)psp_p(b);
+        const uint32_t* p = (const uint32_t*)psp_p(t->a);
+        memset(d, 0, 64 * 16 * 4);
+        for (int y = 0; y < 16; y++) for (int x = 0; x < 32; x++) {
+            int sx = x - s;
+            bool cov = sx >= 0 && sx < 32 && (p[(size_t)(16 + y) * t->w + sx] >> 24) >= 250;
+            d[y * 64 + 2 + x] = cov ? 0 : p[(size_t)y * t->w + au + x];
+        }
+        d[0] = gen & 0xFFFFFFu;   // content signature for the GPU cache
+    }
+    out[side][k] = BhTex{b, 64, 16, 64, 16};
+    return &out[side][k];
+}
+static void bh_team(int side, uint32_t f) {
+    int t = (int)psp_l32(f + 4);
+    bh_team_has[side] = false;
+    if (!pd_live || t < 0 || t > 1 || !pd_init[t] || pd_t[t].f != f) return;
+    PdTeam& T = pd_t[t];
+    bh_team_has[side] = T.n > 1;
+    BhTeam& m = bh_tm[side];
+    if (m.pm != pd_pm) { m = BhTeam(); m.pm = pd_pm; m.flip_n = T.flip_n; }
+    uint32_t vb = psp_l32(0x08A78E14u);
+    float dt = m.vb && !bp_open ? std::min(0.1f, (vb - m.vb) / 60.0f) : 0;
+    m.vb = vb;
+    int alive = pd_alive(T), res = alive - (alive > 0), tg = res ? pd_target(T) : -1;
+    if (T.flip_n != m.flip_n) {   // flags 0xE4 / 0xE5: StartFlipNext / StartFlipPrev, 0.25 s
+        m.flip_n = T.flip_n;
+        if (T.flip < 0) { m.fa.start(0.25f, 1, 0); m.fb.start(0.25f, 0, -1); }
+        else { m.fa.start(0.25f, -1, 0); m.fb.start(0.25f, 0, 1); }
+        m.prev = m.cur; m.php = m.hp; m.phpm = m.hpm;
+    }
+    m.cur = tg;
+    if (tg >= 0) { m.hp = std::max(0, (int)T.m[tg].g[0]); m.hpm = std::max(1, (int)T.m[tg].g[1]); }
+    if (m.gauge != 100000 && T.gauge >= 100000) m.fl.start(1, 1, 0);
+    m.gauge = std::min(100000, std::max(0, T.gauge));
+    bool sw = T.sw_to >= 0 || T.pend >= 0;
+    if (sw != m.sw) { m.slide.start(0.3f, sw ? 0.0f : 1.0f, sw ? 1.0f : 0.0f); m.sw = sw; }
+    m.slide.step(dt);
+    m.fa.step(dt);
+    bool bdone = m.fb.step(dt);
+    if (m.gauge >= 100000 && m.fl.step(dt)) m.fl.start(1, m.fl.v == 0 ? 0.0f : 1.0f, m.fl.v == 0 ? 1.0f : 0.0f);
+    if (!res) return;
+    static int logs = 0;
+    if (logs++ < 6) printf("hud bt3: panel de equipo lado %d, candidato %d, reserva %d, barra %d\n", side, tg, res, m.gauge);
+    const BhTex* fr = bh_getk("gauge_23");
+    const BhTex* mk = bh_getk("gauge_17");
+    float rx = 12 - 256 * m.slide.v, ry = 70 - 224 * m.slide.v;   // BT3 66: a bit lower, under the name
+    auto off = [](float v, float* x, float* y) { *x = v > 0 ? -v * 128 : v * 128; *y = v * 32; };
+    auto group = [&](float gx, float gy, int mem, int hp, int hpm, int bk) {
+        float fx = rx + gx + (res >= 2 ? 14 : 0), fy = ry + gy;
+        if (fr) bh_spr(fr, 0, 94, 0, 20, fx, fx + 94, fy, fy + 20, side);
+        if (mem >= 0) if (const BhTex* fc = bh_team_face(pd_sel_mi[t][mem])) bh_spr(fc, 0, (float)fc->ow, 0, (float)fc->oh, fx, fx + BH_FW, fy, fy + BH_FH, side);
+        if (const BhTex* b = bh_team_bar(side, bk, 0, (int)((float)hp / hpm * 30))) bh_spr(b, 2, 34, 0, 16, fx + 46, fx + 78, fy + 4, fy + 20, side);
+        if (const BhTex* b = bh_team_bar(side, 2, 0x40, (int)(m.gauge / 100000.0f * 30))) bh_spr(b, 2, 34, 0, 16, fx + 41, fx + 73, fy + 12, fy + 28, side);
+        if (mk && m.gauge >= 100000) bh_spr(mk, 0, 48, 32, 48, fx + 38, fx + 86, fy + 9, fy + 25, side, (uint32_t)(std::max(0.0f, std::min(1.0f, m.fl.v)) * 255) << 24 | 0xFFFFFF);
+        if (res >= 2) {
+            float px = rx + gx + 1;   // 1 unit into the frame: scaled, the touching edges left a seam
+            if (fr) bh_spr(fr, 96, 126, 0, 20, px, px + 30, fy, fy + 20, side);
+            if (const BhTex* t24 = bh_getk("gauge_24")) bh_spr(t24, 64, 80, 16, 32, px - 1, px + 15, fy + 3, fy + 19, side);
+        }
+    };
+    float ax, ay, bx, by;
+    off(m.fa.v, &ax, &ay); off(m.fb.v, &bx, &by);
+    group(ax, ay, m.cur, m.hp, m.hpm, 0);
+    if (!bdone) group(bx, by, m.prev, m.php, m.phpm, 1);
+}
 static bool bh_bar(const Ctx& c, uint32_t o, int idx) {
     bh_tw_end();
     bh_cur_bar = o;
@@ -1334,6 +1510,7 @@ static bool bh_bar(const Ctx& c, uint32_t o, int idx) {
     bh_pn = idx; bh_oy = pl < 2 ? 0 : BH_BOT;
     if (bh_sz) { sz_panel(c, f, side, idx, pl < 2 ? 0 : SZ_BOT); bh_oy = 0; if (idx == 2 && bh_lay != 4) { sz_combo(c); sz_boost(); } return true; }
     bh_begin();
+    if (pl < 2) bh_team(side, f);
     bh_panel(c, f, side);
     bh_end();
     bh_oy = 0;

@@ -4,7 +4,7 @@
 // writes into the team's reserve slot (member + 2: entry +0xC, variant +0x80, gauge +0x5C, copied by state 0x1D to the fighter).
 // Bench: BT3 1:1, +100 life (up to the bar it is in) and +1000 ki per second. Members from the select (select_menu.inc sm_pd_publish)
 struct PdMem { uint32_t ch, co, g[21]; bool dead; };
-struct PdTeam { int n, act, pend, sec, sw_to, sw_st, sw_n, gauge, rate; PdMem m[5]; uint32_t f; };
+struct PdTeam { int n, act, pend, sec, sw_to, sw_st, sw_n, gauge, rate, tgt, flip, flip_n; PdMem m[5]; uint32_t f; };   // tgt: BT3 switch target (+0x9A0); flip: last candidate move (-1 prev, 1 next), flip_n counts them for the HUD
 static PdTeam pd_t[2];
 static bool pd_live = false, pd_init[2];
 static uint32_t pd_pm = 0, pd_ph = 0xFFFFFFFFu;
@@ -14,13 +14,14 @@ static void pd_trace(int t, uint32_t f);
 static int pd_trace_t = -1, pd_trace_n = 0, pd_trace_logs = 0;
 static uint32_t pd_trace_act = 0xFFFFFFFFu, pd_trace_mo = 0xFFFFFFFFu, pd_trace_hid = 0xFFFFFFFFu;
 static std::atomic<int> pd_req{0};   // manual switch asked by the input thread: team + 1
+static std::atomic<int> pd_pk{0};   // candidate move asked by the input thread: (team + 1) * 4 + 1 next / 2 previous
 static int pd_choice = 0;   // mode menu before Free battle / Training (mp_menu.inc): 0 Tag Team, 1 PD battle
 static bool pd_menu_on() { static int on = -1; if (on < 0) { const char* e = getenv("TTT_PD_MENU"); on = !(e && *e == '0'); } return on; }
 static const int PD_BAR = 10000;
 
 static void pd_log_cap(const char* s) { if (pd_logs < 80) { pd_logs++; printf("%s", s); } }
 static bool pd_mode_ok() { uint32_t md = psp_l32(0x08B48A28u); return md != 3 && md != 12 && (md < 11 || md > 13); }
-static int pd_sel_n[2] = {0, 0}, pd_sel_m0[2] = {-1, -1};
+static int pd_sel_n[2] = {0, 0}, pd_sel_m0[2] = {-1, -1}, pd_sel_mi[2][5] = {{-1, -1, -1, -1, -1}, {-1, -1, -1, -1, -1}};   // mi: select menu number of each member (HUD faces)
 static uint32_t pd_sel_ch[2][4], pd_sel_co[2][4];
 static int pd_bench_cfg(int t, uint32_t* ch, uint32_t* co) {
     int n = std::min(std::max(pd_sel_n[t], 0), 4);
@@ -66,7 +67,7 @@ static void pd_start(int t, uint32_t f) {
     uint32_t ch[4], co[4];
     int nb = pd_bench_cfg(t, ch, co);
     uint32_t mb = psp_l32(f + 0x9D0) + 0xA8u * psp_l32(f + 8);
-    T.n = 1 + nb; T.act = 0; T.pend = -1; T.sec = 0; T.f = f; T.sw_to = -1; T.sw_st = 0; T.gauge = 0;
+    T.n = 1 + nb; T.act = 0; T.pend = -1; T.sec = 0; T.f = f; T.sw_to = -1; T.sw_st = 0; T.gauge = 0; T.tgt = 1; T.flip = 0; T.flip_n = 0;
     T.rate = pd_rate(f, 100000 / (20 * 30));
     if (pd_ability(f, 0x1B)) T.gauge = 100000;
     T.m[0].ch = psp_l32(mb + 0xC); T.m[0].co = psp_l32(mb + 0x10); T.m[0].dead = false;
@@ -92,6 +93,18 @@ static void pd_start(int t, uint32_t f) {
 static int pd_next(const PdTeam& T) {
     for (int i = 1; i <= T.n; i++) { int k = (T.act + i) % T.n; if (k != T.act && !T.m[k].dead) return k; }
     return -1;
+}
+// BT3 BtlMember_Next/PrevSwitchTarget and GetSwitchTarget (btl_char_member.c 298): skips the active member and the dead ones
+static void pd_tgt_next(PdTeam& T) {
+    for (int i = 0; i < T.n; i++) { int k = (T.tgt + i + 1) % T.n; if (k != T.act && !T.m[k].dead) { T.tgt = k; return; } }
+}
+static void pd_tgt_prev(PdTeam& T) {
+    for (int i = T.n - 1; i >= 0; i--) { int k = (T.tgt + i) % T.n; if (k != T.act && !T.m[k].dead) { T.tgt = k; return; } }
+}
+static int pd_target(PdTeam& T) {
+    if (T.tgt < 0 || T.tgt >= T.n || T.m[T.tgt].dead) pd_tgt_next(T);
+    if (T.tgt == T.act) pd_tgt_next(T);
+    return T.tgt != T.act && T.tgt >= 0 && T.tgt < T.n && !T.m[T.tgt].dead ? T.tgt : -1;
 }
 static bool pd_has_bench(int t) {
     const PdTeam& T = pd_t[t];
@@ -129,7 +142,7 @@ static void pd_switch_tick(int t, uint32_t f) {
         if (pd_req.load() != t + 1) return;
         pd_req.store(0);
         if (!pd_can_switch(t, f) || psp_l32(f) > 3) { snprintf(s, sizeof(s), "pd: equipo %d cambio rechazado (barra %d, accion 0x%X)\n", t, T.gauge, act); pd_log_cap(s); return; }
-        int to = pd_next(T);
+        int to = pd_target(T);
         if (to < 0) return;
         for (int i = 0; i < 21; i++) T.m[T.act].g[i] = psp_l32(f + 0x1A34 + 4 * i);
         T.sw_to = to; T.sw_st = 1; T.sw_n = 0; T.gauge = 0;
@@ -154,6 +167,7 @@ static void pd_switch_tick(int t, uint32_t f) {
         psp_s32(mb + 0xC, T.m[to].ch); psp_s32(mb + 0x10, T.m[to].co); psp_s8(mb + 0x80, (uint8_t)T.m[to].g[9]);
         for (int i = 0; i < 21; i++) psp_s32(f + 0x1A34 + 4 * i, T.m[to].g[i]);
         T.act = to; T.sw_st = 3;
+        pd_target(T);
         snprintf(s, sizeof(s), "pd: equipo %d entra por cambio el miembro %d en %d ticks, vida %d/%d ki %d/%d\n", t, to, T.sw_n, (int)T.m[to].g[0], (int)T.m[to].g[1], (int)T.m[to].g[3], (int)T.m[to].g[4]);
         pd_log_cap(s);
     } else if (T.sw_st == 3 && act != 0x103u && act != 0x104u) {
@@ -215,6 +229,34 @@ int psp_input_switch() {
     }
     return 0;
 }
+// input thread: right stick up / down (pad) or the mouse wheel moved the switch candidate (BT3 btl_char_action.c ~1082)
+static bool pd_sz_bars();
+int psp_input_pick(int dir) {
+    uint32_t tb = psp_l32(0x08A7DBC8u), b = guest_ptr(tb) ? psp_l32(tb + 4) : 0;
+    int n = guest_ptr(tb) ? (int)psp_l32(tb) : 0;
+    if (!pd_live || !guest_ptr(b) || n <= 0 || n > 8 || pd_sz_bars()) return 0;
+    for (int i = 0; i < n; i++) {
+        uint32_t f = b + i * 0x1A90u;
+        if ((int)psp_l32(f + 0x2C) != local_slot_cache || !psp_l32(f + 0xC)) continue;
+        int t = (int)psp_l32(f + 4);
+        if (t < 0 || t > 1 || pd_t[t].n < 3) return 0;
+        pd_pk.store((t + 1) * 4 + (dir > 0 ? 1 : 2));
+        return 1;
+    }
+    return 0;
+}
+static void pd_pick_tick(int t) {
+    int v = pd_pk.load();
+    if (!v || v / 4 != t + 1) return;
+    pd_pk.store(0);
+    PdTeam& T = pd_t[t];
+    if (pd_alive(T) < 3) return;
+    int was = pd_target(T);
+    if (v & 1) pd_tgt_next(T); else pd_tgt_prev(T);
+    T.flip = v & 1 ? 1 : -1; T.flip_n++;
+    static int logs = 0;
+    if (logs++ < 30) printf("pd: equipo %d candidato %d -> %d (%s)\n", t, was, T.tgt, v & 1 ? "siguiente" : "anterior");
+}
 // action update 0x0894DA3C, after the game's: one call per fighter and tick
 static void pd_tick(uint32_t f) {
     uint32_t pm = psp_l32(0x08A7D880u), ph = guest_ptr(pm) ? psp_l32(pm) : 0xFFFFFFFFu;   // battle phase manager: new battle, or intro again
@@ -239,6 +281,7 @@ static void pd_tick(uint32_t f) {
         uint32_t mb = psp_l32(f + 0x9D0) + 0xA8u * psp_l32(f + 8);
         if (life > 0 && psp_l32(mb + 0xC) == T.m[T.pend].ch && psp_l32(mb + 0x10) == T.m[T.pend].co) {
             T.act = T.pend; T.pend = -1;
+            pd_target(T);
             snprintf(s, sizeof(s), "pd: equipo %d entra el miembro %d (%u/%u) vida %d/%d ki %d/%d accion 0x%X\n", t, T.act, psp_l32(mb + 0xC), psp_l32(mb + 0x10),
                      life, (int)psp_l32(f + 0x1A38), (int)psp_l32(f + 0x1A40), (int)psp_l32(f + 0x1A44), psp_l32(f + 0x984));
             pd_log_cap(s);
@@ -246,7 +289,7 @@ static void pd_tick(uint32_t f) {
     } else if (!T.m[T.act].dead && T.sw_to < 0) {
         if (life <= 0) {
             T.m[T.act].dead = true;
-            int k = pd_next(T);
+            int k = pd_target(T);
             if (k >= 0) {
                 T.pend = k;
                 pd_reserve(t, f, k);
@@ -264,6 +307,7 @@ static void pd_tick(uint32_t f) {
         T.gauge += T.rate * 30 / (int)tm;
         if (T.gauge >= 100000) { T.gauge = 100000; snprintf(s, sizeof(s), "pd: equipo %d barra de cambio llena\n", t); pd_log_cap(s); }
     }
+    pd_pick_tick(t);
     pd_switch_tick(t, f);
     if (++T.sec < (int)tm) return;
     T.sec = 0;

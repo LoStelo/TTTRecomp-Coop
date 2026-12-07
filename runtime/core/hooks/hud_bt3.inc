@@ -382,6 +382,25 @@ static void hud_refresh(const Ctx& c, uint32_t o, int idx) {
     hud_virtual(c, o, 0xC8);
 }
 
+// PD switch or relay: the fighter of a game bar (1P / 2P) is another character; its portrait still points at the freed pak (EBOOT 102.3):
+// unload (+0xC0) and load again (+0xB8) once the new pak is complete
+static uint32_t hud_key01[2] = {0, 0};
+static void hud_refresh01(const Ctx& c, uint32_t o, int idx) {
+    uint32_t f = psp_l32(o + 0x6C);
+    if (!pd_live || !guest_ptr(f)) { hud_key01[idx] = 0; return; }
+    uint32_t pk = hud_fighter_pak(o), mb = psp_l32(f + 0x9D0) + 0xA8u * psp_l32(f + 8), ch = guest_ptr(mb) ? psp_l32(mb + 0xC) : 0;
+    if (!pk) return;
+    uint32_t key = pk ^ (ch << 20);
+    if (!hud_key01[idx]) { hud_key01[idx] = key; return; }
+    if (key == hud_key01[idx] || !hud_pak_ready(pk) || !hud_portrait_time()) return;
+    hud_key01[idx] = key;
+    static int logs = 0;
+    if (logs++ < 20) printf("hud: barra %d recarga retrato (cambio de miembro %u), pak %08X\n", idx, ch, pk);
+    hud_virtual(c, o, 0xC0);
+    hud_virtual(c, o, 0xB8);
+    if (psp_l32(o + 0x9C)) hud_colors(psp_l32(o + 0x9C));
+}
+
 // item 48: with BT3 bars (no split screen) battle voice subtitles go centred like the intro ones (global 0x08A7B71C), not in the HUD tab
 static const uint32_t SUB_G = 0x08A7B71Cu;
 static uint32_t sub_id = 0xFFFFFFFFu, sub_name = 0, sub_mem = 0;
@@ -723,6 +742,7 @@ static bool hud_wrap(uint32_t dir, Ctx& c, void (*orig)(Ctx&)) {
         int idx = hud_index(o);
         if (idx < 0) return false;
         if (idx >= 2) hud_refresh(c, o, idx);
+        else hud_refresh01(c, o, idx);
         hud_bar_pieces(o, idx);
         hud_dy[idx] = hud_swap_dy(c, idx);
         if (idx == 2) hud_shift_log(hud_dy[idx]);
