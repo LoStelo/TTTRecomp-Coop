@@ -390,7 +390,7 @@ static void rs_send(int lost, const char* how) {
            lost ? 'B' : 'A', rs.me + 1, team < 0 ? '-' : team ? 'B' : 'A', hum[0], hum[1], rs_waves, mode);
     int n = 0;
     if (mode == 1 && lost == 0) { n = net_online_rank_surv(rs_waves, hum[0] + hum[1]); printf("net: clasificatoria: supervivencia %d enviada, %d oleadas\n", n, rs_waves); rs_run = false; }
-    else if (mode == 0 && team >= 0) { int res = team == lost ? 2 : 1; n = net_online_rank_free(res, team, hum[0] + hum[1]); printf("net: clasificatoria: combate %d %s enviado\n", n, res == 1 ? "ganado" : "perdido"); }
+    else if ((mode == 0 || mode == 2) && team >= 0) { int res = team == lost ? 2 : 1; n = net_online_rank_free(res, team, hum[0] + hum[1]); printf("net: clasificatoria: combate %d %s enviado\n", n, res == 1 ? "ganado" : "perdido"); }
     if (lost == 0) rs_waves = 0;
 }
 // a fall counts only after both teams were seen alive in this scene (scenes between waves start with the old fighters at 0)
@@ -466,7 +466,7 @@ int input_start_held();
 static void rs_quit(int team, bool mine) {
     int hum[2], my = rs_myteam(hum);
     printf("net: abandono %s, equipo %c\n", mine ? "propio" : "del otro jugador", team ? 'B' : 'A');
-    if (net_online_rank_mode() != 0 || !rs.both || rs_done == rs.scene || my < 0) return;
+    if ((net_online_rank_mode() != 0 && net_online_rank_mode() != 2) || !rs.both || rs_done == rs.scene || my < 0) return;
     rs_done = rs.scene; rs.both = false;
     int res = my == team ? 2 : 1;
     int n = net_online_rank_free(res, my, hum[0] + hum[1]);
@@ -906,10 +906,16 @@ static bool cel_wrap(Ctx& c, void (*orig)(Ctx&)) {
     uint32_t n = cel_node[k];
     int r = 0, g = 0, b = 0, in = 0, ty = 0;
     if (n && cel_draws[k] - cel_seen[k] < 30) { r = cel_b(n + 0x400); g = cel_b(n + 0x404); b = cel_b(n + 0x408); in = cel_b(n + 0x4C); ty = (int)(psp_l32(n + 0x14) & 0xFF); }
+    int phs = cel_phase(ty), kl = kai_slot_lv((uint32_t)k), kbd = 0;
+    if (kl >= 0) {   // Kaio-ken body red by level: cel (0.6 x permanent bit + 0.6 x intensity) and, without cel, the GPU's own red (marker bits 14..21)
+        static const int kin[KAI_N] = {89, 153, 230, 115, 255}, kph[KAI_N] = {0, 0, 0, 1, 1}, kbo[KAI_N] = {0, 0, 40, 120, 220};
+        in = kin[kl]; phs = kph[kl]; kbd = kbo[kl];
+    }
     psp_s32(p, 0x00E10000u | (uint32_t)(r << 8 | g));
     psp_s32(p + 4, 0x00E20000u | (uint32_t)(b << 8 | in));
-    psp_s32(p + 8, 0x00E30000u | (uint32_t)(cel_phase(ty) << 8) | (uint32_t)((costume_lv1(k) || vlv1) << 9) | (uint32_t)(veyes << 10) | (uint32_t)(nrm_only << 11) | (uint32_t)(cel_force_now << 12) | (uint32_t)(none << 13) | (uint32_t)(k + 1));
-    c.r[5] = p + 12;
+    psp_s32(p + 8, 0x00E30000u | (uint32_t)(phs << 8) | (uint32_t)((costume_lv1(k) || vlv1) << 9) | (uint32_t)(veyes << 10) | (uint32_t)(nrm_only << 11) | (uint32_t)(cel_force_now << 12) | (uint32_t)(none << 13) | (uint32_t)(k + 1));
+    psp_s32(p + 12, 0x00FE0000u | (uint32_t)kbd);   // Kaio-ken red without cel
+    c.r[5] = p + 16;
     orig(c);
     uint32_t e = c.r[2], bd = psp_l32(ent + 0x16C0);
     if (bd > p && bd < e) psp_ge_fig_body(bd, ent);   // the body sublist of this draw (EBOOT_TTT 161)
@@ -1298,11 +1304,56 @@ static uint32_t ch_a_get(Ctx& c, int slot) {
     }
     return a.st == 2 ? a.S2 : 0;
 }
+// Kaio-ken charge aura (kaioken.inc): Packfile/<character>/charge/kaioken_aura.pak of a mod, or else the port's own
+// games/ttt/charge/kaioken_aura.pak (a 01_charge_aura); a third set per slot built like the phase 2 one
+static ChAura kai_a[8];
+static uint32_t kai_a_get(Ctx& c, int slot) {
+    static std::map<std::string, uint32_t> paks;
+    static uint32_t s3[8], def = 0;
+    static bool def_st = false;
+    uint32_t R0 = psp_l32(0x08A7CA50u), R1 = R0 && R0 < 0x10000000u ? psp_l32(R0 + 4) : 0;
+    uint32_t P = R1 && R1 < 0x10000000u ? psp_l32(R1 + 0x30u * (uint32_t)slot + 8) : 0;
+    uint32_t L = P && P < 0x10000000u ? psp_l32(P) : 0, lp = L && L < 0x10000000u ? psp_l32(L + 0x38) : 0, S = lp && lp < 0x10000000u ? psp_l32(lp) : 0;
+    ChAura& a = kai_a[slot];
+    if (!S || S >= 0x10000000u) { a.L = 0; a.st = 0; return 0; }
+    std::string d = ch_dir_of(slot);
+    if (a.L != L || a.S != S || a.dir != d) {
+        if (a.st == 2 && a.L == L) mpm_call(c, 0x088973B0u, a.S2, a.pak);
+        a = ChAura(); a.L = L; a.S = S; a.dir = d;
+    }
+    if (a.st == 0) {
+        a.st = 1;
+        uint32_t pk = 0;
+        if (!d.empty()) {
+            auto it = paks.find(d);
+            if (it == paks.end()) {
+                std::string f = psp_cr_file("Packfile/" + d + "/charge/kaioken_aura.pak");
+                it = paks.emplace(d, f.empty() ? 0u : ch_load(f, (d + "/charge/kaioken_aura.pak").c_str())).first;
+                if (it->second) kai_aura_layout(it->second);
+            }
+            pk = it->second;
+        }
+        if (!pk) {
+            if (!def_st) { def_st = true; def = ch_load("../../games/ttt/charge/kaioken_aura.pak", "ttt/charge/kaioken_aura.pak"); if (def) kai_aura_layout(def); }
+            pk = def;
+        }
+        if (!pk) { printf("kaioken: sin games/ttt/charge/kaioken_aura.pak, aura de carga normal\n"); return 0; }
+        if (!s3[slot]) s3[slot] = psp_reserve(0x340);
+        a.S2 = s3[slot]; a.pak = pk;
+        memset(psp_p(a.S2), 0, 0x324);
+        psp_s32(a.S2 + 0x320, a.pak);
+        mpm_call(c, 0x0889BB64u, 0, a.S2, 0, a.pak, 2, 1);
+        a.st = 2;
+        printf("kaioken: casilla %d, aura de carga roja lista\n", slot);
+    }
+    return a.st == 2 ? a.S2 : 0;
+}
 static void ch_a_create(Ctx& c, void (*orig)(Ctx&)) {   // 0x088C95BC(&slot)
     uint32_t slot = c.r[4] && c.r[4] < 0x10000000u ? psp_l32(c.r[4]) : 99;
-    uint32_t S2 = slot < 8 && ch_on() && ch_ph[slot] >= 2 ? ch_a_get(c, (int)slot) : 0;
+    uint32_t K = kai_slot_on(slot) ? kai_a_get(c, (int)slot) : 0;
+    uint32_t S2 = K ? K : slot < 8 && ch_on() && ch_ph[slot] >= 2 ? ch_a_get(c, (int)slot) : 0;
     if (!S2) { orig(c); return; }
-    uint32_t lp = psp_l32(ch_a[slot].L + 0x38), keep = psp_l32(lp);
+    uint32_t lp = psp_l32((K ? kai_a[slot].L : ch_a[slot].L) + 0x38), keep = psp_l32(lp);
     psp_s32(lp, S2);
     orig(c);
     psp_s32(lp, keep);
@@ -1311,9 +1362,12 @@ static void ch_a_create(Ctx& c, void (*orig)(Ctx&)) {   // 0x088C95BC(&slot)
 static void ch_a_loader(uint32_t dir, Ctx& c, void (*orig)(Ctx&)) {   // 0x088C958C(L) update, 0x088C9534(L) destroy
     uint32_t L = c.r[4];
     int k = 0; while (k < 8 && !(ch_a[k].st == 2 && ch_a[k].L == L)) k++;
+    int q = 0; while (q < 8 && !(kai_a[q].st == 2 && kai_a[q].L == L)) q++;
     if (k < 8 && dir == 0x088C9534u) { mpm_call(c, 0x088973B0u, ch_a[k].S2, ch_a[k].pak); ch_a[k] = ChAura(); }
+    if (q < 8 && dir == 0x088C9534u) { mpm_call(c, 0x088973B0u, kai_a[q].S2, kai_a[q].pak); kai_a[q] = ChAura(); }
     orig(c);
     if (k < 8 && dir == 0x088C958Cu) mpm_call(c, 0x08897458u, ch_a[k].S2, ch_a[k].pak);
+    if (q < 8 && dir == 0x088C958Cu) mpm_call(c, 0x08897458u, kai_a[q].S2, kai_a[q].pak);
 }
 static void ch_tick(Ctx& c) {
     uint8_t now[8] = {0};
@@ -1420,16 +1474,28 @@ static void ch_aura(Ctx& c, void (*orig)(Ctx&)) {   // after the colour/size tic
     if (idx < 8 && ch_ph[idx] >= 2 && data && data < 0x10000000u) { FReg v; v.u = psp_l32(data + 0x60); v.f *= ch_k("TTT_CHARGE2_SIZE", 1.6f); psp_s32(data + 0x60, v.u); }
 }
 
-static void ch_aura_draw(Ctx& c, void (*orig)(Ctx&)) {   // 0x088B5CD0(node): phase 2 and sparking draw this owner's aura taller (particle +0x18 = height, x data +0x58 = width)
+static void ch_aura_draw(Ctx& c, void (*orig)(Ctx&)) {   // 0x088B5CD0(node): phase 2 and sparking draw this owner's aura taller (particle +0x18 = height, x data +0x58 = width); Kaio-ken by level
     uint32_t node = c.r[4], data = node && node < 0x10000000u ? psp_l32(node + 0x38) : 0, owner = data && data < 0x10000000u ? psp_l32(data + 0x64) & 0xFF : 99;
     uint32_t mgr = psp_l32(0x08A7C790u);
-    if (owner >= 8 || ch_ph[owner] < 2 || !mgr || mgr >= 0x10000000u || !ch_on()) { orig(c); return; }
-    float sy = ch_k("TTT_CHARGE2_TALL", 2.0f), sx = ch_k("TTT_CHARGE2_WIDE", 1.2f);
+    int kl = owner < 8 ? kai_slot_lv(owner) : -1;
+    bool p2 = owner < 8 && ch_ph[owner] >= 2 && ch_on();
+    if (owner >= 8 || (!p2 && kl <= 0) || !mgr || mgr >= 0x10000000u) { orig(c); return; }
+    float sy = p2 ? ch_k("TTT_CHARGE2_TALL", 2.0f) : 1.0f, sx = p2 ? ch_k("TTT_CHARGE2_WIDE", 1.2f) : 1.0f;
+    if (kl > 0) { sy = std::max(sy, kai_atl[kl]); sx = std::max(sx, kai_awd[kl]); }
     std::vector<std::pair<uint32_t, uint32_t>> keep;
+    int tot = 0;
     for (uint32_t p = psp_l32(mgr + 0x14), n = 0; p && p < 0x10000000u && n < 4096; p = psp_l32(p + 0xC0), n++) {
+        tot++;
         if (psp_l8(p + 7) != owner) continue;
         FReg v; v.u = psp_l32(p + 0x18); keep.push_back({p + 0x18, v.u}); v.f *= sy; psp_s32(p + 0x18, v.u);
+        if (kl > 0) {   // Kaio-ken: more solid by level
+            FReg a; a.u = psp_l32(p + 0x6C); keep.push_back({p + 0x6C, a.u});
+            static int la = -1, ln = 0;
+            if (la != kl && ln < 8) { la = kl; ln++; printf("kaioken: aura residente x%d, alfa de particula %.3f -> %.3f\n", kai_mul[kl], a.f, std::min(1.0f, a.f * kai_aal[kl])); }
+            a.f = std::min(1.0f, a.f * kai_aal[kl]); psp_s32(p + 0x6C, a.u);
+        }
     }
+    if (kl > 0) { static int lk = -1, lkn = 0; if (lk != kl && lkn < 8) { lk = kl; lkn++; printf("kaioken: aura residente x%d dibujada, %d particulas propias de %d (lista %08X)\n", kai_mul[kl], (int)keep.size(), tot, mgr); } }
     FReg w; w.u = psp_l32(data + 0x58); keep.push_back({data + 0x58, w.u}); w.f *= sx / sy; psp_s32(data + 0x58, w.u);
     orig(c);
     for (auto& k : keep) psp_s32(k.first, k.second);
@@ -1437,12 +1503,17 @@ static void ch_aura_draw(Ctx& c, void (*orig)(Ctx&)) {   // 0x088B5CD0(node): ph
     if (lg < 3) { lg++; printf("carga: casilla %u, aura dibujada %.1f veces mas alta (%d particulas)\n", owner, sy, (int)keep.size() - 1); }
 }
 static void ch_aura_spawn(Ctx& c, void (*orig)(Ctx&)) {   // 0x088B446C(data, owner): taller rise of this owner's particles (block P +0x190)
-    uint32_t owner = c.r[5], P = psp_l32(0x08A7C794u);
-    bool on = owner < 8 && ch_ph[owner] >= 2 && P >= 0x08800000u && P < 0x10000000u;
+    uint32_t data = c.r[4], owner = c.r[5], P = psp_l32(0x08A7C794u);
+    int kl = owner < 8 ? kai_slot_lv(owner) : -1;
+    bool p2 = owner < 8 && ch_ph[owner] >= 2, on = (p2 || kl > 0) && P >= 0x08800000u && P < 0x10000000u;
     uint32_t keep = on ? psp_l32(P + 0x190) : 0;
-    if (on) { FReg v; v.u = keep; v.f *= ch_k("TTT_CHARGE2_RISE", 2.6f); psp_s32(P + 0x190, v.u); }
+    if (on) { FReg v; v.u = keep; v.f *= std::max(p2 ? ch_k("TTT_CHARGE2_RISE", 2.6f) : 1.0f, kl > 0 ? kai_ars[kl] : 1.0f); psp_s32(P + 0x190, v.u); }
     orig(c);
     if (on) psp_s32(P + 0x190, keep);
+    if (kl > 0 && guest_ptr(data) && guest_ptr(P)) {   // Kaio-ken: the resident aura never fades below its level's intensity
+        FReg in, g; in.u = psp_l32(data + 0x4C); g.u = psp_l32(P + 0x1A4);
+        if (in.f < kai_ain[kl]) { in.f = kai_ain[kl]; psp_s32(data + 0x4C, in.u); in.f *= g.f; psp_s32(data + 0x3C, in.u); }
+    }
 }
 static void wt_tick() {
     static uint32_t le[8];
@@ -1914,6 +1985,10 @@ static void psp_wrap_body(uint32_t dir, Ctx& c, void (*orig)(Ctx&)) {
     if ((dir == 0x089AE0A4u || dir == 0x089AE1FCu || dir == 0x088A0584u) && obj_log_on()) { obj_log(dir, c, orig); return; }
     if (dir == 0x0880E0C8u) { orig(c); if (patch_bone_room.val && c.r[2] == 0x7700u) c.r[2] = 0xBC00u; return; }   // table 1 at +0x3BC0 fits bone ids up to 255
     AwScope aw_scope(dir);
+    if (dir >= 0x08A8D6CCu && dir <= 0x08A8FD0Cu && pdm_wrap(dir, c, orig)) return;
+    if (dir == 0x089D15F0u && fbm_arm && c.r[31] == 0x08A82EA0u) return;   // Free battle: the team screen waits for the mode menu
+    if (dir >= 0x08A822E8u && dir <= 0x08A83638u && fbm_wrap(dir, c, orig)) return;
+    if (dir == 0x08A00D20u && fbm_bg_draw(c, orig)) return;
     if (au_wrap(dir, c, orig)) return;
     if ((dir == 0x089BFDF4u || dir == 0x0883EE74u || dir == 0x08830274u || dir == 0x089C34ACu || (dir >= 0x08A81DC0u && dir <= 0x08A836F0u)) && cr_menu_wrap(dir, c, orig)) return;
     if ((dir == 0x08A06BB8u || dir == 0x089FC394u || dir == 0x089FCC08u) && cs_wrap(dir, c, orig)) return;
@@ -1922,8 +1997,10 @@ static void psp_wrap_body(uint32_t dir, Ctx& c, void (*orig)(Ctx&)) {
     if (dir == 0x089FA64Cu) { if (!mz_help(c)) orig(c); return; }
     if (dir == 0x0881A1A0u) { s3d_a1a0_vb = psp_l32(0x08A78E14u); wt_tick(); ch_tick(c); mpm_frame(c); bm_tick(c); cr_frame(c); s3d_tick(c); m3d_tick(c); rm_tick(c); sc_tick(c); vw_tick(c); ip_trace(c); }
     if (dir == 0x0880BBF4u) { cv_draw3d(c); s3d_draw(c); m3d_draw(c); rm_draw(c); sc_draw(c); orig(c); return; }
+    if (dir == 0x089D1B94u && c.r[31] == 0x08A268F0u) { ai_pause_panel(c, orig); return; }   // training pause CPU level list cursor bar (ai_master.inc)
     if (dir == 0x089D1B94u && c.r[31] == 0x089F228Cu && bh_tw_band(c, orig)) return;   // technique window band (BT3 HUD)
     if (dir == 0x089D1B94u && (c.r[31] == 0x089D8C14u || c.r[31] == 0x089D8CCCu) && sz_boost_inst(c, orig)) return;   // power-up title: SZ BBoost notice
+    if (dir == 0x089D1B94u && kai_hud_orig(c, orig)) return;   // Kaio-ken red portrait (Original bars)
     if (dir == 0x089D1B94u) { sm_probe_inst(c); if (!mp_title(c) && !s3d_inst(c) && !m3d_inst(c)) orig(c); return; }
     if (dir == 0x089FF8C8u) { s3d_form_draw(c, orig); return; }
     if (dir == 0x089F9F34u) { if (!sm_draw(c)) s3d_grid_draw(c, orig); return; }
@@ -1943,13 +2020,17 @@ static void psp_wrap_body(uint32_t dir, Ctx& c, void (*orig)(Ctx&)) {
     if (dir == 0x08819FA0u) { nc_take(c.r[4]); orig(c); return; }
     if ((dir == 0x0881A140u || dir == 0x08905008u) && ws_wrap(dir, c, orig)) return;
     if ((dir == 0x088174ACu || dir == 0x088174FCu || dir == 0x08816E24u) && ld_wrap(dir, c, orig)) return;
+    if (dir == 0x0883EE74u && ai_text(c)) return;
+    if (dir == 0x0883EE74u && c.r[31] == 0x089F23E0u && kai_window_name(c)) return;
     if (dir == 0x0883EE74u && mv_wrap(c, orig)) return;
     if (dir == 0x0883EE74u && mpn_wrap(dir, c, orig)) return;
     if (dir == 0x0882FFA4u || dir == 0x08830274u || dir == 0x089D2828u) mpm_pak(dir, c);
     if (dir == 0x088404D8u && ro_bind(c, orig)) return;
     if (costume_wrap(dir, c, orig)) return;
-    if (dir == 0x088553F0u && tw_wait(c)) { c.r[2] = 0; return; }
-    if (dir == 0x0893A10Cu) { sv_wrap(c, orig); return; }
+    if (dir == 0x088553F0u && !gb_fast(c.r[4]) && !pd_fast(c.r[4]) && tw_wait(c)) { c.r[2] = 0; return; }
+    if (dir == 0x088553F0u && (pd_job(c, orig) || gb_job(c, orig))) return;
+    if (dir == 0x0893A10Cu) { uint32_t pa = c.r[4]; sv_wrap(c, orig); pd_state(pa, c.r[2]); return; }
+    if (pd_wrap(dir, c, orig)) return;
     if (dir == 0x089167E0u) { mc_wrap(c, orig); return; }
     if ((dir == 0x08A03C0Cu || dir == 0x08A03C9Cu || dir == 0x08A07170u || dir == 0x08858764u) && st_wrap(dir, c, orig)) return;
     if (dir == 0x0880BD3Cu) {
@@ -1987,9 +2068,9 @@ static void psp_wrap_body(uint32_t dir, Ctx& c, void (*orig)(Ctx&)) {
     if (dir == 0x08A642D4u && lmp_tflip) lmp_text_flip(c);
     if (dir == 0x08A642D4u && cl_gu(c, orig)) return;
     if (dir == 0x0880E480u && sh_wrap(c, orig)) return;
-    if (dir == 0x088B540Cu) { cel_aura(c); ch_aura(c, orig); return; }
+    if (dir == 0x088B540Cu) { uint32_t an = c.r[4], ak = c.r[5]; cel_aura(c); ch_aura(c, orig); kai_aura(an, ak); return; }
     if (dir == 0x088B446Cu) { ch_aura_spawn(c, orig); return; }
-    if (dir == 0x089B0278u) { if (!tk_anim(c, orig)) ch_anim(c, orig); return; }
+    if (dir == 0x089B0278u) { if (!tk_anim(c, orig) && !pw_anim(c, orig)) ch_anim(c, orig); return; }
     if (dir == 0x089B14C8u) { sup_play(c, orig); return; }
     if (dir == 0x088F7140u) { moon_start(c, orig); return; }
     if (dir == 0x088871A4u) { moon_draw(c, orig); return; }
@@ -2129,6 +2210,16 @@ static void psp_wrap_body(uint32_t dir, Ctx& c, void (*orig)(Ctx&)) {
         return;
     }
     if (dir == 0x08901E10u) { walker_vb = psp_l32(0x08A78E14u); prompt_pad_tick(); dbg_ko_tick(); if (nt_depth == 0) be_tick(c); }
+    if (dir == 0x0894A614u) { uint32_t pf = c.r[4], nx = psp_l32(pf + 0x988); rv_forced(c, orig); pd_forced(pf, nx); return; }   // SZ Revenge Counter (sz_mech.inc)
+    if (dir == 0x0894DA3Cu) { uint32_t pf = c.r[4]; rv_update(c, orig); pd_tick(pf); return; }
+    if (dir == 0x089499FCu) { gb_form(c, orig); return; }
+    if (dir == 0x0885311Cu) { gb_voice_group(c, orig); return; }
+    if (dir == 0x08947A14u) { sp_timers(c, orig); return; }   // SZ Super Perception (sz_mech.inc)
+    if (dir == 0x0891D130u) { sp_dodge(c, orig); return; }
+    if (dir == 0x0892557Cu || dir == 0x08925D30u || dir == 0x089218A8u || dir == 0x08921BACu) { sp_blast(c, orig, dir); return; }
+    if (dir == 0x0891C7ACu) { pw_throw(c, orig); return; }
+    if (dir == 0x08938E10u) { pw_seq(c, orig); return; }
+    if (dir == 0x0892B004u) { pw_aura(c, orig); return; }   // SZ Power Impact (sz_mech.inc)
     if (!battle60()) { if (dir == 0x08901E10u) { nt_sample(c.r[4]); st_walk30(); nt_depth++; orig(c); nt_depth--; return; } orig(c); return; }
     if (dir == 0x08901E10u || dir == 0x08901ECCu) { tasks(c, dir); return; }
     if (dir == 0x089B1A58u) {                 // animation events: with animation at half a frame per tick, the tick that does not cross
@@ -2174,6 +2265,27 @@ static void psp_wrap_body(uint32_t dir, Ctx& c, void (*orig)(Ctx&)) {
     }
     if (dir == 0x0893BD50u) { clash_manager(c, orig); return; }
     if (dir == 0x0891CBE0u) { ac_check(c, orig); return; }
+    if (dir == 0x08981C7Cu) { kai_apply(c, orig); return; }
+    if (dir == 0x089A42B0u) { kai_cost_w(c, orig); return; }
+    if (dir == 0x08949B78u) { kai_end(c, orig); return; }
+    if (dir == 0x0894AFE4u) { kai_tick(c, orig); return; }
+    if (dir == 0x0899F598u) { kai_regen(c, orig); return; }
+    if (dir == 0x0899F488u || dir == 0x0899F510u) { kai_charge(c, orig); return; }
+    if (dir == 0x08988404u) { kai_check(c, orig); return; }
+    if (dir == 0x089151A8u) { kai_speed(c, orig); return; }
+    if (dir == 0x08840BA4u) { kai_hud_col(c, orig); return; }
+    if (dir == 0x089128B4u) { kai_sum(c, orig); return; }
+    if (dir == 0x089B3168u) { kai_body(c, orig); return; }
+    if (dir == 0x08863850u) { ai_scale(c, orig); return; }
+    if (dir == 0x0887219Cu) { ai_side_tick(c, orig); return; }
+    if (dir == 0x08871394u) { ai_setlv(c, orig); return; }
+    if (dir == 0x08871430u) { ai_settype(c, orig); return; }
+    if (dir == 0x089CE9D4u) { ai_map(c, orig); return; }
+    if (dir == 0x08A09BF4u) { ai_room(c, orig); return; }
+    if (dir == 0x08A24EDCu) { ai_pause_in(c, orig); return; }
+    if (dir == 0x08834518u && c.r[31] == 0x08A269F0u) { ai_pause_row(c, orig); return; }
+    if (dir == 0x08871C2Cu) { ai_getlv(c, orig); return; }
+    if (dir == 0x089CEA44u) { ai_unmap(c, orig); return; }
     if (dir == 0x089DC2A0u) {                 // clash HUD, prompt state: waits >= 10 (doubled to 20 by 0x089D1788) and then exactly == 10
         uint32_t o = c.r[4], t = psp_l32(o + 0x54);
         bool twenty = battle_active() && t == 20u;
@@ -2220,6 +2332,7 @@ static void psp_wrap_body(uint32_t dir, Ctx& c, void (*orig)(Ctx&)) {
         return;
     }
     if (dir == 0x08946658u) {                 // vertical flight: vy approaches f12 with step f13, y += vy
+        if (psp_l32(cb + 0x984) == 0x102u) { orig(c); return; }   // PD switch leave (BT3 0xF3): its 15 ticks are 60 Hz ones, full speed rise as BT3
         float y0 = lf(cb + 0x44);
         c.f[13].f *= 0.5f;
         orig(c);

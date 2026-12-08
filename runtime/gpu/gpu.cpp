@@ -1126,7 +1126,7 @@ static float tc_vp[4];
 static bool toon_now = false, fig_now = false;
 static uint8_t glow_now = 0;
 static float toon_lv[3] = {0, 0, 1};
-static uint32_t toon_tint = 0, toon_rg = 0, toon_epoch = 0, toon_grp = 0, toon_tp = 0;
+static uint32_t toon_tint = 0, toon_rg = 0, toon_epoch = 0, toon_grp = 0, toon_tp = 0, toon_kai = 0;   // toon_kai: Kaio-ken red of a fighter without cel (marker 0xFE), strength in the ext attribute's alpha
 static int toon_who = 0, toon_face = 0, toon_aura = 0;
 static bool toon_eyes = false;   // eyes held closed (Character Reference viewer, marker 0xE3 bit 10)
 static bool toon_force = false;   // a generated render's capture: toon even with cel off (marker 0xE3 bit 12)
@@ -2543,7 +2543,7 @@ struct Job {
     uint8_t cls, toon, fig;   // fig: a fighter draw (marker 0xE3), toon or not: the absolute outline needs only this
     uint32_t signature;
     float lv[3];
-    uint32_t tint, grp, vh, tp;
+    uint32_t tint, grp, vh, tp, kai;
     uint8_t face, d3, who, aura, glow;
     float up[3];
     float vi[12], eye[3]; uint8_t sv, wsf;   // wsf: a BT3 water surface triangle (surf_draw), for the water mask
@@ -2989,7 +2989,7 @@ static void rasterize(const VP& a0_, const VP& b0_, const VP& c0_, bool texture,
     t.fig = fig_now && texture && !cleared;
     t.glow = t.fig ? glow_now : 0;
     memcpy(t.lv, toon_lv, sizeof(t.lv));
-    t.tint = t.toon ? toon_tint : 0;
+    t.tint = t.toon ? toon_tint : 0; t.kai = t.fig ? toon_kai : 0;
     t.grp = t.toon ? toon_grp : 0; t.tp = t.toon ? toon_tp : 0; t.who = (uint8_t)(t.toon || t.fig ? toon_who : 0); t.aura = (uint8_t)toon_aura; t.face = (uint8_t)(t.toon ? toon_face : 0);
     t.d3 = !in_2d; t.vh = view_hash; memcpy(t.up, view_up, sizeof(t.up));
     memcpy(t.vi, view_inv, sizeof(t.vi)); memcpy(t.eye, proj_eye, sizeof(t.eye)); t.sv = (uint8_t)split_now; t.wsf = (uint8_t)surf_now; t.back = (uint8_t)ef_now;
@@ -3345,7 +3345,7 @@ static void sprite(const Vert& a, const Vert& b, bool texture, bool cleared) {
         PERF_N(PC_PIXA, cn[2]); PERF_N(PC_PIXNZ, cn[3]); PERF_N(PC_PIXST, cn[4]);
         return;
     }
-    tr.toon = 0; tr.tint = 0; tr.grp = 0; tr.who = 0; tr.aura = 0; tr.tp = 0; tr.face = 0; tr.d3 = 0; tr.vh = 0; tr.sv = (uint8_t)split_now;
+    tr.toon = 0; tr.tint = 0; tr.kai = 0; tr.grp = 0; tr.who = 0; tr.aura = 0; tr.tp = 0; tr.face = 0; tr.d3 = 0; tr.vh = 0; tr.sv = (uint8_t)split_now;
     tr.st_tex = tex_state_index(e);
     tr.signature = watch_tex() && texture ? sampling_signature(e) : 0;
     queue.push_back(tr);
@@ -4302,7 +4302,7 @@ void psp_gpu_olbox_toggle() {
 static const int GV_MAXCH = 16;
 struct GvJob {
     VtxC C; Fmt fm; const uint32_t* adr; VtxGL* ov; GvX* ox; float* sk;
-    float sw, sh, tw, th; int itw, ith; bool tt; uint32_t tint, tp, epoch;
+    float sw, sh, tw, th; int itw, ith; bool tt; uint32_t tint, tp, epoch, kai;
     float A[3], B[3];
     struct Part { float x0, x1, y0, y1; bool behind; } part[GV_MAXCH];
     int nu, nch;
@@ -4354,7 +4354,7 @@ static void gv_chunk(int c) {
             o.z = (2.0f * J.B[2] / 65535.0f - 1.0f) * c4[3] + 2.0f * J.A[2] / 65535.0f * c4[2];
             o.w = c4[3]; o.u = uv[0] / J.tw; o.v = uv[1] / J.th;
         }
-        o.col = col; o.tl = -9.0f; o.tf = 0.0f; o.tint = J.tt ? J.tint : 0; o.ext = 0; o.tp = J.tt ? J.tp : 0; o.wd = -1e4f; o.wc = o.wet = o.wpad = 0.0f; o.nrm = o.lgt = 0;
+        o.col = col; o.tl = -9.0f; o.tf = 0.0f; o.tint = J.tt ? J.tint : 0; o.ext = J.kai; o.tp = J.tt ? J.tp : 0; o.wd = -1e4f; o.wc = o.wet = o.wpad = 0.0f; o.nrm = o.lgt = 0;
         o.px = vp[0]; o.py = vp[1]; o.pz = vp[2]; o.pf = 0.0f;
         GvX x = {0u, J.tt ? fn : 0u};
         if (J.tt && J.fm.pos) {
@@ -4439,7 +4439,7 @@ static void gv_mt_dispatch(int nch) {
 // deferred vertex path: each GPU prim is snapshotted when the GE draws it; worker threads compute it while the GE goes on, the flush joins
 struct GvD {
     Fmt fm; GvXf X; float bn[8][12]; uint32_t ci, amb, a0, nu; int qi, itw, ith;
-    float sw, sh, tw, th, A[3], B[3]; bool tt; uint32_t tint, tp, epoch;
+    float sw, sh, tw, th, A[3], B[3]; bool tt; uint32_t tint, tp, epoch, kai;
     VtxGL* ov; GvX* ox;
     float x0, x1, y0, y1; bool behind; int bx0, by0, bx1, by1;
     bool ag; float fw, fh; const uint32_t* ix; uint32_t ni, base; GvAg g; float* tno;
@@ -4477,7 +4477,7 @@ static void gv_dproc(GvD& D, const VtxC& C, const uint32_t* adr, VtxGL* ov, GvX*
             o.z = (2.0f * D.B[2] / 65535.0f - 1.0f) * c4[3] + 2.0f * D.A[2] / 65535.0f * c4[2];
             o.w = c4[3]; o.u = uv[0] / D.tw; o.v = uv[1] / D.th;
         }
-        o.col = col; o.tl = -9.0f; o.tf = 0.0f; o.tint = D.tt ? D.tint : 0; o.ext = 0; o.tp = D.tt ? D.tp : 0; o.wd = -1e4f; o.wc = o.wet = o.wpad = 0.0f; o.nrm = o.lgt = 0;
+        o.col = col; o.tl = -9.0f; o.tf = 0.0f; o.tint = D.tt ? D.tint : 0; o.ext = D.kai; o.tp = D.tt ? D.tp : 0; o.wd = -1e4f; o.wc = o.wet = o.wpad = 0.0f; o.nrm = o.lgt = 0;
         o.px = vp[0]; o.py = vp[1]; o.pz = vp[2]; o.pf = 0.0f;
         GvX x = {0u, D.tt ? fn : 0u};
         if (D.tt && D.fm.pos) {
@@ -5187,7 +5187,7 @@ static bool gr_try(const Fmt& fm, int type, int n, TexState& e, float sw, float 
     D.amb = (R[0x55] & 0xFFFFFFu) | ((R[0x58] & 0xFFu) << 24);
     D.nu = g->nu; D.sw = sw; D.sh = sh; D.tw = tw; D.th = th;
     if (ge_fast2()) { tc_tex_upd(); D.itw = tc_tw; D.ith = tc_th; } else { Tex tx = tex(); D.itw = tx.w; D.ith = tx.h; }
-    D.tt = false; D.tint = 0; D.tp = 0; D.epoch = toon_epoch; D.qi = -1; D.ag = false; D.tno = nullptr;
+    D.tt = false; D.tint = 0; D.kai = 0; D.tp = 0; D.epoch = toon_epoch; D.qi = -1; D.ag = false; D.tno = nullptr;
     static uint64_t cg = 0; static float cA[3], cB[3];
     if (cg != C.gen || !cg) { gv_consts(D.A, D.B, D.bx0, D.by0, D.bx1, D.by1, gc_mode()); memcpy(cA, D.A, 12); memcpy(cB, D.B, 12); cg = C.gen; }
     else { memcpy(D.A, cA, 12); memcpy(D.B, cB, 12); }
@@ -5213,6 +5213,7 @@ static bool gr_try(const Fmt& fm, int type, int n, TexState& e, float sw, float 
         P[204] = (float)(toon_tint & 0xFFFF); P[205] = (float)(toon_tint >> 16); P[206] = (float)(toon_tp & 0xFFFF); P[207] = (float)(toon_tp >> 16);
         gr_cs[0]++;
     }
+    P[187] = tf_ ? (float)(toon_kai >> 24) : 0.0f;   // Kaio-ken red without cel (k46.w)
     uint64_t t2 = perf_clock(); gr_seg[1] += t2 - t1;
     uint32_t base = gr_nv;
     P[184] = (float)base; P[185] = (float)g->slot;
@@ -5295,7 +5296,7 @@ static bool gr_try(const Fmt& fm, int type, int n, TexState& e, float sw, float 
     t.cls = 2; t.col_flat = 0; t.signature = 0;
     t.toon = tt; t.fig = tf_; t.glow = tf_ ? glow_now : 0;
     memcpy(t.lv, toon_lv, sizeof(t.lv));
-    t.tint = tt ? toon_tint : 0; t.grp = tt ? toon_grp : 0; t.tp = tt ? toon_tp : 0; t.who = (uint8_t)(tt || tf_ ? toon_who : 0); t.aura = (uint8_t)toon_aura; t.face = (uint8_t)(tt ? toon_face : 0);
+    t.tint = tt ? toon_tint : 0; t.kai = tf_ ? toon_kai : 0; t.grp = tt ? toon_grp : 0; t.tp = tt ? toon_tp : 0; t.who = (uint8_t)(tt || tf_ ? toon_who : 0); t.aura = (uint8_t)toon_aura; t.face = (uint8_t)(tt ? toon_face : 0);
     t.d3 = 1; t.vh = view_hash; memcpy(t.up, view_up, sizeof(t.up));
     memcpy(t.vi, view_inv, sizeof(t.vi)); memcpy(t.eye, proj_eye, sizeof(t.eye)); t.sv = (uint8_t)split_now; t.wsf = (uint8_t)surf_now; t.back = (uint8_t)ef_now;
     t.x0 = (int)base; t.x1 = (int)g->nu; t.y0 = (int)ib; t.y1 = (int)ni;
@@ -5579,7 +5580,7 @@ static bool gr_try_map(const Fmt& fm, int type, int n, TexState& e, float sw, fl
     t.cls = 2; t.col_flat = 0; t.signature = 0;
     t.toon = false; t.fig = false; t.glow = 0;
     memcpy(t.lv, toon_lv, sizeof(t.lv));
-    t.tint = 0; t.grp = 0; t.tp = 0; t.who = 0; t.aura = (uint8_t)toon_aura; t.face = 0;
+    t.tint = 0; t.kai = 0; t.grp = 0; t.tp = 0; t.who = 0; t.aura = (uint8_t)toon_aura; t.face = 0;
     t.d3 = 1; t.vh = view_hash; memcpy(t.up, view_up, sizeof(t.up));
     memcpy(t.vi, view_inv, sizeof(t.vi)); memcpy(t.eye, proj_eye, sizeof(t.eye)); t.sv = (uint8_t)split_now; t.wsf = 0; t.back = (uint8_t)ef_now;
     t.x0 = (int)base; t.x1 = (int)g->nu; t.y0 = (int)ib; t.y1 = (int)ni;
@@ -5682,7 +5683,7 @@ static bool gv_prim(const Fmt& fm, int type, int n, bool texture) {
             o.z = (2.0f * B[2] / 65535.0f - 1.0f) * c[3] + 2.0f * A[2] / 65535.0f * c[2];
             o.w = c[3]; o.u = uv[0] / tw; o.v = uv[1] / th;
         }
-        o.col = col; o.tl = -9.0f; o.tf = 0.0f; o.tint = tt ? toon_tint : 0; o.ext = 0; o.tp = tt ? toon_tp : 0; o.wd = -1e4f; o.wc = o.wet = o.wpad = 0.0f; o.nrm = o.lgt = 0;
+        o.col = col; o.tl = -9.0f; o.tf = 0.0f; o.tint = tt ? toon_tint : 0; o.ext = tf_ ? toon_kai : 0; o.tp = tt ? toon_tp : 0; o.wd = -1e4f; o.wc = o.wet = o.wpad = 0.0f; o.nrm = o.lgt = 0;
         o.px = tc_vp[0]; o.py = tc_vp[1]; o.pz = tc_vp[2]; o.pf = 0.0f;
         gv_vtx.push_back(o);
         uint64_t e3 = cpe ? perf_clock() : 0;
@@ -5780,7 +5781,7 @@ static bool gv_prim(const Fmt& fm, int type, int n, bool texture) {
         qt(1);
         if (ge_fast2()) { tc_tex_upd(); D.itw = tc_tw; D.ith = tc_th; }
         else { Tex tx = tex(); D.itw = tx.w; D.ith = tx.h; }
-        D.tt = tt; D.tint = toon_tint; D.tp = toon_tp; D.epoch = toon_epoch; D.qi = -1; D.ag = false; D.tno = nullptr;
+        D.tt = tt; D.tint = toon_tint; D.kai = tf_ ? toon_kai : 0; D.tp = toon_tp; D.epoch = toon_epoch; D.qi = -1; D.ag = false; D.tno = nullptr;
         uint64_t gc0 = perf_clock();
         gv_consts(D.A, D.B, D.bx0, D.by0, D.bx1, D.by1, gm);
         uint64_t gc1 = perf_clock(); gc_st[gm][1] += gc1 - gc0;
@@ -5811,7 +5812,7 @@ static bool gv_prim(const Fmt& fm, int type, int n, bool texture) {
         J.ov = gv_vtx.data() + base; J.ox = gv_x.data() + base;
         J.sk = nullptr;
         if (fm.wt && skin_key) { skb.resize((size_t)nu * 7); J.sk = skb.data(); }
-        J.sw = sw; J.sh = sh; J.tw = tw; J.th = th; J.tt = tt; J.tint = toon_tint; J.tp = toon_tp; J.epoch = toon_epoch;
+        J.sw = sw; J.sh = sh; J.tw = tw; J.th = th; J.tt = tt; J.tint = toon_tint; J.kai = tf_ ? toon_kai : 0; J.tp = toon_tp; J.epoch = toon_epoch;
         if (ge_fast2()) {
             tc_tex_upd();
             J.itw = tc_tw; J.ith = tc_th;
@@ -5917,7 +5918,7 @@ static bool gv_prim(const Fmt& fm, int type, int n, bool texture) {
     t.cls = 2; t.col_flat = 0; t.signature = 0;
     t.toon = tt; t.fig = tf_; t.glow = tf_ ? glow_now : 0;
     memcpy(t.lv, toon_lv, sizeof(t.lv));
-    t.tint = tt ? toon_tint : 0; t.grp = tt ? toon_grp : 0; t.tp = tt ? toon_tp : 0; t.who = (uint8_t)(tt || tf_ ? toon_who : 0); t.aura = (uint8_t)toon_aura; t.face = (uint8_t)(tt ? toon_face : 0);
+    t.tint = tt ? toon_tint : 0; t.kai = tf_ ? toon_kai : 0; t.grp = tt ? toon_grp : 0; t.tp = tt ? toon_tp : 0; t.who = (uint8_t)(tt || tf_ ? toon_who : 0); t.aura = (uint8_t)toon_aura; t.face = (uint8_t)(tt ? toon_face : 0);
     t.d3 = 1; t.vh = view_hash; memcpy(t.up, view_up, sizeof(t.up));
     memcpy(t.vi, view_inv, sizeof(t.vi)); memcpy(t.eye, proj_eye, sizeof(t.eye)); t.sv = (uint8_t)split_now; t.wsf = (uint8_t)surf_now; t.back = (uint8_t)ef_now;
     t.x0 = (int)base; t.x1 = (int)nv; t.y0 = (int)ib; t.y1 = (int)ni;
@@ -7940,7 +7941,8 @@ static void psp_gpu_cmd_(int c, uint32_t arg) {
             if (cap_map) { float sh = 480.0f * 152.0f / 300.0f; cap_sx0 = 0; cap_sx1 = 480; cap_sy0 = (272.0f - sh) * 0.5f; cap_sy1 = cap_sy0 + sh; }
         }
         else if (tag == 0xEC) { if (cap_dg) { printf("render: diag fin de la captura (%d primitivas registradas)\n", cap_dg_n); fflush(stdout); cap_dg_post = 0; } if (cap_on) { psp_gpu_flush_by(PC_VDEST, __LINE__); float ke = (float)scale_int(); bool fok = cap_face[2] - cap_face[0] >= 8.0f && cap_face[3] - cap_face[1] >= 8.0f; if (!fok && pnl_face_age <= 3 && pnl_face_last[2] - pnl_face_last[0] >= 8.0f) { memcpy(cap_face, pnl_face_last, sizeof cap_face); fok = true; } for (int k = 0; k < 4; k++) cap_out_face[k] = fok ? ((k & 1 ? cap_face[k] - cap_ry : cap_face[k] - cap_rx) * cap_kz * ke) : -1.0f; glr_cap_read(); cap_zoom = false; } else { std::lock_guard<std::mutex> g(cap_mx); cap_out.clear(); cap_done_tag = cap_tag; cap_ready = true; } cap_on = false; cap_map = false; }
-        else if (tag == 0xE4) { toon_tint = 0; toon_who = 0; toon_aura = 0; toon_dmg1 = false; toon_eyes = false; toon_only_nrm = false; toon_none = false; toon_force = false; }
+        else if (tag == 0xFE) toon_kai = (arg & 0xFF) << 24;
+        else if (tag == 0xE4) { toon_tint = 0; toon_kai = 0; toon_who = 0; toon_aura = 0; toon_dmg1 = false; toon_eyes = false; toon_only_nrm = false; toon_none = false; toon_force = false; }
         else if (tag == 0xE5 || tag == 0xE6) { toon_aura = tag == 0xE5; static int al = 0; if (al < 2 && toon_aura) { al++; printf("cel: marca de aura en la lista\n"); } }   // a fighter's aura (wrapper on 0x088B5CD0): no effects light
         return;
     }
@@ -8642,6 +8644,7 @@ static bool gr_try_grp(TexState& e, float sw, float sh, float tw, float th, bool
         P[204] = (float)(toon_tint & 0xFFFF); P[205] = (float)(toon_tint >> 16); P[206] = (float)(toon_tp & 0xFFFF); P[207] = (float)(toon_tp >> 16);
         gr_cs[0]++;
     }
+    P[187] = tf_ ? (float)(toon_kai >> 24) : 0.0f;   // Kaio-ken red without cel (k46.w)
     uint32_t base = gr_nv;
     P[184] = (float)base; P[185] = (float)g->slot; P[186] = (float)nf_bt_off;
     gr_nv += g->nu;
@@ -8702,7 +8705,7 @@ static bool gr_try_grp(TexState& e, float sw, float sh, float tw, float th, bool
     t.cls = 2; t.col_flat = 0; t.signature = 0;
     t.toon = tt; t.fig = tf_; t.glow = tf_ ? glow_now : 0;
     memcpy(t.lv, toon_lv, sizeof(t.lv));
-    t.tint = tt ? toon_tint : 0; t.grp = tt ? toon_grp : 0; t.tp = tt ? toon_tp : 0; t.who = (uint8_t)(tt || tf_ ? toon_who : 0); t.aura = (uint8_t)toon_aura; t.face = (uint8_t)(tt ? toon_face : 0);
+    t.tint = tt ? toon_tint : 0; t.kai = tf_ ? toon_kai : 0; t.grp = tt ? toon_grp : 0; t.tp = tt ? toon_tp : 0; t.who = (uint8_t)(tt || tf_ ? toon_who : 0); t.aura = (uint8_t)toon_aura; t.face = (uint8_t)(tt ? toon_face : 0);
     t.d3 = 1; t.vh = view_hash; memcpy(t.up, view_up, sizeof(t.up));
     memcpy(t.vi, view_inv, sizeof(t.vi)); memcpy(t.eye, proj_eye, sizeof(t.eye)); t.sv = (uint8_t)split_now; t.wsf = (uint8_t)surf_now; t.back = (uint8_t)ef_now;
     t.x0 = (int)base; t.x1 = (int)g->nu; t.y0 = (int)ib; t.y1 = (int)ni;

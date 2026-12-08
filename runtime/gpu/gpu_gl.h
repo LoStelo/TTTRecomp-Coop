@@ -923,6 +923,7 @@ static const char* GLR_FS =
     "    if(tf_dbl == 1) col.rgb *= 2.0;\n"
     "  }\n"
     "  if(vtoon.x < -2.0 && vtoon.y > 0.5) col.rgb += col.rgb * (vec3(0.85,0.93,1.0) * toon_bolt.w + vext.rgb * 1.5);\n"
+    "  if(vtoon.x < -2.0 && vext.a > 0.0){ float kl = dot(col.rgb, vec3(0.3,0.59,0.11)); col.rgb = mix(col.rgb, vec3(min(1.0, kl*1.5 + col.r*0.25), kl*0.35, kl*0.28), vext.a*0.8); }\n"   // Kaio-ken red on a fighter without cel: the texture's light and shade kept
     "  if(vpo.w > 0.5 && toon_px.z > 0.5){\n"
     "    vec3 fn = cross(dFdx(vpo.xyz), dFdy(vpo.xyz)); float fl = dot(fn,fn); fn = fl > 1e-20 ? fn*inversesqrt(fl) : vec3(0.0); if(dot(fn, vpo.xyz) > 0.0) fn = -fn;\n"
     "    vec3 kl = vec3(0.0);\n"
@@ -4729,7 +4730,7 @@ static const char* GR_VS =
     "                 (2.0 * k43.z / 65535.0 - 1.0) * o.w + 2.0 * k42.z / 65535.0 * o.z, o.w);\n"
     "    o_uv = vec2(uv.x / k40.z, uv.y / k40.w);\n"
     "  }\n"
-    "  o_col = col; o_tl = -9.0; o_tf = k42.w; o_tint = 0u; o_ext = 0u; o_tp = 0u; vec4 k44 = P(pb + 44); o_wd = k44.y > 0.5 ? dot(P(pb + 45).xyz, vi) + P(pb + 45).w : -1e4; o_wc = k44.z; o_wet = k44.x; o_wpad = 0.0; o_nrm = 0u; o_lgt = 0u;\n"
+    "  o_col = col; o_tl = -9.0; o_tf = k42.w; o_tint = 0u; o_ext = uint(P(pb + 46).w) << 24; o_tp = 0u; vec4 k44 = P(pb + 44); o_wd = k44.y > 0.5 ? dot(P(pb + 45).xyz, vi) + P(pb + 45).w : -1e4; o_wc = k44.z; o_wet = k44.x; o_wpad = 0.0; o_nrm = 0u; o_lgt = 0u;\n"
     "  o_p = vec4(vi, k43.w);\n"
     "  vec4 k47 = P(pb + 47);\n"
     "  if (k47.x > 0.5) {\n"
@@ -5702,8 +5703,8 @@ static void glr_flush_queue() {
             for (int k = 0; k < 3; k++) {
                 const VP& p = t.v[k];
                 uint32_t c = e.gouraud ? p.color : t.col_flat;
-                if (t.toon) glr_push(glr_vtx, p.x, p.y, p.z, p.iw, p.u, p.v, c, sw, sh, tw, th, toon_v[i * 6 + k * 2], toon_v[i * 6 + k * 2 + 1], t.tint, toon_e[i * 3 + k], t.tp, wd[k], wc, wet, toon_n[i * 3 + k], toon_l[i], p.vp, 0.0f);
-                else glr_push(glr_vtx, p.x, p.y, p.z, p.iw, p.u, p.v, c, sw, sh, tw, th, -9.0f, scene3d, 0, 0u, 0, wd[k], wc, wmx(t) ? wet : 0.0f, 0u, 0u, kmap || (wmx(t) && wet > 0.0f) ? p.vp : nullptr, (kmap ? 1.0f : kdk ? 0.25f : 0.0f));
+                if (t.toon) glr_push(glr_vtx, p.x, p.y, p.z, p.iw, p.u, p.v, c, sw, sh, tw, th, toon_v[i * 6 + k * 2], toon_v[i * 6 + k * 2 + 1], t.tint, toon_v[i * 6 + k * 2] < -2.0f ? toon_e[i * 3 + k] | t.kai : toon_e[i * 3 + k], t.tp, wd[k], wc, wet, toon_n[i * 3 + k], toon_l[i], p.vp, 0.0f);
+                else glr_push(glr_vtx, p.x, p.y, p.z, p.iw, p.u, p.v, c, sw, sh, tw, th, -9.0f, scene3d, 0, t.kai, 0, wd[k], wc, wmx(t) ? wet : 0.0f, 0u, 0u, kmap || (wmx(t) && wet > 0.0f) ? p.vp : nullptr, (kmap ? 1.0f : kdk ? 0.25f : 0.0f));
             }
             if (sm_on && t.d3 && !t.sv && !e.blend && e.f.width >= mainw && !issurf) sm_add(t, sw, sh);
             if (wat_enh && psp_map_wimm && t.wsf && !t.sv && t.d3 && e.f.width >= mainw && glr_vtx.size() >= 3) {
