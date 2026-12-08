@@ -1477,7 +1477,7 @@ static void bh_team(int side, uint32_t f) {
     auto group = [&](float gx, float gy, int mem, int hp, int hpm, int bk) {
         float fx = rx + gx + (res >= 2 ? 14 : 0), fy = ry + gy;
         if (fr) bh_spr(fr, 0, 94, 0, 20, fx, fx + 94, fy, fy + 20, side);
-        if (mem >= 0) if (const BhTex* fc = bh_team_face(pd_sel_mi[t][mem])) bh_spr(fc, 0, (float)fc->ow, 0, (float)fc->oh, fx, fx + BH_FW, fy, fy + BH_FH, side);
+        if (mem >= 0) if (const BhTex* fc = bh_team_face(pd_mi(t, mem))) bh_spr(fc, 0, (float)fc->ow, 0, (float)fc->oh, fx, fx + BH_FW, fy, fy + BH_FH, side);
         if (const BhTex* b = bh_team_bar(side, bk, 0, (int)((float)hp / hpm * 30))) bh_spr(b, 2, 34, 0, 16, fx + 46, fx + 78, fy + 4, fy + 20, side);
         if (const BhTex* b = bh_team_bar(side, 2, 0x40, (int)(m.gauge / 100000.0f * 30))) bh_spr(b, 2, 34, 0, 16, fx + 41, fx + 73, fy + 12, fy + 28, side);
         if (mk && m.gauge >= 100000) bh_spr(mk, 0, 48, 32, 48, fx + 38, fx + 86, fy + 9, fy + 25, side, (uint32_t)(std::max(0.0f, std::min(1.0f, m.fl.v)) * 255) << 24 | 0xFFFFFF);
@@ -1491,6 +1491,12 @@ static void bh_team(int side, uint32_t f) {
     off(m.fa.v, &ax, &ay); off(m.fb.v, &bx, &by);
     group(ax, ay, m.cur, m.hp, m.hpm, 0);
     if (!bdone) group(bx, by, m.prev, m.php, m.phpm, 1);
+    if (float fl = pd_fz_flash(t)) {   // defusion on the bench: a flash over the piece
+        float fx = rx + ax + (res >= 2 ? 14 : 0), fy = ry + ay;
+        uint32_t col = (uint32_t)(fl * 255) << 24 | 0xFFFFFF;
+        if (fr) bh_spr(fr, 0, 94, 0, 20, fx, fx + 94, fy, fy + 20, side, col, true);
+        if (m.cur >= 0) if (const BhTex* fc = bh_team_face(pd_mi(t, m.cur))) bh_spr(fc, 0, (float)fc->ow, 0, (float)fc->oh, fx, fx + BH_FW, fy, fy + BH_FH, side, col, true);
+    }
 }
 // PD team piece of the Original (Full) bars: a mini copy of TTT's own bar (body, portrait, life, ki band in pink = switch gauge,
 // lives circle = bench count) for the switch candidate, under the top bar; BT3 HudTeam logic (flip, slide, full pulse)
@@ -1628,7 +1634,7 @@ static void ot_team(uint32_t o, int idx) {
         const BhTex* b = ot_t[0];
         q(b, 0, 190, 0, 48, gx, gy, 0, 0, 190, 48, 0xFFFFFFFFu, false, false);
         if (t == 1 && ot_t[1]) q(ot_t[1], 0, 64, 0, 32, gx, gy, 0, 0, 64, 32, 0xFFFFFFFFu, false, false);
-        if (mem >= 0) if (const BhTex* fc = ot_face(pd_sel_mi[t][mem], (int)T.m[mem].co)) q(fc, 0, (float)fc->ow, 0, (float)fc->oh, gx, gy, -9, -4.5f, 79.4f, 39, 0xFFFFFFFFu, false, false);   // fitted to the blue panel
+        if (mem >= 0) if (const BhTex* fc = ot_face(pd_mi(t, mem), (int)T.m[mem].co)) q(fc, 0, (float)fc->ow, 0, (float)fc->oh, gx, gy, -9, -4.5f, 79.4f, 39, 0xFFFFFFFFu, false, false);   // fitted to the blue panel
         float g = m.gauge / 100000.0f, kw = 9 + 97 * g;
         if (g > 0) q(ot_t[4], 0, kw, 0, 48, gx, gy, 0, 0, kw, 48, 0xFFAA3CF0u, false, false);
         if (g >= 1 && pa > 0) q(ot_t[4], 0, 110, 0, 48, gx, gy, 0, 0, 110, 48, (uint32_t)(pa * 160) << 24 | 0xFFFFFF, true, false);
@@ -1649,6 +1655,11 @@ static void ot_team(uint32_t o, int idx) {
     bh_begin();
     if (!bdone) group(cx, cy, m.prev, m.php, m.phpm);
     group(ax, ay, m.cur, m.hp, m.hpm);
+    if (float fl = pd_fz_flash(t)) {   // defusion on the bench: a flash over the piece
+        uint32_t col = (uint32_t)(fl * 255) << 24 | 0xFFFFFF;
+        q(ot_t[0], 0, 190, 0, 48, ax, ay, 0, 0, 190, 48, col, true, false);
+        if (m.cur >= 0) if (const BhTex* fc = ot_face(pd_mi(t, m.cur), (int)T.m[m.cur].co)) q(fc, 0, (float)fc->ow, 0, (float)fc->oh, ax, ay, -9, -4.5f, 79.4f, 39, col, true, false);
+    }
     bh_end();
 }
 static bool bh_bar(const Ctx& c, uint32_t o, int idx) {

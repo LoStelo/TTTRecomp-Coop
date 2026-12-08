@@ -1111,6 +1111,12 @@ bool psp_hud1_face(int menu, int col, std::vector<uint32_t>& px, int* w, int* h)
     px = g->px; *w = g->w; *h = g->h;
     return true;
 }
+// PD fusions: the select menu number of a game character (-1 when it has none)
+int psp_menu_of_chara(int c) {
+    if (c < 0) return -1;
+    for (int n = 0; n < roster::K_OLD; n++) if (roster::VANILLA[n] == c) return n;
+    return c < roster::ALL && !roster::vanilla(c) && roster::find(c) ? roster::menu_of(c) : -1;
+}
 // Sparking select grid: the mid render of a menu number, the generated one first (Graphics > Renders), else the atlas cell
 bool psp_sel_mid(int menu, std::vector<uint32_t>& px, int* w, int* h) {
     static std::mutex m;

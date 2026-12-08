@@ -644,7 +644,7 @@ static bool prompt_dirs() {
 
 // transformation wheel (SZ, Graphics option): Z or R3 held opens it; Z+click/2/3/1 or the left stick pick left, up, right,
 // down; the mouse wheel or L1/R1 change the page (transformations, fusions). Off: the original commands
-extern volatile int tw_ready, tw_pages, tw_act[3][4], tw_shown;
+extern volatile int tw_ready, tw_pages, tw_act[3][4], tw_shown, tw_ok[3][4];
 int input_wheel_on() { const char* e = getenv("TTT_TR_WHEEL"); return e && *e && atoi(e) ? 1 : 0; }
 static int tw_open_dev = -1, tw_page_cur = 0;
 int input_wheel_open() { return tw_open_dev >= 0 ? 1 : 0; }
@@ -693,8 +693,9 @@ static void tw_input(bool zk, bool r3, bool focused, bool mouse_ok, bool clash) 
     int a = tw_act[tw_page_cur][pick];
     static const int TR[4] = {A_S_TR1, A_S_TR2, A_S_TR3, A_S_DETR};
     int act = a >= 0 && a <= 3 ? TR[a] : a >= 10 && a <= 12 ? A_S_FU1 + (a - 10) : -1;
-    printf("rueda: pagina %d posicion %d -> %s\n", tw_page_cur, pick, act >= 0 ? ACT[act].id : "vacia");
-    if (act >= 0) macro_start(act, dev, ACT[act].dir, ACT[act].mk == MK_TAP);
+    bool ok = act >= 0 && tw_ok[tw_page_cur][pick];   // a locked transformation or fusion sends no input (spamming it ended in taunts)
+    printf("rueda: pagina %d posicion %d -> %s%s\n", tw_page_cur, pick, act >= 0 ? ACT[act].id : "vacia", act >= 0 && !ok ? " (bloqueada, sin entrada)" : "");
+    if (ok) macro_start(act, dev, ACT[act].dir, ACT[act].mk == MK_TAP);
 }
 
 // PD team panel (SZ bars): while the switch control is held, click 2 3 1 or the left stick pick the bench slot left, up, right, down

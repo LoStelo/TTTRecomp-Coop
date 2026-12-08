@@ -770,15 +770,17 @@ static void sz_team(const Ctx& c, uint32_t f, int side) {
     static int logs = 0, lst[2] = {-1, -1};
     if (P.st != lst[side] && logs++ < 40) { lst[side] = P.st; printf("hud sz: panel de equipo lado %d estado %d (barra %d, vivos %d, %d piezas)\n", side, P.st, T.gauge, alive, (int)items.size()); }
     if (items.empty()) return;
+    float fl = pd_fz_flash(t);
     bh_begin();
     for (auto& it : items) {
         const BhTex* tx = nullptr;
         if (it.tex[0] == '@') {
             int j = it.tex.compare(0, 6, "@tface") ? -1 : it.tex[6] - '0';
-            if (j >= 0 && j < 4 && b[j] >= 0) tx = sz_tface_tex(side, j, pd_sel_mi[t][b[j]]);
+            if (j >= 0 && j < 4 && b[j] >= 0) tx = sz_tface_tex(side, j, pd_mi(t, b[j]));
         } else tx = it.value >= 0 ? sz_gauge(it, side) : bh_gets(it.tex);
         if (tx && it.addq) { const BhTex* bb = it.value >= 0 ? bh_gets(it.tex) : tx; if (bb && sz_opaque(bb)) it.add = true; }
         if (tx) sz_quad(tx, it);
+        if (tx && fl > 0) { SzItem w = it; w.add = true; w.a *= fl; sz_quad(tx, w); }   // defusion on the bench: the icon (and an open diamond) flash
     }
     bh_end();
     float ka = P.st == 2 ? 1.0f : P.st == 1 ? std::max(0.0f, std::min(1.0f, (e - 0.0667f) / 0.1333f)) : P.st == 4 ? std::max(0.0f, 1 - e / 0.0667f) : 0.0f;
