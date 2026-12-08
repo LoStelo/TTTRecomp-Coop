@@ -390,7 +390,7 @@ static void rs_send(int lost, const char* how) {
            lost ? 'B' : 'A', rs.me + 1, team < 0 ? '-' : team ? 'B' : 'A', hum[0], hum[1], rs_waves, mode);
     int n = 0;
     if (mode == 1 && lost == 0) { n = net_online_rank_surv(rs_waves, hum[0] + hum[1]); printf("net: clasificatoria: supervivencia %d enviada, %d oleadas\n", n, rs_waves); rs_run = false; }
-    else if (mode == 0 && team >= 0) { int res = team == lost ? 2 : 1; n = net_online_rank_free(res, team, hum[0] + hum[1]); printf("net: clasificatoria: combate %d %s enviado\n", n, res == 1 ? "ganado" : "perdido"); }
+    else if ((mode == 0 || mode == 2) && team >= 0) { int res = team == lost ? 2 : 1; n = net_online_rank_free(res, team, hum[0] + hum[1]); printf("net: clasificatoria: combate %d %s enviado\n", n, res == 1 ? "ganado" : "perdido"); }
     if (lost == 0) rs_waves = 0;
 }
 // a fall counts only after both teams were seen alive in this scene (scenes between waves start with the old fighters at 0)
@@ -466,7 +466,7 @@ int input_start_held();
 static void rs_quit(int team, bool mine) {
     int hum[2], my = rs_myteam(hum);
     printf("net: abandono %s, equipo %c\n", mine ? "propio" : "del otro jugador", team ? 'B' : 'A');
-    if (net_online_rank_mode() != 0 || !rs.both || rs_done == rs.scene || my < 0) return;
+    if ((net_online_rank_mode() != 0 && net_online_rank_mode() != 2) || !rs.both || rs_done == rs.scene || my < 0) return;
     rs_done = rs.scene; rs.both = false;
     int res = my == team ? 2 : 1;
     int n = net_online_rank_free(res, my, hum[0] + hum[1]);
